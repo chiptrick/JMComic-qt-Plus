@@ -218,3 +218,4 @@ docs/shots/suite/_uicfg/
 cpp/shell/qmlui/build/
 cpp/shell/qmlui/shots/
 cpp/shell/qmlui/build-android-*/
+cpp/shell/qmlui/build-*/
