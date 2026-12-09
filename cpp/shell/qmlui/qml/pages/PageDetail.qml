@@ -39,9 +39,9 @@ Item {
             spacing: Theme.spaceMd
 
             Row {
-                width: parent.width
+                x: Theme.spaceMd
+                width: parent.width - Theme.spaceMd * 2
                 spacing: Theme.spaceLg
-                padding: Theme.spaceMd
 
                 Rectangle {
                     width: 120
@@ -59,7 +59,7 @@ Item {
                 }
 
                 Column {
-                    width: parent.width - 120 - Theme.spaceLg - Theme.spaceMd * 2
+                    width: parent.width - 120 - Theme.spaceLg
                     spacing: Theme.spaceXs
 
                     AppText {
@@ -113,8 +113,8 @@ Item {
             }
 
             AppText {
-                width: parent.width
-                padding: Theme.spaceMd
+                x: Theme.spaceMd
+                width: parent.width - Theme.spaceMd * 2
                 text: Detail.description
                 tone: "dim"
                 wrap: true
@@ -188,8 +188,8 @@ Item {
             }
 
             Row {
-                width: parent.width
-                padding: Theme.spaceMd
+                x: Theme.spaceMd
+                width: parent.width - Theme.spaceMd * 2
                 spacing: Theme.spaceSm
 
                 AppButton {

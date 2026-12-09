@@ -43,15 +43,15 @@ Item {
 
         Column {
             id: body
-            width: parent.width
-            padding: Theme.spaceMd
+            x: Theme.spaceMd
+            width: parent.width - Theme.spaceMd * 2
             spacing: Theme.spaceMd
 
             Repeater {
                 model: page.sections
                 delegate: AppCard {
                     required property var modelData
-                    width: body.width - Theme.spaceMd * 2
+                    width: body.width
                     height: col.implicitHeight + Theme.spaceLg * 2
 
                     Column {

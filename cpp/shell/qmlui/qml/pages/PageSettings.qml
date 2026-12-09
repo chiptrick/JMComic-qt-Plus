@@ -19,8 +19,8 @@ Item {
 
         Column {
             id: body
-            width: parent.width
-            padding: Theme.spaceMd
+            x: Theme.spaceMd
+            width: parent.width - Theme.spaceMd * 2
             spacing: Theme.spaceMd
 
             // ------------------------------------------------------ 外观

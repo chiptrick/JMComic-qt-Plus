@@ -91,12 +91,16 @@ int main(int argc, char *argv[])
     const QCommandLineOption shotOpt(QStringLiteral("shot"),
                                      QStringLiteral("配合 --smoke：把每页截图存到目录"),
                                      QStringLiteral("dir"));
+    const QCommandLineOption sizeOpt(QStringLiteral("size"),
+                                     QStringLiteral("窗口尺寸，如 400x800（用于窄屏布局验证）"),
+                                     QStringLiteral("WxH"));
     const QCommandLineOption regressOpt(QStringLiteral("regress"),
                                         QStringLiteral("离线回归门禁：跑完打印 PASS/FAIL/SKIP，有 FAIL 时非 0 退出"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
     parser.addOption(shotOpt);
     parser.addOption(regressOpt);
+    parser.addOption(sizeOpt);
 
     // Android 没有命令行：回归/取证参数通过 intent extra "jm.args" 传进来，
     // 语义与桌面 CLI 完全一致（旧的 widget 入口也这么做）。
@@ -171,6 +175,14 @@ int main(int argc, char *argv[])
         return -1;
 
     QObject *root = engine.rootObjects().first();
+
+    if (parser.isSet(sizeOpt)) {
+        const QStringList wh = parser.value(sizeOpt).split(QLatin1Char('x'));
+        if (wh.size() == 2) {
+            root->setProperty("width", wh.at(0).toInt());
+            root->setProperty("height", wh.at(1).toInt());
+        }
+    }
     if (parser.isSet(smokeOpt)) {
         const QString dir = parser.value(shotOpt);
         QMetaObject::invokeMethod(root, "runSmoke", Q_ARG(QVariant, dir));
