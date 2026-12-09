@@ -16,7 +16,9 @@
 #include "core/theme.h"
 #include "core/vm_app.h"
 #include "core/vm_comicactions.h"
+#include "core/vm_detail.h"
 #include "core/vm_home.h"
+#include "core/vm_reader.h"
 #include "core/vm_search.h"
 #include "data_migrator.h"
 #include "proxy_config.h"
@@ -33,6 +35,8 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Home", &HomeVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Search", &SearchVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "ComicActions", &ComicActions::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Detail", &DetailVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Reader", &ReaderVm::I());
 }
 
 }  // namespace

@@ -97,6 +97,10 @@ set(JM_QMLUI_SOURCES
     core/vm_search.cpp
     core/vm_comicactions.h
     core/vm_comicactions.cpp
+    core/vm_detail.h
+    core/vm_detail.cpp
+    core/vm_reader.h
+    core/vm_reader.cpp
 )
 
 qt_add_executable(jmcomic_qml ${JM_QMLUI_SOURCES} ${JM_KERNEL_SOURCES})

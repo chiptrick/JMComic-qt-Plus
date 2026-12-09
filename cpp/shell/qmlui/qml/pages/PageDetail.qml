@@ -1,16 +1,350 @@
-// 占位页面：作品详情（待实现为真实页面）。
+// 作品详情：封面 / 标题 / 作者 / 标签 / 简介 + 章节网格 + 下载与收藏动作。
+//
+// 相对旧层的改动：
+//   * 章节支持「自选多选」下载（旧层只有 本话 / 最新 5 话 / 全部 三档预设）；
+//   * 入队后不再强制跳转到下载页，只给一条带「查看」动作的 Toast。
 import QtQuick
+import QtQuick.Controls
 import JmUi
 
 Item {
     id: page
+
     property var params: ({})
     property string pageId: "detail"
-    property string pageTitle: qsTr("作品详情")
+    property string pageTitle: Detail.title !== "" ? Detail.title : qsTr("作品详情")
 
-    AppText {
+    property bool selecting: false
+    property var selected: ({})
+
+    Component.onCompleted: {
+        if (params && params.id)
+            Detail.open(params.id)
+        if (params && params.openDownload)
+            downloadSheet.open()
+    }
+
+    readonly property int selectedCount: Object.keys(selected).length
+
+    // ---------------------------------------------------------------- 主体
+    Flickable {
+        id: flick
+        anchors.fill: parent
+        contentHeight: body.implicitHeight + Theme.spaceXxl
+        clip: true
+
+        Column {
+            id: body
+            width: flick.width
+            spacing: Theme.spaceMd
+
+            Row {
+                width: parent.width
+                spacing: Theme.spaceLg
+                padding: Theme.spaceMd
+
+                Rectangle {
+                    width: 120
+                    height: 160
+                    radius: Theme.radiusMd
+                    color: Theme.surfaceAlt
+                    clip: true
+
+                    Image {
+                        anchors.fill: parent
+                        source: Detail.coverSource
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                    }
+                }
+
+                Column {
+                    width: parent.width - 120 - Theme.spaceLg - Theme.spaceMd * 2
+                    spacing: Theme.spaceXs
+
+                    AppText {
+                        width: parent.width
+                        text: Detail.title
+                        variant: "title"
+                        wrap: true
+                    }
+                    AppText {
+                        width: parent.width
+                        text: Detail.author
+                        tone: "dim"
+                        visible: Detail.author !== ""
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.spaceXs
+                        visible: Detail.tags.length > 0
+
+                        Repeater {
+                            model: Detail.tags
+                            delegate: AppChip {
+                                required property string modelData
+                                text: modelData
+                                onClicked: Nav.push("search", { keyword: modelData })
+                            }
+                        }
+                    }
+
+                    Row {
+                        spacing: Theme.spaceSm
+
+                        AppButton {
+                            text: qsTr("收藏")
+                            iconName: "heart"
+                            variant: "secondary"
+                            onClicked: ComicActions.addFavorite(Detail.albumId)
+                        }
+
+                        AppButton {
+                            text: page.selecting ? qsTr("取消选择") : qsTr("选择章节")
+                            variant: "ghost"
+                            onClicked: {
+                                page.selecting = !page.selecting
+                                page.selected = ({})
+                            }
+                        }
+                    }
+                }
+            }
+
+            AppText {
+                width: parent.width
+                padding: Theme.spaceMd
+                text: Detail.description
+                tone: "dim"
+                wrap: true
+                visible: Detail.description !== ""
+            }
+
+            SectionHeader {
+                width: parent.width
+                text: qsTr("章节（%1）").arg(Detail.chapters.length)
+                actionText: page.selecting ? qsTr("全选") : ""
+                onActionClicked: {
+                    var all = {}
+                    for (var i = 0; i < Detail.chapters.length; ++i)
+                        all[Detail.chapters[i].id] = true
+                    page.selected = all
+                }
+            }
+
+            GridView {
+                id: chapterGrid
+                width: parent.width
+                height: Math.min(contentHeight, 420)
+                model: Detail.chapters
+                clip: true
+                interactive: contentHeight > height
+                cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 140)))
+                cellHeight: Theme.touchMin + Theme.spaceXs
+
+                delegate: Item {
+                    required property var modelData
+                    required property int index
+                    width: chapterGrid.cellWidth
+                    height: chapterGrid.cellHeight
+
+                    readonly property bool isSelected: page.selected[modelData.id] === true
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        radius: Theme.radiusSm
+                        color: isSelected ? Theme.accentSoft : Theme.surface
+                        border.width: 1
+                        border.color: isSelected ? Theme.accent : Theme.divider
+                    }
+
+                    AppText {
+                        anchors.centerIn: parent
+                        width: parent.width - Theme.spaceMd
+                        text: modelData.name
+                        horizontalAlignment: Text.AlignHCenter
+                        tone: isSelected ? "accent" : "text"
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (page.selecting) {
+                                var s = page.selected
+                                if (s[modelData.id])
+                                    delete s[modelData.id]
+                                else
+                                    s[modelData.id] = true
+                                page.selected = s
+                            } else {
+                                Nav.push("reader", { chapterId: modelData.id, label: modelData.name })
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row {
+                width: parent.width
+                padding: Theme.spaceMd
+                spacing: Theme.spaceSm
+
+                AppButton {
+                    text: qsTr("开始阅读")
+                    iconName: "play"
+                    enabled: Detail.chapters.length > 0
+                    onClicked: {
+                        var first = Detail.chapters[0]
+                        Nav.push("reader", { chapterId: first.id, label: first.name })
+                    }
+                }
+
+                AppButton {
+                    text: qsTr("下载…")
+                    iconName: "download"
+                    variant: "secondary"
+                    enabled: Detail.chapters.length > 0
+                    onClicked: downloadSheet.open()
+                }
+
+                AppButton {
+                    text: qsTr("评论")
+                    iconName: "comment"
+                    variant: "ghost"
+                    onClicked: Nav.push("comments", { id: Detail.albumId })
+                }
+            }
+        }
+    }
+
+    // 选择模式下的批量下载条
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: Theme.touchMin + Theme.spaceMd
+        color: Theme.overlay
+        border.width: 1
+        border.color: Theme.divider
+        visible: page.selecting
+
+        Row {
+            anchors.centerIn: parent
+            spacing: Theme.spaceMd
+
+            AppText {
+                text: qsTr("已选 %1 话").arg(page.selectedCount)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            AppButton {
+                text: qsTr("下载所选")
+                enabled: page.selectedCount > 0
+                onClicked: {
+                    var list = []
+                    for (var i = 0; i < Detail.chapters.length; ++i) {
+                        if (page.selected[Detail.chapters[i].id])
+                            list.push(Detail.chapters[i])
+                    }
+                    Detail.download(list)
+                    page.selecting = false
+                    page.selected = ({})
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 下载面板
+    Dialog {
+        id: downloadSheet
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(380, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            spacing: Theme.spaceSm
+
+            AppText { text: qsTr("下载"); variant: "subtitle" }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("下载全部（%1 话）").arg(Detail.chapters.length)
+                onClicked: { Detail.downloadAll(); downloadSheet.close() }
+            }
+            AppButton {
+                width: parent.width
+                text: qsTr("下载最新 5 话")
+                variant: "secondary"
+                onClicked: { Detail.downloadLatest(5); downloadSheet.close() }
+            }
+            AppButton {
+                width: parent.width
+                text: qsTr("自己选择章节")
+                variant: "secondary"
+                onClicked: {
+                    downloadSheet.close()
+                    page.selecting = true
+                    page.selected = ({})
+                }
+            }
+            AppButton {
+                width: parent.width
+                text: qsTr("取消")
+                variant: "ghost"
+                onClicked: downloadSheet.close()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 状态
+    Item {
+        anchors.fill: parent
+        visible: Detail.loading
+
+        BusyIndicator {
+            anchors.centerIn: parent
+            running: true
+        }
+    }
+
+    EmptyState {
         anchors.centerIn: parent
-        text: page.pageTitle
-        variant: "title"
+        width: parent.width
+        visible: !Detail.loading && Detail.error !== ""
+        iconName: "info"
+        title: qsTr("作品信息加载失败")
+        description: Detail.error
+        tone: "danger"
+        actionText: qsTr("重试")
+        onActionClicked: Detail.open(page.params.id)
+    }
+
+    Connections {
+        target: Detail
+        function onToast(text, tone) {
+            Toasts.show(text, {
+                tone: tone,
+                actionText: qsTr("查看下载"),
+                onAction: function() { Nav.go("downloads") }
+            })
+        }
+    }
+
+    Connections {
+        target: ComicActions
+        function onLoginRequired() {
+            Toasts.show(qsTr("请先登录"), { tone: "danger" })
+            Nav.push("account", {})
+        }
     }
 }
