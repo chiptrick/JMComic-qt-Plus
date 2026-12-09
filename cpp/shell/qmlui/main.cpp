@@ -12,7 +12,12 @@
 
 #include "app_font.h"
 #include "cover_provider.h"
+#include "core/appcontext.h"
 #include "core/theme.h"
+#include "core/vm_app.h"
+#include "core/vm_comicactions.h"
+#include "core/vm_home.h"
+#include "core/vm_search.h"
 #include "data_migrator.h"
 #include "proxy_config.h"
 #include "session.h"
@@ -24,6 +29,10 @@ namespace {
 void RegisterSingletons()
 {
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Theme", &Theme::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "App", &AppVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Home", &HomeVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Search", &SearchVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "ComicActions", &ComicActions::I());
 }
 
 }  // namespace
@@ -53,6 +62,9 @@ int main(int argc, char *argv[])
 
     Theme::I().Init();
     CoverProvider::I().SetPlaceholderColor(Theme::I().surface());
+
+    // 内核对象必须先于 ViewModel：ViewModel 在构造时就连接 JmApi 的信号。
+    AppContext::I().Init();
 
     RegisterSingletons();
 

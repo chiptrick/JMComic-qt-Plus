@@ -20,6 +20,7 @@ QtObject {
             text: text,
             tone: o.tone || "text",          // text | danger | success
             actionText: o.actionText || "",
+            onAction: o.onAction || null,
             duration: o.duration !== undefined ? o.duration : 3200
         }
         root.items = root.items.concat([item])

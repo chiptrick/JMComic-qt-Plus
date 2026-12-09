@@ -85,6 +85,18 @@ set(JM_QMLUI_SOURCES
     main.cpp
     core/theme.h
     core/theme.cpp
+    core/appcontext.h
+    core/appcontext.cpp
+    core/comicmodel.h
+    core/comicmodel.cpp
+    core/vm_app.h
+    core/vm_app.cpp
+    core/vm_home.h
+    core/vm_home.cpp
+    core/vm_search.h
+    core/vm_search.cpp
+    core/vm_comicactions.h
+    core/vm_comicactions.cpp
 )
 
 qt_add_executable(jmcomic_qml ${JM_QMLUI_SOURCES} ${JM_KERNEL_SOURCES})

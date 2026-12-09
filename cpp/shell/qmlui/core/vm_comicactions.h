@@ -1,0 +1,27 @@
+// 卡片上的动作（QML 单例 ComicActions）。
+//
+// 旧层的卡片长按「加入收藏 / 下载」是假动作：只 emit 一个字符串弹 Toast，
+// 不发任何请求（comic_view.cpp:619 → 接收端只 Toast）。这里必须是真的：
+// 收藏走 JmApi::FavoriteAdd，结果按服务端响应提示，并带防连点。
+#pragma once
+
+#include <QObject>
+#include <QSet>
+#include <QString>
+
+class ComicActions : public QObject
+{
+    Q_OBJECT
+public:
+    static ComicActions &I();
+
+    Q_INVOKABLE void addFavorite(const QString &albumId);
+
+signals:
+    void toast(QString text, QString tone);
+    void loginRequired();
+
+private:
+    ComicActions();
+    QSet<QString> pending_;
+};
