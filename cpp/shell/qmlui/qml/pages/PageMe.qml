@@ -96,6 +96,14 @@ Item {
                 }
                 AppListRow {
                     width: parent.width
+                    iconName: "layers"
+                    title: qsTr("批量超分")
+                    subtitle: qsTr("对本地目录里的图片逐张超分")
+                    clickable: true
+                    onClicked: Nav.push("batchSr", {})
+                }
+                AppListRow {
+                    width: parent.width
                     iconName: "folder"
                     title: qsTr("网络存储")
                     clickable: true

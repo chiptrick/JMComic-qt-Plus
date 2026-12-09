@@ -1,16 +1,23 @@
 #include "vm_reader.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QImage>
 #include <QSettings>
 #include <QDateTime>
-#include <QFileInfo>
 #include <QStandardPaths>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include "app_paths.h"
+#include "cache_path.h"
 #include "historystore.h"
 #include "appcontext.h"
 #include "page_loader.h"
+#include "sr_engine.h"
 
 namespace {
 
@@ -26,6 +33,24 @@ QString PrefIniPath()
     return QDir(dir).filePath(QStringLiteral("ui.ini"));
 }
 
+// 模型名里有空格和中文，落文件名时只留安全字符
+QString SafeToken(const QString &in)
+{
+    QString out;
+    out.reserve(in.size());
+    for (const QChar c : in) {
+        if (c.isLetterOrNumber() && c.unicode() < 128)
+            out.append(c);
+        else
+            out.append(QLatin1Char('_'));
+    }
+    while (out.startsWith(QLatin1Char('_')))
+        out.remove(0, 1);
+    while (out.endsWith(QLatin1Char('_')))
+        out.chop(1);
+    return out.isEmpty() ? QStringLiteral("model") : out.left(40);
+}
+
 }  // namespace
 
 ReaderVm &ReaderVm::I()
@@ -37,6 +62,9 @@ ReaderVm &ReaderVm::I()
 ReaderVm::ReaderVm()
 {
     LoadPrefs();
+    srWatcher_ = new QFutureWatcher<SrJob>(this);
+    connect(srWatcher_, &QFutureWatcher<SrJob>::finished, this, &ReaderVm::OnSrFinished);
+    RefreshSrState();
     Wire();
 }
 
@@ -74,9 +102,13 @@ void ReaderVm::Wire()
         if (pages_.size() < total)
             pages_.resize(total);
         pages_[index] = path;
+        SyncSrSize();
         done_ += 1;
         emit pagesChanged();
         emit stateChanged();
+        // 自动超分：页一到货就排队（当前页由 noteCurrentPage 提到队首）
+        if (!path.isEmpty())
+            EnqueueAuto(index);
     });
 
     connect(loader, &PageLoader::Finished, this,
@@ -90,8 +122,13 @@ void ReaderVm::Wire()
                 error_.clear();
                 pages_ = files;
                 total_ = int(files.size());
+                SyncSrSize();
                 emit pagesChanged();
                 emit stateChanged();
+                if (autoSr_) {
+                    for (int i = 0; i < pages_.size(); ++i)
+                        EnqueueAuto(i);
+                }
             });
 }
 
@@ -99,6 +136,7 @@ void ReaderVm::open(const QString &chapterId, const QString &label)
 {
     if (chapterId.isEmpty())
         return;
+    ResetSr();
     chapterId_ = chapterId;
     label_ = label;
     pages_.clear();
@@ -106,6 +144,8 @@ void ReaderVm::open(const QString &chapterId, const QString &label)
     done_ = 0;
     error_.clear();
     loading_ = true;
+    SyncSrSize();
+    emit srPathsChanged();
     emit pagesChanged();
     emit stateChanged();
     AppContext::I().pages()->Load(chapterId, label);
@@ -123,6 +163,7 @@ void ReaderVm::openLocal(const QString &dir)
             || ext == QLatin1String("bmp") || ext == QLatin1String("gif"))
             files << d.filePath(n);
     }
+    ResetSr();
     chapterId_.clear();
     label_ = QFileInfo(dir).fileName();
     pages_ = files;
@@ -130,8 +171,14 @@ void ReaderVm::openLocal(const QString &dir)
     done_ = total_;
     error_ = files.isEmpty() ? QStringLiteral("这个目录里没有可读的图片") : QString();
     loading_ = false;
+    SyncSrSize();
+    emit srPathsChanged();
     emit pagesChanged();
     emit stateChanged();
+    if (autoSr_) {
+        for (int i = 0; i < pages_.size(); ++i)
+            EnqueueAuto(i);
+    }
 }
 
 void ReaderVm::recordRead(const QString &albumId, const QString &albumTitle,
@@ -152,6 +199,9 @@ void ReaderVm::close()
 {
     AppContext::I().pages()->Cancel();
     loading_ = false;
+    ResetSr();
+    emit srPathsChanged();
+    emit srStateChanged();
     emit stateChanged();
 }
 
@@ -182,6 +232,23 @@ void ReaderVm::setAutoSr(bool on)
     autoSr_ = on;
     SavePref(QStringLiteral("reader/autoSr"), on);
     emit prefsChanged();
+    if (on) {
+        // 打开开关时把已经到货的页补上（当前页优先）
+        RefreshSrState();
+        if (!srAvailable_) {
+            emit srToast(QStringLiteral("超分不可用：%1").arg(srReason_),
+                         QStringLiteral("danger"));
+            return;
+        }
+        for (int i = 0; i < pages_.size(); ++i)
+            EnqueueAuto(i);
+        if (currentPage_ >= 0 && currentPage_ < pages_.size())
+            noteCurrentPage(currentPage_);
+    } else {
+        // 关掉自动超分：清空排队，已超分的页保持现状（用户可再手动取消）
+        srQueue_.clear();
+        emit srStateChanged();
+    }
 }
 
 void ReaderVm::setTurnMs(int ms)
@@ -212,4 +279,357 @@ void ReaderVm::setScrollMs(int ms)
     scrollMs_ = ms;
     SavePref(QStringLiteral("reader/scrollMs"), ms);
     emit prefsChanged();
+}
+
+// ============================================================ 超分
+
+void ReaderVm::refreshSr()
+{
+    RefreshSrState();
+}
+
+bool ReaderVm::srActive(int index) const
+{
+    return index >= 0 && index < srPaths_.size() && !srPaths_.at(index).isEmpty();
+}
+
+bool ReaderVm::srPending(int index) const
+{
+    return srPending_.contains(index) || srQueue_.contains(index);
+}
+
+bool ReaderVm::srAnyActive() const
+{
+    if (srRunning_ || !srQueue_.isEmpty())
+        return true;
+    for (const QString &p : srPaths_) {
+        if (!p.isEmpty())
+            return true;
+    }
+    return false;
+}
+
+void ReaderVm::toggleSr(int index)
+{
+    if (index < 0 || index >= pages_.size())
+        return;
+    // 已开（或已排队）→ 取消，回到原图
+    if (srWanted_.contains(index)) {
+        srWanted_.remove(index);
+        srQueue_.removeAll(index);
+        if (index < srPaths_.size())
+            srPaths_[index].clear();
+        emit srPathsChanged();
+        emit srChanged(index);
+        emit srStateChanged();
+        emit srToast(QStringLiteral("已取消该页超分"), QStringLiteral("text"));
+        return;
+    }
+    RefreshSrState();
+    if (!srAvailable_) {
+        emit srToast(QStringLiteral("超分不可用：%1").arg(srReason_), QStringLiteral("danger"));
+        return;
+    }
+    if (pages_.at(index).isEmpty()) {
+        emit srToast(QStringLiteral("当前页还没有图片"), QStringLiteral("text"));
+        return;
+    }
+    srWanted_.insert(index);
+    StartSr(index, true);
+}
+
+void ReaderVm::cancelSrAll()
+{
+    if (srWanted_.isEmpty() && srQueue_.isEmpty() && !srRunning_)
+        return;
+    ResetSr();
+    emit srPathsChanged();
+    emit srChanged(-1);
+    emit srStateChanged();
+    emit srToast(QStringLiteral("已取消超分，恢复原图"), QStringLiteral("text"));
+}
+
+void ReaderVm::noteCurrentPage(int index)
+{
+    currentPage_ = index;
+    if (!autoSr_)
+        return;
+    if (index < 0 || index >= pages_.size() || pages_.at(index).isEmpty())
+        return;
+    if (srActive(index) || srPending_.contains(index))
+        return;
+    srWanted_.insert(index);
+    if (srRunning_) {
+        // 当前页插到队首：正在跑的那页跑完就轮到它
+        srQueue_.removeAll(index);
+        srQueue_.prepend(index);
+        return;
+    }
+    StartSr(index, false);
+}
+
+void ReaderVm::RefreshSrState()
+{
+    QString why;
+    const bool ok = SrEngine::CanAttempt(&why);
+    const QString model = ok ? SrEngine::CurrentModel() : QString();
+    int scale = 0;
+    if (!model.isEmpty()) {
+        // CurrentScale() 会去抢引擎锁（推理期间长时间被占），界面线程不能用；
+        // 标称倍数从声明表里查，不碰会话。
+        const QVector<SrEngine::ModelInfo> declared = SrEngine::DeclaredModels();
+        for (const SrEngine::ModelInfo &m : declared) {
+            if (m.name == model) {
+                scale = m.scale;
+                break;
+            }
+        }
+        if (scale <= 0)
+            scale = 2;
+    }
+    const bool changedState = ok != srAvailable_ || why != srReason_ || model != srModel_
+        || scale != srScale_;
+    srAvailable_ = ok;
+    srReason_ = why;
+    srModel_ = model;
+    srScale_ = scale;
+    if (changedState)
+        emit srStateChanged();
+}
+
+void ReaderVm::SyncSrSize()
+{
+    if (srPaths_.size() != pages_.size())
+        srPaths_.resize(pages_.size());
+}
+
+void ReaderVm::ResetSr()
+{
+    ++srGeneration_;
+    if (srCancel_)
+        srCancel_->store(true);
+    srCancel_.reset();
+    srQueue_.clear();
+    srWanted_.clear();
+    srPending_.clear();
+    srPaths_.clear();
+    srRunning_ = false;
+    srJobPage_ = -1;
+}
+
+void ReaderVm::EnqueueAuto(int index)
+{
+    if (!autoSr_)
+        return;
+    if (index < 0 || index >= pages_.size() || pages_.at(index).isEmpty())
+        return;
+    if (srActive(index) || srPending_.contains(index) || srQueue_.contains(index))
+        return;
+    srWanted_.insert(index);
+    if (srRunning_) {
+        srQueue_.enqueue(index);
+        return;
+    }
+    StartSr(index, false);
+}
+
+void ReaderVm::PumpSr()
+{
+    while (!srQueue_.isEmpty()) {
+        const int next = srQueue_.dequeue();
+        if (!srWanted_.contains(next))
+            continue;
+        if (next < 0 || next >= pages_.size() || pages_.at(next).isEmpty())
+            continue;
+        if (srActive(next) || srPending_.contains(next))
+            continue;
+        StartSr(next, false);
+        return;
+    }
+}
+
+void ReaderVm::StartSr(int index, bool manual)
+{
+    if (index < 0 || index >= pages_.size())
+        return;
+    if (srPending_.contains(index))
+        return;
+    const QString src = pages_.value(index);
+    if (src.isEmpty()) {
+        srWanted_.remove(index);
+        emit srToast(QStringLiteral("当前页还没有图片"), QStringLiteral("text"));
+        return;
+    }
+    if (srRunning_) {
+        // 一次只跑一页：ORT 会话内部串行，并发只会互相拖慢
+        if (!srQueue_.contains(index))
+            srQueue_.enqueue(index);
+        return;
+    }
+    RefreshSrState();
+    if (!srAvailable_) {
+        srWanted_.remove(index);
+        emit srToast(QStringLiteral("超分不可用：%1").arg(srReason_), QStringLiteral("danger"));
+        return;
+    }
+
+    srPending_.insert(index);
+    srRunning_ = true;
+    srJobPage_ = index;
+    srCancel_ = std::make_shared<std::atomic_bool>(false);
+    const int generation = srGeneration_;
+    const std::shared_ptr<std::atomic_bool> cancel = srCancel_;
+    const QString chapterKey = ChapterKey();
+    // 模型 / 倍数 / 缓存目录都在 UI 线程定好再交给 worker：
+    // 目录解析要读 ui.ini（QSettings），缓存键也必须和菜单里显示的模型一致。
+    const QString model = srModel_;
+    const int scale = srScale_ > 0 ? srScale_ : 2;
+    const QString dir = SrCacheDir();
+    emit srStateChanged();
+    // 自动超分会连着跑几十页，只在手动发起时提示「处理中」，避免刷屏
+    if (manual)
+        emit srToast(QStringLiteral("第 %1 页超分处理中…").arg(index + 1), QStringLiteral("text"));
+
+    // 解码 + 推理 + 落盘全在工作线程：UI 线程只等一个 finished 信号。
+    srWatcher_->setFuture(QtConcurrent::run([src, index, generation, manual, cancel, chapterKey,
+                                              model, scale, dir]() -> SrJob {
+        SrJob job;
+        job.index = index;
+        job.generation = generation;
+        job.manual = manual;
+
+        const QFileInfo fi(src);
+        if (!fi.exists()) {
+            job.error = QStringLiteral("图片文件不存在");
+            return job;
+        }
+        if (model.isEmpty()) {
+            job.error = QStringLiteral("没有可用模型");
+            return job;
+        }
+        if (dir.isEmpty()) {
+            job.error = QStringLiteral("缓存目录不可写");
+            return job;
+        }
+        job.model = model;
+        job.scale = scale;
+
+        // 缓存键：章节 + 页序 + 模型 + 倍数（源文件大小/时间参与哈希，页面重下后自动作废）
+        const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6")
+                                .arg(chapterKey, QString::number(index + 1), model,
+                                     QString::number(scale))
+                                .arg(QString::number(fi.size()),
+                                     QString::number(fi.lastModified().toSecsSinceEpoch()));
+        const QString digest =
+            QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1)
+                                    .toHex()
+                                    .left(10));
+        const QString out = QDir(dir).filePath(
+            QStringLiteral("%1_p%2_%3_%4x_%5.jpg")
+                .arg(SafeToken(chapterKey).left(24))
+                .arg(index + 1, 3, 10, QLatin1Char('0'))
+                .arg(SafeToken(model), QString::number(scale), digest));
+        if (QFileInfo::exists(out)) {
+            job.ok = true;
+            job.path = out;
+            return job;
+        }
+
+        const QImage img(src);
+        if (img.isNull()) {
+            job.error = QStringLiteral("当前页图片解码失败");
+            return job;
+        }
+        const SrEngine::Result r = SrEngine::UpscaleEx(img, model, nullptr, cancel.get());
+        if (cancel->load()) {
+            job.error = QStringLiteral("已取消");
+            return job;
+        }
+        if (r.image.isNull()) {
+            job.error = r.error.isEmpty() ? QStringLiteral("超分失败") : r.error;
+            return job;
+        }
+        job.ms = r.ms;
+        // 先写临时文件再改名：界面不会读到写了一半的图
+        const QString tmp = out + QStringLiteral(".part");
+        if (!r.image.save(tmp, "JPG", 92)) {
+            QFile::remove(tmp);
+            job.error = QStringLiteral("超分结果写入缓存失败");
+            return job;
+        }
+        QFile::remove(out);
+        if (!QFile::rename(tmp, out)) {
+            QFile::remove(tmp);
+            job.error = QStringLiteral("超分结果写入缓存失败");
+            return job;
+        }
+        job.ok = true;
+        job.path = out;
+        return job;
+    }));
+}
+
+void ReaderVm::OnSrFinished()
+{
+    const SrJob job = srWatcher_->result();
+    srRunning_ = false;
+    srJobPage_ = -1;
+    if (job.index >= 0)
+        srPending_.remove(job.index);
+
+    // 换章 / 关闭 / 取消之后回来的结果一律丢弃（缓存文件留在磁盘上，下次可复用）
+    if (job.generation == srGeneration_ && job.index >= 0 && job.index < pages_.size()) {
+        if (job.ok && srWanted_.contains(job.index)) {
+            SyncSrSize();
+            srPaths_[job.index] = job.path;
+            emit srPathsChanged();
+            emit srChanged(job.index);
+            qInfo("sr: applied page=%d model=%s scale=%d %.0fms -> %s", job.index + 1,
+                  qPrintable(job.model), job.scale, job.ms, qPrintable(job.path));
+            if (job.manual) {
+                emit srToast(QStringLiteral("第 %1 页超分完成 · %2× · %3ms")
+                                 .arg(job.index + 1)
+                                 .arg(job.scale)
+                                 .arg(job.ms, 0, 'f', 0),
+                             QStringLiteral("success"));
+            }
+        } else if (!job.ok) {
+            srWanted_.remove(job.index);
+            emit srChanged(job.index);
+            qWarning("sr: page=%d failed: %s", job.index + 1, qPrintable(job.error));
+            // 失败一律如实报出来（模型/后端不可用、显存不足、图片过大……）
+            emit srToast(QStringLiteral("第 %1 页超分失败：%2")
+                             .arg(job.index + 1)
+                             .arg(job.error),
+                         QStringLiteral("danger"));
+        }
+    }
+    emit srStateChanged();
+    PumpSr();
+}
+
+QString ReaderVm::ChapterKey() const
+{
+    if (!chapterId_.isEmpty())
+        return chapterId_;
+    if (!pages_.isEmpty())
+        return QFileInfo(pages_.first()).absolutePath();
+    return QStringLiteral("reader");
+}
+
+QString ReaderVm::SrCacheDir()
+{
+    // 首选应用缓存根（跟随设置页的「缓存目录」）；不可写时退回系统临时目录。
+    // 两种都不可写才报错——超分结果没地方放，就不该假装成功。
+    QStringList roots;
+    roots << CachePath::Root();
+    roots << QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    for (const QString &root : roots) {
+        if (root.isEmpty())
+            continue;
+        const QString dir = QDir(root).filePath(QStringLiteral("sr"));
+        if (QFileInfo::exists(dir) || QDir().mkpath(dir))
+            return dir;
+    }
+    return QString();
 }

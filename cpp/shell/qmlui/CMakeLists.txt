@@ -23,6 +23,11 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Quick QuickControls2 
 
 qt_standard_project_setup()
 
+# QTP0001 必须置 NEW：否则 QML 模块落在 :/JmUi，而引擎内建的资源导入路径是
+# :/qt/qml —— 桌面靠构建目录里的 qmldir 碰巧能解析，Android 上 APK 里没有那个目录，
+# 启动会直接报 "Module \"JmUi\" contains no type named \"Main\"" 并退出（真机已复现）。
+qt_policy(SET QTP0001 NEW)
+
 set(JM_SHELL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(JM_UI_DIR "${JM_SHELL_DIR}/ui")
 
@@ -81,47 +86,15 @@ set(JM_KERNEL_SOURCES
     "${JM_UI_DIR}/models.h"
 )
 
-set(JM_QMLUI_SOURCES
-    main.cpp
-    core/theme.h
-    core/theme.cpp
-    core/appcontext.h
-    core/appcontext.cpp
-    core/comicmodel.h
-    core/comicmodel.cpp
-    core/vm_app.h
-    core/vm_app.cpp
-    core/vm_home.h
-    core/vm_home.cpp
-    core/vm_search.h
-    core/vm_search.cpp
-    core/vm_comicactions.h
-    core/vm_comicactions.cpp
-    core/vm_detail.h
-    core/vm_detail.cpp
-    core/historystore.h
-    core/historystore.cpp
-    core/vm_downloads.h
-    core/vm_downloads.cpp
-    core/vm_library.h
-    core/vm_library.cpp
-    core/vm_settings.h
-    core/vm_settings.cpp
-    core/vm_proxy.h
-    core/vm_proxy.cpp
-    core/vm_sr.h
-    core/vm_sr.cpp
-    core/vm_category.h
-    core/vm_category.cpp
-    core/vm_comments.h
-    core/vm_comments.cpp
-    core/vm_nas.h
-    core/vm_nas.cpp
-    core/vm_about.h
-    core/vm_about.cpp
-    core/vm_reader.h
-    core/vm_reader.cpp
-)
+# core/ 下的 ViewModel 自动收集：新增 VM 不需要改 CMake。
+# 必须用相对路径（qt_add_qml_module 的资源路径要求），所以先 glob 再转相对。
+file(GLOB _jm_core_abs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/core/*.cpp"
+                                          "${CMAKE_CURRENT_SOURCE_DIR}/core/*.h")
+set(JM_QMLUI_SOURCES main.cpp)
+foreach(_f IN LISTS _jm_core_abs)
+    file(RELATIVE_PATH _r "${CMAKE_CURRENT_SOURCE_DIR}" "${_f}")
+    list(APPEND JM_QMLUI_SOURCES "${_r}")
+endforeach()
 
 qt_add_executable(jmcomic_qml ${JM_QMLUI_SOURCES} ${JM_KERNEL_SOURCES})
 

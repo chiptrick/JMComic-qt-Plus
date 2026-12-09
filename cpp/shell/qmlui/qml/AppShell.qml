@@ -39,6 +39,7 @@ Item {
         Component { id: cSettings; PageSettings {} }
         Component { id: cProxy; PageProxy {} }
         Component { id: cSr; PageSr {} }
+        Component { id: cBatchSr; PageBatchSr {} }
         Component { id: cAccount; PageAccount {} }
         Component { id: cHelp; PageHelp {} }
         Component { id: cAbout; PageAbout {} }
@@ -49,7 +50,7 @@ Item {
             "home": cHome, "category": cCategory, "library": cLibrary,
             "downloads": cDownloads, "me": cMe, "search": cSearch,
             "detail": cDetail, "reader": cReader, "settings": cSettings,
-            "proxy": cProxy, "sr": cSr, "account": cAccount,
+            "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "account": cAccount,
             "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments
         }
     }

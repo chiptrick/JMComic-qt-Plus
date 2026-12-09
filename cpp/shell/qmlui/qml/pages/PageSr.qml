@@ -10,14 +10,35 @@ Item {
     property string pageId: "sr"
     property string pageTitle: qsTr("超分")
 
-    Component.onCompleted: Sr.refresh()
+    // 测速范围：installed | all | group
+    property string benchScope: "installed"
+    property string benchGroup: ""
 
-    // 模型包在下载/校验时轮询进度
+    readonly property int benchTargetCount: {
+        if (page.benchScope === "group") {
+            for (var i = 0; i < Sr.bench.groups.length; ++i) {
+                if (Sr.bench.groups[i].value === page.benchGroup)
+                    return Sr.bench.groups[i].count
+            }
+            return 0
+        }
+        return Sr.bench.scopeCounts[page.benchScope] || 0
+    }
+
+    Component.onCompleted: {
+        Sr.refresh()
+        Sr.bench.reload()
+    }
+
+    // 模型包在下载/校验时轮询进度；测速是后台任务，同样靠轮询取快照
     Timer {
         interval: 500
         repeat: true
-        running: Sr.anyActive || Sr.busy
-        onTriggered: Sr.poll()
+        running: Sr.anyActive || Sr.busy || Sr.bench.running || Sr.bench.loading
+        onTriggered: {
+            Sr.poll()
+            Sr.bench.poll()
+        }
     }
 
     Flickable {
@@ -94,6 +115,298 @@ Item {
                                    .arg(modelData.denoise).arg(modelData.tile)
                         clickable: true
                         onClicked: Sr.selectModel(modelData.name)
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 模型测速
+            SectionHeader {
+                width: parent.width
+                text: qsTr("模型测速")
+                actionText: qsTr("清空结果")
+                onActionClicked: Sr.bench.clear()
+            }
+
+            AppCard {
+                width: parent.width
+                height: benchCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: benchCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText {
+                        text: Sr.bench.legendText
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppText { text: qsTr("测试范围") }
+
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+
+                        AppChip {
+                            text: qsTr("已安装")
+                            height: Theme.touchMin
+                            selected: page.benchScope === "installed"
+                            interactive: !Sr.bench.running
+                            onClicked: page.benchScope = "installed"
+                        }
+                        AppChip {
+                            text: qsTr("全部模型")
+                            height: Theme.touchMin
+                            selected: page.benchScope === "all"
+                            interactive: !Sr.bench.running
+                            onClicked: page.benchScope = "all"
+                        }
+                        AppChip {
+                            text: qsTr("按分组")
+                            height: Theme.touchMin
+                            selected: page.benchScope === "group"
+                            interactive: !Sr.bench.running
+                            onClicked: page.benchScope = "group"
+                        }
+                    }
+
+                    AppCombo {
+                        width: parent.width
+                        visible: page.benchScope === "group"
+                        options: Sr.bench.groups
+                        optionValue: page.benchGroup
+                        onValuePicked: function(v) { if (v) page.benchGroup = v }
+                        onVisibleChanged: {
+                            if (visible && page.benchGroup === "" && Sr.bench.groups.length > 0)
+                                page.benchGroup = Sr.bench.groups[0].value
+                        }
+                    }
+
+                    AppText {
+                        text: qsTr("将测试 %1 个模型 · 单块 %2×%2").arg(page.benchTargetCount)
+                                                                    .arg(Sr.bench.tile)
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    Row {
+                        spacing: Theme.spaceSm
+
+                        AppButton {
+                            text: qsTr("开始测速")
+                            iconName: "speed"
+                            enabled: !Sr.bench.running && !Sr.bench.loading
+                                     && page.benchTargetCount > 0
+                            onClicked: Sr.bench.start(page.benchScope, page.benchGroup)
+                        }
+                        AppButton {
+                            text: Sr.bench.cancelling ? qsTr("正在停止…") : qsTr("停止")
+                            variant: "danger"
+                            visible: Sr.bench.running
+                            enabled: !Sr.bench.cancelling
+                            onClicked: Sr.bench.cancel()
+                        }
+                        AppButton {
+                            text: qsTr("重新枚举硬件")
+                            variant: "ghost"
+                            enabled: !Sr.bench.running
+                            onClicked: Sr.bench.reload()
+                        }
+                    }
+
+                    AppText {
+                        text: Sr.bench.statusText
+                        tone: Sr.bench.running ? "accent" : "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    ProgressBar {
+                        id: benchBar
+                        width: parent.width
+                        visible: Sr.bench.running
+                        from: 0
+                        to: Math.max(1, Sr.bench.total)
+                        value: Sr.bench.done
+                        background: Rectangle {
+                            implicitHeight: 6
+                            radius: Theme.radiusSm
+                            color: Theme.surfaceAlt
+                        }
+                        contentItem: Item {
+                            implicitHeight: 6
+                            Rectangle {
+                                width: benchBar.visualPosition * benchBar.width
+                                height: parent.height
+                                radius: Theme.radiusSm
+                                color: Theme.accent
+                            }
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: Sr.bench.hasPending && !Sr.bench.running
+
+                        AppText {
+                            text: qsTr("上次测试未完成，还剩 %1 个模型").arg(Sr.bench.pendingCount)
+                            tone: "dim"
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, parent.width - resumeBtn.width
+                                            - dismissBtn.width - Theme.spaceSm * 2)
+                        }
+                        AppButton {
+                            id: resumeBtn
+                            text: qsTr("继续测试")
+                            variant: "secondary"
+                            onClicked: Sr.bench.resume()
+                        }
+                        AppButton {
+                            id: dismissBtn
+                            text: qsTr("忽略")
+                            variant: "ghost"
+                            onClicked: Sr.bench.dismissPending()
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: Sr.bench.rows.length > 0
+
+                        AppText {
+                            text: qsTr("结果（%1）").arg(Sr.bench.rows.length)
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, parent.width - sortBtn.width - Theme.spaceSm)
+                        }
+                        AppButton {
+                            id: sortBtn
+                            text: Sr.bench.sortFastest ? qsTr("排序：最快优先")
+                                                       : qsTr("排序：目录顺序")
+                            variant: "ghost"
+                            onClicked: Sr.bench.sortFastest = !Sr.bench.sortFastest
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: Sr.bench.loading
+
+                        Repeater {
+                            model: 3
+                            delegate: Skeleton {
+                                width: parent.width
+                                height: Theme.touchMin
+                            }
+                        }
+                    }
+
+                    EmptyState {
+                        width: parent.width
+                        visible: !Sr.bench.loading && Sr.bench.rows.length === 0
+                        iconName: "speed"
+                        title: qsTr("还没有测速结果")
+                        description: qsTr("选好范围后开始测速；结果会自动保存，换显卡或换设备后自动作废。")
+                    }
+
+                    ListView {
+                        id: benchList
+                        width: parent.width
+                        height: Math.min(contentHeight, 480)
+                        visible: Sr.bench.rows.length > 0
+                        model: Sr.bench.rows
+                        clip: true
+                        spacing: Theme.spaceSm
+
+                        delegate: AppCard {
+                            required property var modelData
+                            width: benchList.width
+                            height: benchRowCol.implicitHeight + Theme.spaceLg * 2
+
+                            Column {
+                                id: benchRowCol
+                                anchors.fill: parent
+                                anchors.margins: Theme.spaceLg
+                                spacing: Theme.spaceXs
+
+                                Row {
+                                    width: parent.width
+                                    spacing: Theme.spaceSm
+
+                                    AppText {
+                                        text: modelData.model
+                                        tone: modelData.state === "failed" ? "danger" : "text"
+                                        width: Math.max(0, parent.width - bestText.implicitWidth
+                                                        - Theme.spaceSm)
+                                    }
+                                    AppText {
+                                        id: bestText
+                                        text: modelData.bestText
+                                        tone: "accent"
+                                        visible: modelData.bestText !== ""
+                                    }
+                                }
+
+                                AppText {
+                                    text: modelData.detail
+                                    variant: "caption"
+                                    tone: "dim"
+                                    width: parent.width
+                                    visible: modelData.detail !== ""
+                                }
+
+                                Flow {
+                                    width: parent.width
+                                    spacing: Theme.spaceXs
+                                    visible: modelData.cells.length > 0
+                                             && modelData.state !== "missing"
+                                             && modelData.state !== "queued"
+
+                                    Repeater {
+                                        model: modelData.cells
+                                        delegate: AppChip {
+                                            required property var modelData
+                                            interactive: false
+                                            selected: modelData.best
+                                            text: {
+                                                switch (modelData.state) {
+                                                case "ok":
+                                                    return "%1 %2".arg(modelData.shortLabel)
+                                                                   .arg(modelData.msText)
+                                                case "failed":
+                                                    return qsTr("%1 失败").arg(modelData.shortLabel)
+                                                case "unavailable":
+                                                    return qsTr("%1 不可用").arg(modelData.shortLabel)
+                                                case "testing":
+                                                    return qsTr("%1 测试中…").arg(modelData.shortLabel)
+                                                case "queued":
+                                                    return qsTr("%1 排队").arg(modelData.shortLabel)
+                                                default:
+                                                    return modelData.shortLabel
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                AppText {
+                                    text: modelData.note
+                                    variant: "caption"
+                                    tone: modelData.state === "failed" ? "danger" : "dim"
+                                    wrap: true
+                                    width: parent.width
+                                    visible: modelData.note !== ""
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -200,6 +513,11 @@ Item {
 
     Connections {
         target: Sr
+        function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
+    }
+
+    Connections {
+        target: Sr.bench
         function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
     }
 }

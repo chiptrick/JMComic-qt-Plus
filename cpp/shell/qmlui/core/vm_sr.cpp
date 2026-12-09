@@ -38,6 +38,7 @@ SrVm &SrVm::I()
 SrVm::SrVm()
 {
     backends_ = BackendOptions();
+    bench_ = &SrBenchVm::I();
     Rebuild();
 }
 

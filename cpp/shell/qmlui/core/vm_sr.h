@@ -8,6 +8,8 @@
 #include <QObject>
 #include <QVariantList>
 
+#include "vm_srbench.h"
+
 class SrVm : public QObject
 {
     Q_OBJECT
@@ -26,10 +28,13 @@ class SrVm : public QObject
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool anyActive READ anyActive NOTIFY stateChanged)
+    // 模型测速（子对象：Sr.bench.xxx）。新页面层只在超分页挂这一份，不新开单例。
+    Q_PROPERTY(SrBenchVm *bench READ bench CONSTANT)
 
 public:
     static SrVm &I();
 
+    SrBenchVm *bench() const { return bench_; }
     QVariantList models() const { return models_; }
     QString currentModel() const { return currentModel_; }
     QVariantList packages() const { return packages_; }
@@ -76,4 +81,5 @@ private:
     QString status_;
     bool busy_ = false;
     bool anyActive_ = false;
+    SrBenchVm *bench_ = nullptr;
 };

@@ -27,6 +27,7 @@ Item {
     readonly property int unitCount: Math.ceil(Reader.pages.length / unitSize)
 
     Component.onCompleted: {
+        Reader.refreshSr()
         if (params && params.localDir) {
             Reader.openLocal(params.localDir)
         } else if (params && params.chapterId) {
@@ -37,6 +38,14 @@ Item {
     }
 
     Component.onDestruction: Reader.close()
+
+    onCurrentChanged: Reader.noteCurrentPage(current)
+
+    // 超分的结果与失败原因由 Reader 统一发信号，界面只负责呈现
+    Connections {
+        target: Reader
+        function onSrToast(text, tone) { Toasts.show(text, { tone: tone }) }
+    }
 
     // ---------------------------------------------------------------- 内容
     Item {
@@ -63,7 +72,7 @@ Item {
 
                 ReaderImage {
                     anchors.fill: parent
-                    source: modelData
+                    source: page.sourceAt(Reader.pages, Reader.srPaths, index)
                     zoom: Reader.zoom
                 }
             }
@@ -95,7 +104,8 @@ Item {
                     ReaderImage {
                         width: pageView.width / page.unitSize
                         height: pageView.height
-                        source: page.unitSource(parent.parent.sectionIndex, 0)
+                        source: page.sourceAt(Reader.pages, Reader.srPaths,
+                                              parent.parent.sectionIndex * page.unitSize)
                         zoom: Reader.zoom
                     }
 
@@ -103,40 +113,37 @@ Item {
                         width: pageView.width / page.unitSize
                         height: pageView.height
                         visible: page.unitSize === 2
-                        source: page.unitSource(parent.parent.sectionIndex, 1)
+                        source: page.sourceAt(Reader.pages, Reader.srPaths,
+                                              parent.parent.sectionIndex * page.unitSize + 1)
                         zoom: Reader.zoom
                     }
                 }
             }
         }
 
-        // 点击分区：中间显隐工具条，两侧翻页（滚动模式下只显隐工具条）
-        MouseArea {
-            anchors.fill: parent
+        // 点击分区：中间显隐工具条，两侧翻页（滚动模式下只显隐工具条）。
+        //
+        // 用 TapHandler 而不是 MouseArea：MouseArea 盖在上面会抢走按下并偷走拖动，
+        // 页内的 Pager / ListView 就再也滑不动了。TapHandler 只观察点击，不参与拖动。
+        TapHandler {
             enabled: !page.scrollMode
-            propagateComposedEvents: true
-            onClicked: function(mouse) {
-                var w = width
-                if (mouse.x < w * 0.3)
+            onTapped: function(eventPoint, button) {
+                var w = page.width
+                var x = eventPoint.position.x
+                if (x < w * 0.3)
                     page.turn(-1)
-                else if (mouse.x > w * 0.7)
+                else if (x > w * 0.7)
                     page.turn(1)
                 else
                     page.chrome = !page.chrome
-                mouse.accepted = false
             }
-            z: 1
         }
 
-        MouseArea {
-            anchors.fill: parent
+        TapHandler {
             enabled: page.scrollMode
-            propagateComposedEvents: true
-            onClicked: function(mouse) {
+            onTapped: function(eventPoint, button) {
                 page.chrome = !page.chrome
-                mouse.accepted = false
             }
-            z: 1
         }
     }
 
@@ -172,6 +179,15 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: Theme.spaceSm
             anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.spaceXs
+
+            BusyIndicator {
+                running: Reader.srBusy
+                visible: Reader.srBusy
+                implicitWidth: Theme.fontBody + 4
+                implicitHeight: Theme.fontBody + 4
+                anchors.verticalCenter: parent.verticalCenter
+            }
 
             AppText {
                 text: qsTr("%1 / %2").arg(page.current + 1).arg(Math.max(1, Reader.pages.length))
@@ -230,6 +246,7 @@ Item {
     // ---------------------------------------------------------------- 菜单
     Menu {
         id: readerMenu
+        onAboutToShow: Reader.refreshSr()
 
         Menu {
             title: qsTr("阅读模式")
@@ -252,6 +269,42 @@ Item {
                     checked: Reader.mode === modelData.value
                     onTriggered: Reader.mode = modelData.value
                 }
+            }
+        }
+
+        // 超分（旧层是菜单里的「本张超分 / 自动超分」两个入口）
+        Menu {
+            title: qsTr("超分")
+
+            MenuItem {
+                text: qsTr("本张超分 (F2)")
+                enabled: Reader.srAvailable && Reader.pages.length > 0
+                checkable: true
+                checked: Reader.srActive(page.current)
+                onTriggered: Reader.toggleSr(page.current)
+            }
+            MenuItem {
+                text: qsTr("自动超分（每页）")
+                enabled: Reader.srAvailable
+                checkable: true
+                checked: Reader.autoSr
+                onTriggered: Reader.autoSr = !Reader.autoSr
+            }
+            MenuItem {
+                text: qsTr("取消超分（恢复原图）")
+                enabled: Reader.srAnyActive()
+                onTriggered: Reader.cancelSrAll()
+            }
+            // 不可用时把原因摆出来，而不是让菜单项静默失效
+            MenuItem {
+                text: qsTr("超分不可用：%1").arg(Reader.srReason)
+                enabled: false
+                visible: !Reader.srAvailable
+            }
+            MenuItem {
+                text: qsTr("模型：%1 · %2×").arg(Reader.srModel).arg(Reader.srScale)
+                enabled: false
+                visible: Reader.srAvailable
             }
         }
 
@@ -307,9 +360,17 @@ Item {
     }
 
     // ---------------------------------------------------------------- 动作
+    // 超分后的图直接顶替原图；未超分（或已取消）时回落到原图。
+    // pages / srPaths 必须作为参数传进来：绑定依赖的是求值时读到的属性。
+    function sourceAt(pages, srPaths, index) {
+        if (index < 0 || index >= pages.length)
+            return ""
+        var up = srPaths[index]
+        return (up !== undefined && up !== "") ? up : pages[index]
+    }
+
     function unitSource(unitIndex, offset) {
-        var idx = unitIndex * page.unitSize + offset
-        return idx < Reader.pages.length ? Reader.pages[idx] : ""
+        return page.sourceAt(Reader.pages, Reader.srPaths, unitIndex * page.unitSize + offset)
     }
 
     function turn(delta) {
@@ -338,6 +399,8 @@ Item {
             Reader.zoom = Math.max(20, Reader.zoom - 25)
         else if (event.key === Qt.Key_0)
             Reader.zoom = 100
+        else if (event.key === Qt.Key_F2)
+            Reader.toggleSr(page.current)
         else
             return
         event.accepted = true
