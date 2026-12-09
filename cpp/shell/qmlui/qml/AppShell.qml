@@ -58,6 +58,10 @@ Item {
         return registry.map[page] || registry.map["home"]
     }
 
+    function pageIds() {
+        return Object.keys(registry.map)
+    }
+
     function tabOf(page) {
         for (var i = 0; i < tabs.length; ++i) {
             if (tabs[i].id === page)

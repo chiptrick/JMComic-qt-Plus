@@ -11,6 +11,60 @@ ApplicationWindow {
     color: Theme.bg
 
     AppShell {
+        id: shell
         anchors.fill: parent
+    }
+
+    // ------------------------------------------------------------ 回归入口
+    // 由 main.cpp 通过 QMetaObject::invokeMethod 调用（--page / --smoke / --shot）。
+    function openPage(page) {
+        Nav.reset(page, {})
+    }
+
+    function pageIds() {
+        return shell.pageIds()
+    }
+
+    // 逐页导航一遍并可选截图：任何页面的 QML 错误都会出现在 stderr，
+    // 走完全部页面后退出。
+    function runSmoke(shotDir) {
+        smoke.ids = root.pageIds()
+        smoke.idx = 0
+        smoke.shotDir = shotDir || ""
+        smoke.next()
+    }
+
+    Timer {
+        id: smoke
+        property var ids: []
+        property int idx: 0
+        property string shotDir: ""
+
+        interval: 350
+        repeat: false
+
+        function next() {
+            if (idx >= ids.length) {
+                Qt.quit()
+                return
+            }
+            root.openPage(ids[idx])
+            restart()
+        }
+
+        onTriggered: {
+            if (shotDir !== "") {
+                var name = shotDir + "/" + ids[idx] + ".jpg"
+                var pageId = ids[idx]
+                shell.grabToImage(function(result) {
+                    result.saveToFile(name)
+                    idx += 1
+                    next()
+                })
+            } else {
+                idx += 1
+                next()
+            }
+        }
     }
 }

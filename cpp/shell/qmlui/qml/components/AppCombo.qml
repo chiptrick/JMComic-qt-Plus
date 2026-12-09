@@ -9,9 +9,11 @@ ComboBox {
 
     // [{label: "10 秒", value: 10}]
     property var options: []
-    property var value: null
+    // 名字不能叫 value / valueChanged（ComboBox 已有同名信号），
+    // 信号也不能叫 optionValueChanged（会与属性自带的变更信号重名）。
+    property var optionValue: null
 
-    signal valueChanged(var value)
+    signal valuePicked(var optionValue)
 
     implicitHeight: Theme.touchMin
     font.pixelSize: Theme.fontBody
@@ -24,13 +26,13 @@ ComboBox {
 
     onActivated: function(index) {
         var v = control.options[index] ? control.options[index].value : null
-        control.value = v
-        control.valueChanged(v)
+        control.optionValue = v
+        control.valuePicked(v)
     }
 
     Component.onCompleted: {
         for (var i = 0; i < options.length; ++i) {
-            if (options[i].value === value) {
+            if (options[i].value === optionValue) {
                 currentIndex = i
                 break
             }

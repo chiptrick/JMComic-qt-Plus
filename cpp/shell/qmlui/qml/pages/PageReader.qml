@@ -27,8 +27,13 @@ Item {
     readonly property int unitCount: Math.ceil(Reader.pages.length / unitSize)
 
     Component.onCompleted: {
-        if (params && params.chapterId)
+        if (params && params.localDir) {
+            Reader.openLocal(params.localDir)
+        } else if (params && params.chapterId) {
             Reader.open(params.chapterId, params.label || "")
+            Reader.recordRead(params.albumId || "", params.albumTitle || "",
+                              params.chapterId, params.label || "")
+        }
     }
 
     Component.onDestruction: Reader.close()
@@ -66,24 +71,22 @@ Item {
         }
 
         // 翻页模式（1/2/3/6）：一次手势一页
-        ListView {
+        Pager {
             id: pageView
             anchors.fill: parent
             visible: !page.scrollMode
-            orientation: ListView.Horizontal
-            model: page.unitCount
-            clip: true
-            snapMode: ListView.SnapOneRow
-            highlightMoveDuration: Theme.durationBase
-            boundsBehavior: Flickable.StopAtBounds
-            layoutDirection: page.rtl ? Qt.RightToLeft : Qt.LeftToRight
+            count: page.unitCount
+            rtl: page.rtl
             currentIndex: Math.floor(page.current / page.unitSize)
-            cacheBuffer: 800
+            pageFactory: function(index) { return unitComp }
+            onIndexChanged: function(index) { page.current = index * page.unitSize }
+        }
 
-            delegate: Item {
-                required property int index
-                width: pageView.width
-                height: pageView.height
+        Component {
+            id: unitComp
+
+            Item {
+                property int sectionIndex: 0
 
                 Row {
                     anchors.fill: parent
@@ -92,7 +95,7 @@ Item {
                     ReaderImage {
                         width: pageView.width / page.unitSize
                         height: pageView.height
-                        source: page.unitSource(index, 0)
+                        source: page.unitSource(parent.parent.sectionIndex, 0)
                         zoom: Reader.zoom
                     }
 
@@ -100,13 +103,11 @@ Item {
                         width: pageView.width / page.unitSize
                         height: pageView.height
                         visible: page.unitSize === 2
-                        source: page.unitSource(index, 1)
+                        source: page.unitSource(parent.parent.sectionIndex, 1)
                         zoom: Reader.zoom
                     }
                 }
             }
-
-            onCurrentIndexChanged: page.current = currentIndex * page.unitSize
         }
 
         // 点击分区：中间显隐工具条，两侧翻页（滚动模式下只显隐工具条）
@@ -323,7 +324,7 @@ Item {
         if (page.scrollMode)
             scrollView.currentIndex = page.current
         else
-            pageView.currentIndex = Math.floor(page.current / page.unitSize)
+            pageView.goTo(Math.floor(page.current / page.unitSize), true)
     }
 
     Keys.onPressed: function(event) {

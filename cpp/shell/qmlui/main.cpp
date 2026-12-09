@@ -17,9 +17,12 @@
 #include "core/vm_app.h"
 #include "core/vm_comicactions.h"
 #include "core/vm_detail.h"
+#include "core/vm_downloads.h"
+#include "core/vm_library.h"
 #include "core/vm_home.h"
 #include "core/vm_reader.h"
 #include "core/vm_search.h"
+#include "core/vm_settings.h"
 #include "data_migrator.h"
 #include "proxy_config.h"
 #include "session.h"
@@ -37,6 +40,9 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "ComicActions", &ComicActions::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Detail", &DetailVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Reader", &ReaderVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Downloads", &DownloadsVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Library", &LibraryVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Settings", &SettingsVm::I());
 }
 
 }  // namespace
@@ -47,6 +53,22 @@ int main(int argc, char *argv[])
     QGuiApplication::setApplicationName(QStringLiteral("JMComic"));
     QGuiApplication::setOrganizationName(QStringLiteral("JMComic"));
     QGuiApplication::setApplicationVersion(QStringLiteral("1.01"));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("JMComic (QML page layer)"));
+    parser.addHelpOption();
+    const QCommandLineOption pageOpt(QStringLiteral("page"),
+                                     QStringLiteral("启动后直接打开指定页面"),
+                                     QStringLiteral("id"));
+    const QCommandLineOption smokeOpt(QStringLiteral("smoke"),
+                                      QStringLiteral("逐页导航一遍后退出（回归冒烟）"));
+    const QCommandLineOption shotOpt(QStringLiteral("shot"),
+                                     QStringLiteral("配合 --smoke：把每页截图存到目录"),
+                                     QStringLiteral("dir"));
+    parser.addOption(pageOpt);
+    parser.addOption(smokeOpt);
+    parser.addOption(shotOpt);
+    parser.process(app);
 
     // 样式必须在加载任何 QML 之前定死：Controls 的默认样式会因平台不同而变，
     // 统一用 Basic 才是"桌面与移动同一套前端"的前提（外观完全由 Theme 决定）。
@@ -81,6 +103,14 @@ int main(int argc, char *argv[])
     engine.loadFromModule("JmUi", "Main");
     if (engine.rootObjects().isEmpty())
         return -1;
+
+    QObject *root = engine.rootObjects().first();
+    if (parser.isSet(smokeOpt)) {
+        const QString dir = parser.value(shotOpt);
+        QMetaObject::invokeMethod(root, "runSmoke", Q_ARG(QVariant, dir));
+    } else if (parser.isSet(pageOpt)) {
+        QMetaObject::invokeMethod(root, "openPage", Q_ARG(QVariant, parser.value(pageOpt)));
+    }
 
     return app.exec();
 }

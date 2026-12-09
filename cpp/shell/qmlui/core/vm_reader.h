@@ -53,6 +53,11 @@ public:
     void setScrollMs(int ms);
 
     Q_INVOKABLE void open(const QString &chapterId, const QString &label);
+    // 本地目录（已下载的章节）：直接扫文件，不走网络
+    Q_INVOKABLE void openLocal(const QString &dir);
+    // 记录一次阅读：历史页据此显示，清空历史时才真的删数据
+    Q_INVOKABLE void recordRead(const QString &albumId, const QString &albumTitle,
+                                const QString &chapterId, const QString &chapterName);
     Q_INVOKABLE void close();
 
 signals:

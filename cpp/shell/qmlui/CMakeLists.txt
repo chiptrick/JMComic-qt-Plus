@@ -99,6 +99,14 @@ set(JM_QMLUI_SOURCES
     core/vm_comicactions.cpp
     core/vm_detail.h
     core/vm_detail.cpp
+    core/historystore.h
+    core/historystore.cpp
+    core/vm_downloads.h
+    core/vm_downloads.cpp
+    core/vm_library.h
+    core/vm_library.cpp
+    core/vm_settings.h
+    core/vm_settings.cpp
     core/vm_reader.h
     core/vm_reader.cpp
 )

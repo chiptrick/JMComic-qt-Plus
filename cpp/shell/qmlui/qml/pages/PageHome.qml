@@ -38,7 +38,7 @@ Item {
             onSelected: function(index) { pager.currentIndex = index }
         }
 
-        SectionPager {
+        Pager {
             id: pager
             width: parent.width
             height: parent.height - strip.height - Theme.spaceXs

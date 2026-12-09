@@ -179,7 +179,8 @@ Item {
                                     s[modelData.id] = true
                                 page.selected = s
                             } else {
-                                Nav.push("reader", { chapterId: modelData.id, label: modelData.name })
+                                Nav.push("reader", { chapterId: modelData.id, label: modelData.name,
+                                          albumId: Detail.albumId, albumTitle: Detail.title })
                             }
                         }
                     }
@@ -197,7 +198,8 @@ Item {
                     enabled: Detail.chapters.length > 0
                     onClicked: {
                         var first = Detail.chapters[0]
-                        Nav.push("reader", { chapterId: first.id, label: first.name })
+                        Nav.push("reader", { chapterId: first.id, label: first.name,
+                                      albumId: Detail.albumId, albumTitle: Detail.title })
                     }
                 }
 

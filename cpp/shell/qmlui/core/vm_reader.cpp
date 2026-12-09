@@ -3,9 +3,12 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QSettings>
+#include <QDateTime>
+#include <QFileInfo>
 #include <QStandardPaths>
 
 #include "app_paths.h"
+#include "historystore.h"
 #include "appcontext.h"
 #include "page_loader.h"
 
@@ -106,6 +109,43 @@ void ReaderVm::open(const QString &chapterId, const QString &label)
     emit pagesChanged();
     emit stateChanged();
     AppContext::I().pages()->Load(chapterId, label);
+}
+
+void ReaderVm::openLocal(const QString &dir)
+{
+    QDir d(dir);
+    QStringList files;
+    const QStringList names = d.entryList(QDir::Files, QDir::Name);
+    for (const QString &n : names) {
+        const QString ext = QFileInfo(n).suffix().toLower();
+        if (ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")
+            || ext == QLatin1String("png") || ext == QLatin1String("webp")
+            || ext == QLatin1String("bmp") || ext == QLatin1String("gif"))
+            files << d.filePath(n);
+    }
+    chapterId_.clear();
+    label_ = QFileInfo(dir).fileName();
+    pages_ = files;
+    total_ = int(files.size());
+    done_ = total_;
+    error_ = files.isEmpty() ? QStringLiteral("这个目录里没有可读的图片") : QString();
+    loading_ = false;
+    emit pagesChanged();
+    emit stateChanged();
+}
+
+void ReaderVm::recordRead(const QString &albumId, const QString &albumTitle,
+                          const QString &chapterId, const QString &chapterName)
+{
+    if (chapterId.isEmpty())
+        return;
+    ReadRecord r;
+    r.albumId = albumId;
+    r.albumTitle = albumTitle;
+    r.chapterId = chapterId;
+    r.chapterName = chapterName;
+    r.at = QDateTime::currentSecsSinceEpoch();
+    HistoryStore::I().add(r);
 }
 
 void ReaderVm::close()
