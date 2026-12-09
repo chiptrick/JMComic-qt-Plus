@@ -1,4 +1,7 @@
-// 网络存储：节点列表 + 新增 + 校验/探测。
+// 网络存储：节点增删 + 校验/探测 + WebDAV 浏览与下载。
+//
+// 能力边界如实表达：只有 WebDAV 节点画「浏览」入口；本地目录 / SMB 共享只给说明文字，
+// 不留点不动的按钮。下载落在应用数据目录的 nas/ 下，覆盖已有文件前必须确认。
 import QtQuick
 import QtQuick.Controls
 import JmUi
@@ -12,68 +15,288 @@ Item {
 
     Component.onCompleted: Nas.reload()
 
-    Column {
+    // 文件行点「下载」：本地已有同名文件时先确认覆盖。
+    function startDownload(entry) {
+        if (Nas.localExists(entry.name)) {
+            dlTarget.name = entry.name
+            dlTarget.url = entry.url
+            dlTarget.size = entry.size
+            overwriteConfirm.open()
+        } else {
+            Nas.download(entry.name, entry.url, entry.size, false)
+        }
+    }
+
+    Flickable {
         anchors.fill: parent
-        anchors.margins: Theme.spaceMd
-        spacing: Theme.spaceMd
+        contentHeight: body.implicitHeight + Theme.spaceXxl
+        clip: true
 
-        AppCard {
+        Column {
+            id: body
             width: parent.width
-            height: note.implicitHeight + Theme.spaceLg * 2
+            padding: Theme.spaceMd
+            spacing: Theme.spaceMd
 
-            AppText {
-                id: note
-                anchors.fill: parent
-                anchors.margins: Theme.spaceLg
-                text: qsTr("目前只支持节点的校验与探测，浏览与下载尚未提供。")
-                tone: "dim"
-                wrap: true
+            // -------------------------------------------------- 节点列表
+            Column {
+                width: parent.width
+                spacing: Theme.spaceMd
+                visible: !Nas.browsing
+
+                AppCard {
+                    width: parent.width
+                    height: note.implicitHeight + Theme.spaceLg * 2
+
+                    AppText {
+                        id: note
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        text: qsTr("WebDAV 节点可以浏览目录，并把文件下载到应用数据目录的 nas/ 下。"
+                                   + "本地目录与 SMB 共享只做可用性校验——SMB 需要先在系统里映射网络驱动器。")
+                        tone: "dim"
+                        wrap: true
+                    }
+                }
+
+                SectionHeader {
+                    width: parent.width
+                    text: qsTr("节点（%1）").arg(Nas.nodes.length)
+                    actionText: qsTr("新增")
+                    onActionClicked: addDialog.open()
+                }
+
+                EmptyState {
+                    width: parent.width
+                    visible: Nas.nodes.length === 0
+                    iconName: "server"
+                    title: qsTr("还没有节点")
+                    description: qsTr("点「新增」添加本地目录或网络存储节点。")
+                }
+
+                ListView {
+                    id: nodeList
+                    width: parent.width
+                    height: Math.min(contentHeight, 420)
+                    visible: Nas.nodes.length > 0
+                    model: Nas.nodes
+                    clip: true
+                    spacing: Theme.spaceXs
+
+                    delegate: AppListRow {
+                        required property var modelData
+                        width: nodeList.width
+                        iconName: modelData.ok ? "check" : "server"
+                        title: modelData.name
+                        subtitle: "%1 · %2\n%3".arg(modelData.typeLabel).arg(modelData.target)
+                                             .arg(modelData.status)
+                                 + (modelData.hint !== "" ? "\n" + modelData.hint : "")
+
+                        Row {
+                            spacing: Theme.spaceXs
+
+                            AppIconButton {
+                                iconName: "folder"
+                                visible: modelData.browsable
+                                enabled: !Nas.busy
+                                onClicked: Nas.openNode(modelData.id)
+                            }
+                            AppIconButton {
+                                iconName: "refresh"
+                                enabled: !Nas.busy
+                                onClicked: Nas.probe(modelData.id)
+                            }
+                            AppIconButton {
+                                iconName: "trash"
+                                onClicked: {
+                                    removeTarget.id = modelData.id
+                                    removeConfirm.open()
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        }
 
-        SectionHeader {
-            width: parent.width
-            text: qsTr("节点（%1）").arg(Nas.nodes.length)
-            actionText: qsTr("新增")
-            onActionClicked: addDialog.open()
-        }
-
-        EmptyState {
-            width: parent.width
-            visible: Nas.nodes.length === 0
-            iconName: "server"
-            title: qsTr("还没有节点")
-            description: qsTr("点「新增」添加本地目录或网络存储节点。")
-        }
-
-        ListView {
-            width: parent.width
-            height: parent.height - y
-            visible: Nas.nodes.length > 0
-            model: Nas.nodes
-            clip: true
-            spacing: Theme.spaceXs
-
-            delegate: AppListRow {
-                required property var modelData
-                width: ListView.view.width
-                iconName: modelData.ok ? "check" : "server"
-                title: modelData.name
-                subtitle: "%1 · %2\n%3".arg(modelData.typeLabel).arg(modelData.target)
-                                     .arg(modelData.status)
+            // -------------------------------------------------- WebDAV 浏览
+            Column {
+                width: parent.width
+                spacing: Theme.spaceMd
+                visible: Nas.browsing
 
                 Row {
-                    spacing: Theme.spaceXs
-                    AppIconButton {
-                        iconName: "refresh"
-                        enabled: !Nas.busy
-                        onClicked: Nas.probe(modelData.id)
+                    width: parent.width
+                    spacing: Theme.spaceSm
+
+                    AppButton {
+                        text: qsTr("返回节点")
+                        variant: "ghost"
+                        iconName: "back"
+                        onClicked: Nas.closeBrowse()
                     }
-                    AppIconButton {
-                        iconName: "trash"
-                        onClicked: {
-                            removeTarget.id = modelData.id
-                            removeConfirm.open()
+                    AppButton {
+                        text: qsTr("上一级")
+                        variant: "secondary"
+                        enabled: Nas.canGoUp && !Nas.listing
+                        onClicked: Nas.goUp()
+                    }
+                    AppButton {
+                        text: qsTr("刷新")
+                        variant: "ghost"
+                        iconName: "refresh"
+                        enabled: !Nas.listing
+                        onClicked: Nas.refreshDir()
+                    }
+                }
+
+                AppCard {
+                    width: parent.width
+                    height: pathCol.implicitHeight + Theme.spaceLg * 2
+
+                    Column {
+                        id: pathCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        spacing: Theme.spaceXs
+
+                        AppText {
+                            width: parent.width
+                            text: Nas.browseNodeName
+                            variant: "subtitle"
+                        }
+                        AppText {
+                            width: parent.width
+                            text: Nas.browseUrl
+                            variant: "caption"
+                            tone: "dim"
+                            wrap: true
+                        }
+                    }
+                }
+
+                AppText {
+                    width: parent.width
+                    visible: Nas.listing
+                    text: qsTr("正在读取目录…")
+                    tone: "dim"
+                }
+
+                EmptyState {
+                    width: parent.width
+                    visible: !Nas.listing && Nas.listError !== ""
+                    iconName: "info"
+                    tone: "danger"
+                    title: qsTr("读取目录失败")
+                    description: Nas.listError
+                    actionText: qsTr("重试")
+                    onActionClicked: Nas.refreshDir()
+                }
+
+                EmptyState {
+                    width: parent.width
+                    visible: !Nas.listing && Nas.listError === "" && Nas.entries.length === 0
+                    iconName: "folder"
+                    title: qsTr("这个目录是空的")
+                }
+
+                ListView {
+                    id: entryList
+                    width: parent.width
+                    height: Math.min(contentHeight, 480)
+                    visible: Nas.entries.length > 0
+                    model: Nas.entries
+                    clip: true
+                    spacing: Theme.spaceXs
+
+                    delegate: AppListRow {
+                        required property var modelData
+                        required property int index
+                        width: entryList.width
+                        clickable: modelData.isDir
+                        iconName: modelData.isDir ? "folder" : "layers"
+                        title: modelData.name
+                        subtitle: modelData.isDir
+                                   ? qsTr("目录")
+                                   : (modelData.modified !== ""
+                                      ? qsTr("%1 · %2").arg(modelData.sizeText)
+                                                           .arg(modelData.modified)
+                                      : modelData.sizeText)
+                        onClicked: Nas.openEntry(index)
+
+                        AppIconButton {
+                            iconName: "download"
+                            visible: !modelData.isDir
+                            enabled: !Nas.transferring
+                            onClicked: page.startDownload(modelData)
+                        }
+                    }
+                }
+
+                // 下载进度：可取消、失败可重试。
+                AppCard {
+                    width: parent.width
+                    height: transferCol.implicitHeight + Theme.spaceLg * 2
+                    visible: Nas.transferState !== "idle"
+
+                    Column {
+                        id: transferCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        AppText {
+                            width: parent.width
+                            text: qsTr("下载：%1").arg(Nas.transferName)
+                            variant: "subtitle"
+                            wrap: true
+                        }
+
+                        ProgressBar {
+                            id: dlBar
+                            width: parent.width
+                            visible: Nas.transferState === "running"
+                            from: 0
+                            to: 100
+                            value: Nas.transferPercent
+                            background: Rectangle {
+                                implicitHeight: 6
+                                radius: Theme.radiusSm
+                                color: Theme.surfaceAlt
+                            }
+                            contentItem: Item {
+                                implicitHeight: 6
+                                Rectangle {
+                                    width: dlBar.visualPosition * dlBar.width
+                                    height: parent.height
+                                    radius: Theme.radiusSm
+                                    color: Theme.accent
+                                }
+                            }
+                        }
+
+                        AppText {
+                            width: parent.width
+                            text: Nas.transferText
+                            tone: Nas.transferState === "failed" ? "danger"
+                                  : (Nas.transferState === "done" ? "success" : "dim")
+                            wrap: true
+                        }
+
+                        Row {
+                            spacing: Theme.spaceSm
+
+                            AppButton {
+                                text: qsTr("取消")
+                                variant: "danger"
+                                visible: Nas.transferring
+                                onClicked: Nas.cancelDownload()
+                            }
+                            AppButton {
+                                text: qsTr("重试")
+                                variant: "secondary"
+                                visible: Nas.canRetry
+                                onClicked: Nas.retryDownload()
+                            }
                         }
                     }
                 }
@@ -86,6 +309,13 @@ Item {
         property string id: ""
     }
 
+    QtObject {
+        id: dlTarget
+        property string name: ""
+        property string url: ""
+        property int size: 0
+    }
+
     ConfirmDialog {
         id: removeConfirm
         title: qsTr("删除节点")
@@ -93,6 +323,15 @@ Item {
         confirmText: qsTr("删除")
         danger: true
         onConfirmed: Nas.remove(removeTarget.id)
+    }
+
+    ConfirmDialog {
+        id: overwriteConfirm
+        title: qsTr("覆盖已有文件")
+        message: qsTr("本地已存在同名文件「%1」，下载完成后会覆盖它。").arg(dlTarget.name)
+        confirmText: qsTr("覆盖下载")
+        danger: true
+        onConfirmed: Nas.download(dlTarget.name, dlTarget.url, dlTarget.size, true)
     }
 
     Dialog {

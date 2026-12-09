@@ -858,20 +858,23 @@ void JmApi::SignDaily()
     });
 }
 
-void JmApi::FavoriteFolder(int page)
+void JmApi::FavoriteFolder(int page, const QString &folderId)
 {
+    // 归一化：空串 = 「全部」（Python GetFavoritesReq2 的 folder_id 默认 "0"）
+    const QString fid = folderId.isEmpty() ? QStringLiteral("0") : folderId;
     if (avs_.isEmpty()) {
         // 没有会话就别发请求：/favorite 匿名必然 401，白等一次超时还把
         // "未登录"和"网络失败"混成同一个错误。
         emit FavoriteReady(false, {}, 0, QStringLiteral("未登录"));
+        emit FavoriteFolderListReady(false, {}, 0, fid, {}, QStringLiteral("未登录"));
         return;
     }
-    Enqueue([this, page] {
+    Enqueue([this, page, fid] {
         Request(QStringLiteral("/favorite"),
                 {{QStringLiteral("page"), QString::number(page)},
                  {QStringLiteral("o"), QStringLiteral("mr")},
-                 {QStringLiteral("folder_id"), QStringLiteral("0")}},
-                [this, page](const NetResult &r, const QString &ts) {
+                 {QStringLiteral("folder_id"), fid}},
+                [this, page, fid](const NetResult &r, const QString &ts) {
                     QString err;
                     int code = -1;
                     const QByteArray plain = Unwrap(r, ts, &err, &code);
@@ -884,6 +887,7 @@ void JmApi::FavoriteFolder(int page)
                             emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
                         }
                         emit FavoriteReady(false, {}, 0, err);
+                        emit FavoriteFolderListReady(false, {}, 0, fid, {}, err);
                         return;
                     }
                     const QJsonObject o = QJsonDocument::fromJson(plain).object();
@@ -891,11 +895,115 @@ void JmApi::FavoriteFolder(int page)
                     for (const QJsonValue &v : o.value(QLatin1String("list")).toArray())
                         items.append(JItem(v.toObject()));
                     const int total = o.value(QLatin1String("total")).toInt();
-                    emit Log(QStringLiteral("favorite page=%1 items=%2 total=%3")
-                                 .arg(page).arg(items.size()).arg(total));
+                    const QVector<JmFavoriteFolder> folders = ParseFavoriteFoldersPayload(plain);
+                    emit Log(QStringLiteral("favorite page=%1 folder=%2 items=%3 total=%4 folders=%5")
+                                 .arg(page).arg(fid).arg(items.size()).arg(total).arg(folders.size()));
                     emit FavoriteReady(true, items, total, QString());
+                    emit FavoriteFolderListReady(true, items, total, fid, folders, QString());
                 });
     });
+}
+
+QVector<JmFavoriteFolder> JmApi::ParseFavoriteFoldersPayload(const QByteArray &plain)
+{
+    QVector<JmFavoriteFolder> out;
+    const QJsonDocument doc = QJsonDocument::fromJson(plain);
+    if (!doc.isObject())
+        return out;
+    // Python ToolUtil.ParseFavoritesReq2：for v in raw["folder_list"]: {name: FID}
+    const QJsonArray arr = doc.object().value(QLatin1String("folder_list")).toArray();
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        JmFavoriteFolder f;
+        f.id = JStr(o, "FID");
+        f.name = JStr(o, "name");
+        // 没有 FID 的条目无法用于移动/删除，直接丢（不能让界面出现一个点了没反应的收藏夹）
+        if (f.id.isEmpty())
+            continue;
+        out.append(f);
+    }
+    return out;
+}
+
+void JmApi::FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form)
+{
+    if (avs_.isEmpty()) {
+        emit FavoriteFolderOpReady(false, QString(), QStringLiteral("未登录"));
+        return;
+    }
+    // 用户正在等结果：与发评论一样插队，别排在首页拉取后面。
+    EnqueueFront([this, type, form] {
+        QUrlQuery q;
+        for (const auto &kv : form)
+            q.addQueryItem(kv.first, kv.second);
+        q.addQueryItem(QStringLiteral("type"), type);
+        Request(QStringLiteral("/favorite_folder"), {},
+                [this, type](const NetResult &r, const QString &ts) {
+                    QString err;
+                    int code = -1;
+                    const QByteArray plain = Unwrap(r, ts, &err, &code);
+                    if (plain.isEmpty()) {
+                        if (code == 401) {
+                            avs_.clear();
+                            uid_ = 0;
+                            emit Log(QStringLiteral("favorite_folder auth expired (code 401)"));
+                            emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
+                        }
+                        emit FavoriteFolderOpReady(false, QString(), err);
+                        return;
+                    }
+                    // Python ParseMsgReq2：status=="ok" 才算成功，否则把 msg 当错误文案
+                    const QJsonObject o = QJsonDocument::fromJson(plain).object();
+                    const QString status = o.value(QLatin1String("status")).toString();
+                    const QString msg = o.value(QLatin1String("msg")).toString();
+                    const QString errMsg = o.value(QLatin1String("errorMsg")).toString();
+                    emit Log(QStringLiteral("favorite_folder type=%1 status=%2 msg=%3")
+                                 .arg(type, status, msg));
+                    if (status == QLatin1String("ok")) {
+                        emit FavoriteFolderOpReady(true, msg, QString());
+                        return;
+                    }
+                    QString e = errMsg;
+                    if (e.isEmpty())
+                        e = msg.isEmpty() ? QStringLiteral("服务端未返回结果") : msg;
+                    emit FavoriteFolderOpReady(false, msg, e);
+                },
+                true, q.toString(QUrl::FullyEncoded).toLatin1());
+    });
+}
+
+void JmApi::FavoriteFolderAdd(const QString &name)
+{
+    const QString n = name.trimmed();
+    if (n.isEmpty()) {
+        emit FavoriteFolderOpReady(false, QString(), QStringLiteral("收藏夹名称不能为空"));
+        return;
+    }
+    FavoriteFolderOp(QStringLiteral("add"), {{QStringLiteral("folder_name"), n}});
+}
+
+void JmApi::FavoriteFolderDelete(const QString &folderId)
+{
+    const QString fid = folderId.trimmed();
+    if (fid.isEmpty()) {
+        emit FavoriteFolderOpReady(false, QString(), QStringLiteral("缺少收藏夹 ID"));
+        return;
+    }
+    FavoriteFolderOp(QStringLiteral("del"), {{QStringLiteral("folder_id"), fid}});
+}
+
+void JmApi::FavoriteFolderMove(const QString &albumId, const QString &folderId)
+{
+    const QString aid = albumId.trimmed();
+    if (aid.isEmpty()) {
+        emit FavoriteFolderOpReady(false, QString(), QStringLiteral("缺少作品 ID"));
+        return;
+    }
+    // folder_id 允许为空串：Python FavoriteFoldView 里「全部」那一行的 fid 就是空串，
+    // 移回「全部」时照样发 folder_id=（ToolUtil.DictToUrl 对空值不跳过）。
+    FavoriteFolderOp(QStringLiteral("move"),
+                     {{QStringLiteral("folder_id"), folderId.trimmed()},
+                      {QStringLiteral("aid"), aid}});
 }
 
 void JmApi::FavoriteAdd(const QString &albumId)
@@ -945,6 +1053,23 @@ JmComment JCommentItem(const QJsonObject &o)
     c.addTime = JInt64(o, "addtime");
     c.albumId = JStr(o, "AID");
     c.albumName = JStr(o, "name");
+    // replys：Python ParseBookComment 逐条构造 CommentInfo 挂到 subComments。
+    // 这里只取展示需要的字段（不复制 albumId/albumName——Python 版在循环里把
+    // 子评论的 name/AID 写回了父评论，那是它的 bug，不照搬）。
+    for (const QJsonValue &rv : o.value(QLatin1String("replys")).toArray()) {
+        const QJsonObject r = rv.toObject();
+        JmCommentReply sub;
+        sub.id = JStr(r, "CID");
+        sub.uid = JInt64(r, "UID");
+        sub.user = JStr(r, "username");
+        const QJsonObject rexp = r.value(QLatin1String("expinfo")).toObject();
+        sub.levelName = JStr(rexp, "level_name");
+        sub.level = JInt(rexp, "level");
+        sub.content = JStr(r, "content");
+        sub.likes = JInt(r, "likes");
+        sub.addTime = JInt64(r, "addtime");
+        c.replies.append(sub);
+    }
     return c;
 }
 

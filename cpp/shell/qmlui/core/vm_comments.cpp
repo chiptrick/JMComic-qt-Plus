@@ -33,13 +33,29 @@ CommentsVm::CommentsVm()
                 if (page <= 1)
                     comments_.clear();
                 for (const JmComment &c : items) {
+                    QVariantList replies;
+                    for (const JmCommentReply &r : c.replies) {
+                        replies.append(QVariantMap{
+                            {QStringLiteral("id"), r.id},
+                            {QStringLiteral("uid"), r.uid},
+                            {QStringLiteral("user"), r.user},
+                            {QStringLiteral("levelName"), r.levelName},
+                            {QStringLiteral("content"), r.content},
+                            {QStringLiteral("likes"), r.likes},
+                            {QStringLiteral("addTime"), r.addTime},
+                        });
+                    }
                     comments_.append(QVariantMap{
                         {QStringLiteral("id"), c.id},
+                        {QStringLiteral("uid"), c.uid},
                         {QStringLiteral("user"), c.user},
                         {QStringLiteral("levelName"), c.levelName},
                         {QStringLiteral("content"), c.content},
                         {QStringLiteral("likes"), c.likes},
                         {QStringLiteral("addTime"), c.addTime},
+                        {QStringLiteral("albumId"), c.albumId},
+                        {QStringLiteral("albumName"), c.albumName},
+                        {QStringLiteral("replies"), replies},
                     });
                 }
                 emit changed();
@@ -49,6 +65,10 @@ CommentsVm::CommentsVm()
     connect(api, &JmApi::CommentSendReady, this,
             [this](bool ok, const QString &message, const QString &err) {
                 sending_ = false;
+                // 回复目标在本次发送结束（无论成败）后都清掉：留着会让用户
+                // 以为下一条还是回复同一个人。
+                replyToId_.clear();
+                replyToUser_.clear();
                 emit stateChanged();
                 if (!ok) {
                     emit toast(err.isEmpty() ? QStringLiteral("发送失败") : err,
@@ -65,6 +85,11 @@ void CommentsVm::load(const QString &albumId, int page)
 {
     if (albumId.isEmpty())
         return;
+    if (albumId != albumId_) {
+        // 换作品：回复目标属于上一部作品，必须清掉
+        replyToId_.clear();
+        replyToUser_.clear();
+    }
     albumId_ = albumId;
     loading_ = true;
     error_.clear();
@@ -77,8 +102,24 @@ void CommentsVm::load(const QString &albumId, int page)
 
 bool CommentsVm::send(const QString &text)
 {
+    return Send(text, QString());
+}
+
+bool CommentsVm::sendReply(const QString &text, const QString &commentId)
+{
+    const QString cid = commentId.trimmed();
+    if (cid.isEmpty())
+        return Send(text, QString());
+    return Send(text, cid);
+}
+
+bool CommentsVm::Send(const QString &text, const QString &replyTo)
+{
     const QString t = text.trimmed();
-    if (t.isEmpty() || albumId_.isEmpty() || sending_)
+    if (t.isEmpty() || albumId_.isEmpty())
+        return false;
+    // 防连点：一次只允许一条在飞（回复同样走这条通道）
+    if (sending_)
         return false;
     if (!UserSession::User().loggedIn) {
         emit toast(QStringLiteral("请先登录"), QStringLiteral("danger"));
@@ -86,6 +127,25 @@ bool CommentsVm::send(const QString &text)
     }
     sending_ = true;
     emit stateChanged();
-    AppContext::I().api()->SendComment(albumId_, t);
+    AppContext::I().api()->SendComment(albumId_, t, replyTo);
     return true;
+}
+
+void CommentsVm::setReplyTarget(const QString &commentId, const QString &user)
+{
+    const QString cid = commentId.trimmed();
+    if (cid.isEmpty())
+        return;
+    replyToId_ = cid;
+    replyToUser_ = user.trimmed();
+    emit stateChanged();
+}
+
+void CommentsVm::clearReplyTarget()
+{
+    if (replyToId_.isEmpty() && replyToUser_.isEmpty())
+        return;
+    replyToId_.clear();
+    replyToUser_.clear();
+    emit stateChanged();
 }

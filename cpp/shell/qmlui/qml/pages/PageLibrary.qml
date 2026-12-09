@@ -2,6 +2,12 @@
 //
 // 旧层五个近义入口（「我的收藏 / 本地收藏 / 我的评论 / 本地记录 / 观看记录」）在这里
 // 合并成三个语义明确的页签；「本地收藏」这个误导性入口不再存在。
+//
+// 多收藏夹（接口与 Python 版逐字对齐，见 jm_api.h）：
+//   新建 POST /favorite_folder type=add · 删除 type=del · 移动作品 type=move
+//   列表来自 GET /favorite 的 folder_list。
+// 旧层那个「多收藏夹管理尚未接入」的说明性弹窗换成了真实管理面板。
+// 收藏夹**重命名没有入口**：Python 版没有对应接口。
 import QtQuick
 import QtQuick.Controls
 import JmUi
@@ -15,6 +21,17 @@ Item {
 
     property int tab: 0
     readonly property var tabTitles: [qsTr("收藏"), qsTr("本地"), qsTr("历史")]
+
+    // 收藏夹选项：「全部」由界面补，folder_id 传 "0"（与 Python GetFavoritesReq2 一致）
+    readonly property var folderItems: {
+        var list = [{ id: "0", name: qsTr("全部") }]
+        for (var i = 0; i < Library.folders.length; ++i)
+            list.push({ id: Library.folders[i].id, name: Library.folders[i].name })
+        return list
+    }
+
+    property string deleteTargetId: ""
+    property string deleteTargetName: ""
 
     Component.onCompleted: {
         Library.reloadLocal()
@@ -52,37 +69,93 @@ Item {
             height: parent.height - y
             visible: page.tab === 0
 
-            EmptyState {
-                anchors.centerIn: parent
-                width: parent.width
-                visible: !App.loggedIn
-                iconName: "user"
-                title: qsTr("未登录")
-                description: qsTr("登录后才能看到云端收藏。")
-                actionText: qsTr("去登录")
-                onActionClicked: Nav.push("account", {})
-            }
-
-            EmptyState {
-                anchors.centerIn: parent
-                width: parent.width
-                visible: App.loggedIn && !Library.loading && Library.favorites.count === 0
-                iconName: "heart"
-                title: qsTr("还没有收藏")
-                description: qsTr("在作品详情页点「收藏」就会出现在这里。")
-            }
-
-            ComicGrid {
+            Column {
                 anchors.fill: parent
-                visible: App.loggedIn && Library.favorites.count > 0
-                model: Library.favorites
-                onActivated: function(comicId) { Nav.push("detail", { id: comicId }) }
-            }
+                spacing: Theme.spaceSm
 
-            BusyIndicator {
-                anchors.centerIn: parent
-                running: Library.loading
-                visible: Library.loading
+                // 收藏夹切换 + 管理入口（未登录时整行不出现，避免点了没反应）
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+                    visible: App.loggedIn
+
+                    ListView {
+                        id: folderRow
+                        width: parent.width - manageBtn.width - Theme.spaceSm
+                        height: Theme.touchMin
+                        orientation: ListView.Horizontal
+                        spacing: Theme.spaceSm
+                        clip: true
+                        model: page.folderItems
+
+                        delegate: AppButton {
+                            required property var modelData
+                            text: modelData.name
+                            variant: Library.folderId === modelData.id ? "primary" : "secondary"
+                            onClicked: Library.selectFolder(modelData.id)
+                        }
+                    }
+
+                    AppButton {
+                        id: manageBtn
+                        text: qsTr("管理")
+                        variant: "ghost"
+                        iconName: "folder"
+                        onClicked: manageSheet.open()
+                    }
+                }
+
+                AppText {
+                    width: parent.width
+                    text: qsTr("长按作品可移动到其它收藏夹")
+                    variant: "caption"
+                    tone: "faint"
+                    visible: App.loggedIn && Library.favorites.count > 0
+                }
+
+                Item {
+                    width: parent.width
+                    height: parent.height - y
+
+                    EmptyState {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        visible: !App.loggedIn
+                        iconName: "user"
+                        title: qsTr("未登录")
+                        description: qsTr("登录后才能看到云端收藏。")
+                        actionText: qsTr("去登录")
+                        onActionClicked: Nav.push("account", {})
+                    }
+
+                    EmptyState {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        visible: App.loggedIn && !Library.loading && Library.favorites.count === 0
+                        iconName: "heart"
+                        title: qsTr("还没有收藏")
+                        description: qsTr("在作品详情页点「收藏」就会出现在这里。")
+                    }
+
+                    ComicGrid {
+                        anchors.fill: parent
+                        visible: App.loggedIn && Library.favorites.count > 0
+                        model: Library.favorites
+                        onActivated: function(comicId) { Nav.push("detail", { id: comicId }) }
+                        onLongPressed: function(comicId, gx, gy) {
+                            if (!App.loggedIn)
+                                return
+                            moveSheet.albumId = comicId
+                            moveSheet.open()
+                        }
+                    }
+
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        running: Library.loading
+                        visible: Library.loading
+                    }
+                }
             }
         }
 
@@ -176,6 +249,11 @@ Item {
         localSheet.open()
     }
 
+    function createFolder() {
+        if (Library.createFolder(newName.text))
+            newName.text = ""
+    }
+
     Dialog {
         id: localSheet
         property var album: null
@@ -229,6 +307,173 @@ Item {
         }
     }
 
+    // ------------------------------------------------------------ 收藏夹管理
+    Dialog {
+        id: manageSheet
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            width: manageSheet.availableWidth
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("管理收藏夹")
+                variant: "subtitle"
+            }
+
+            Row {
+                width: parent.width
+                spacing: Theme.spaceSm
+
+                TextField {
+                    id: newName
+                    width: parent.width - createBtn.width - Theme.spaceSm
+                    height: Theme.touchMin
+                    placeholderText: qsTr("新收藏夹名称")
+                    color: Theme.text
+                    font.pixelSize: Theme.fontBody
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: newName.activeFocus ? Theme.accent : Theme.divider
+                    }
+                    onAccepted: page.createFolder()
+                }
+
+                AppButton {
+                    id: createBtn
+                    text: qsTr("新建")
+                    iconName: "plus"
+                    busy: Library.folderBusy
+                    enabled: newName.text.trim() !== "" && !Library.folderBusy
+                    onClicked: page.createFolder()
+                }
+            }
+
+            EmptyState {
+                width: parent.width
+                visible: Library.folders.length === 0
+                iconName: "folder"
+                title: qsTr("还没有收藏夹")
+                description: qsTr("在上面输入名称就能新建一个。")
+            }
+
+            ListView {
+                width: parent.width
+                height: Math.min(240, contentHeight)
+                visible: Library.folders.length > 0
+                model: Library.folders
+                clip: true
+                spacing: Theme.spaceXs
+
+                delegate: AppListRow {
+                    required property var modelData
+                    width: ListView.view.width
+                    iconName: "folder"
+                    title: modelData.name
+
+                    AppIconButton {
+                        iconName: "trash"
+                        iconColor: Theme.danger
+                        enabled: !Library.folderBusy
+                        onClicked: {
+                            page.deleteTargetId = modelData.id
+                            page.deleteTargetName = modelData.name
+                            deleteConfirm.open()
+                        }
+                    }
+                }
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("关闭")
+                variant: "ghost"
+                onClicked: manageSheet.close()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 移动到收藏夹
+    Dialog {
+        id: moveSheet
+        property string albumId: ""
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            width: moveSheet.availableWidth
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("移动到收藏夹")
+                variant: "subtitle"
+            }
+
+            ListView {
+                width: parent.width
+                height: Math.min(280, contentHeight)
+                model: page.folderItems
+                clip: true
+                spacing: Theme.spaceXs
+
+                delegate: AppListRow {
+                    required property var modelData
+                    width: ListView.view.width
+                    iconName: "folder"
+                    title: modelData.name
+                    clickable: true
+                    onClicked: {
+                        moveSheet.close()
+                        // 「全部」= 移出收藏夹：Python 版移动时给「全部」那一行发的
+                        // folder_id 是空串，不是 "0"。
+                        Library.moveToFolder(moveSheet.albumId,
+                                              modelData.id === "0" ? "" : modelData.id)
+                    }
+                }
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("取消")
+                variant: "ghost"
+                onClicked: moveSheet.close()
+            }
+        }
+    }
+
+    ConfirmDialog {
+        id: deleteConfirm
+        title: qsTr("删除收藏夹")
+        message: qsTr("将删除收藏夹「%1」，其中的作品会回到「全部」。此操作无法撤销。")
+                 .arg(page.deleteTargetName)
+        confirmText: qsTr("删除")
+        danger: true
+        onConfirmed: Library.deleteFolder(page.deleteTargetId)
+    }
+
     ConfirmDialog {
         id: clearConfirm
         title: qsTr("清空历史")
@@ -239,5 +484,10 @@ Item {
             Library.clearHistory()
             Toasts.show(qsTr("历史已清空"), {})
         }
+    }
+
+    Connections {
+        target: Library
+        function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
     }
 }

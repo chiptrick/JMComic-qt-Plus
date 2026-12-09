@@ -40,6 +40,7 @@
 #include "core/vm_search.h"
 #include "core/vm_sr.h"
 #include "core/vm_settings.h"
+#include "core/vm_update.h"
 #include "data_migrator.h"
 #include "proxy_config.h"
 #include "session.h"
@@ -67,6 +68,7 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Comments", &CommentsVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Nas", &NasVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "About", &AboutVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Update", &UpdateVm::I());
 }
 
 }  // namespace

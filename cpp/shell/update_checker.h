@@ -70,6 +70,42 @@ public:
     void Check();        // version.txt -> CheckFinished（有更新时自动拉 changelog）
     void FetchConfig();  // config.txt  -> ConfigReady
 
+    // ------------------------------------------------------------------ 更新包
+    //
+    // 实测（2026-12-09，https://app.jpacg.cc/JMComic/config.txt）更新服务只下发
+    // Ver / VerTime / UrlList / Url2List / PicUrlList / ProxyApiUrl / CdnApiUrl /
+    // HeaderVer，**既没有安装包地址，也没有 sha256**；version.txt 只有版本号，
+    // <版本>.txt 只有更新日志正文。所以"更新包从哪下"必须显式配置，不能猜：
+    //   JM_UPDATE_PACKAGE_URL    > ui.ini [update] packageUrl    > 空（不可下载）
+    //   JM_UPDATE_PACKAGE_SHA256 > ui.ini [update] packageSha256 > 空（不校验）
+    // 「前往下载页」沿用旧页面层与 Python config.UpdateUrlBack 的口径。
+    struct PackageInfo
+    {
+        QString url;       // 空 = 更新服务未提供安装包地址，界面必须如实说明
+        QString fileName;  // 从 URL 推断的落盘文件名（已做安全裁剪）
+        QString sha256;    // 空 = 服务端未提供，下载后不校验
+        QString dir;       // 落盘目录（<数据目录>/updates；不预创建）
+        QString path;      // dir/fileName
+        bool exists = false;  // 目标文件已存在（再次下载会覆盖它）
+    };
+
+    static QString DownloadPageUrl();  // 前往下载页
+    static QString PackageUrl();
+    static QString PackageSha256();
+    static QString UpdateDir();
+    static QString FileNameFromUrl(const QString &url);
+    static PackageInfo Package();
+
+    // 同步阻塞下载（内部起 QNetworkAccessManager + 局部事件循环），必须在工作线程调用。
+    // 写盘走 <dest>.part 临时文件 -> sha256（若提供）-> 原子改名；任何失败/取消都不留半成品。
+    // progress(done,total) 每 64KB 回调一次（total 为 0 表示服务端没给 Content-Length）；
+    // cancel() 返回 true 时尽快中止。cancelled 用于让调用方区分「用户取消」与「失败」。
+    static bool DownloadPackage(const QString &url, const QString &destPath,
+                                const QString &sha256,
+                                const std::function<void(qint64, qint64)> &progress,
+                                const std::function<bool()> &cancel, QString *err,
+                                bool *cancelled = nullptr);
+
     // 上次成功拿到的配置（进程内缓存；供账号页取 Web 域名）
     const Config &LastConfig() const { return config_; }
 

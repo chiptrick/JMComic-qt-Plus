@@ -48,10 +48,26 @@ struct JmChapter
     QString sort;
 };
 
+// /forum 返回的一条子评论（replys 数组里的元素）。
+// 字段与父评论同源（Python ToolUtil.ParseBookComment 对 replys 逐条构造 CommentInfo），
+// 只是没有 albumId/albumName —— 子评论挂在父评论下，不重复带作品信息。
+struct JmCommentReply
+{
+    QString id;        // CID
+    qint64 uid = 0;
+    QString user;      // username
+    QString levelName; // expinfo.level_name
+    int level = 0;
+    QString content;
+    int likes = 0;
+    qint64 addTime = 0;
+};
+
 // /forum（mode=undefined & uid=<uid>）返回的一条评论。
 // 字段对应 Python ToolUtil.ParseBookComment：CID/UID/username/content/likes/addtime
-// 以及外层的 expinfo.level_name、关联作品 name/AID。回复（replys）这里不收：
-// "我的评论"列表只展示本人发言，回复属于详情页评论区的职责。
+// 以及外层的 expinfo.level_name、关联作品 name/AID。
+// replys（子评论）在这里一并收下：回复某条评论走 POST /comment 的 comment_id，
+// 服务端把新回复挂在父评论的 replys 里，不解析出来用户会看不到自己刚发的回复。
 struct JmComment
 {
     QString id;        // CID
@@ -64,6 +80,15 @@ struct JmComment
     qint64 addTime = 0;
     QString albumId;   // AID：点评论可回到对应作品
     QString albumName; // name
+    QVector<JmCommentReply> replies;
+};
+
+// /favorite 的 folder_list 字段里的一个收藏夹。
+// 对应 Python ToolUtil.ParseFavoritesReq2：folderDict[v["name"]] = v["FID"]。
+struct JmFavoriteFolder
+{
+    QString id;   // FID
+    QString name; // 服务端收藏夹名
 };
 
 // /login 返回的账号资料。字段与 Python 版 ToolUtil.ParseLogin2 一一对应：
@@ -145,8 +170,26 @@ public:
     void FetchAlbum(const QString &albumId);
     void FetchChapter(const QString &chapterId);
     void Login(const QString &username, const QString &password);
-    void FavoriteFolder(int page = 1);
+    // 收藏列表：GET /favorite?page&o=mr&folder_id=<fid>&lang
+    // folder_id 缺省 "0"（Python GetFavoritesReq2 的默认值，=「全部」），
+    // 旧调用方 FavoriteFolder(1) / FavoriteFolder(0) 语义不变。
+    void FavoriteFolder(int page = 1, const QString &folderId = QStringLiteral("0"));
     void FavoriteAdd(const QString &albumId);
+
+    // ---- 多收藏夹（与 Python AddFavoritesFoldReq2 / DelFavoritesFoldReq2 /
+    //      MoveFavoritesFoldReq2 逐字对齐：同一条 POST /favorite_folder，
+    //      用 type=add|del|move 区分）----
+    //   add : folder_name=<name>
+    //   del : folder_id=<fid>
+    //   move: folder_id=<fid> & aid=<albumId>   （fid 传空串 = 移回「全部」，与 Python 一致）
+    // 服务端响应是 ParseMsgReq2 的 {status, msg}：status=="ok" 才算成功。
+    // 注意：Python 版**没有**收藏夹重命名接口（FavoriteFoldView 的编辑态只有
+    // 「新增一行」与「删除」），因此这里也不提供 rename，避免造一个发出去必失败的请求。
+    void FavoriteFolderAdd(const QString &name);
+    void FavoriteFolderDelete(const QString &folderId);
+    void FavoriteFolderMove(const QString &albumId, const QString &folderId);
+    // 回归/单测：把 /favorite 解密后的明文里的 folder_list 解析出来（不发网络请求）
+    static QVector<JmFavoriteFolder> ParseFavoriteFoldersPayload(const QByteArray &plain);
 
     // ---- 云端记录 / 我的评论（与 Python GetHistoryReq2 / GetMyCommentReq2 对齐）----
     // GET /watch_list?page=N        账号的跨设备观看记录，匿名访问返回 code=401
@@ -162,6 +205,7 @@ public:
     // 作品评论：GET /forum?mode=manhua&aid=<id>&page&lang ；POST /comment (aid, comment, comment_id)
     // 列表形状与 /watch_list 同源（{list,total}），评论字段由 ParseCommentListPayload 解析。
     void FetchComments(const QString &albumId, int page = 1);
+    // replyTo 非空 = 回复某条评论（Python SendCommentReq2 的 comment_id 分支）。
     void SendComment(const QString &albumId, const QString &text, const QString &replyTo = QString());
     // 回归/单测：解密后的明文 -> 列表（不发网络请求）
     static QVector<JmComicItem> ParseItemListPayload(const QByteArray &plain, int *total,
@@ -210,6 +254,14 @@ signals:
     void ChapterReady(bool ok, const JmChapterDetail &chapter, const QString &error);
     void LoginReady(bool ok, const JmUserInfo &user, const QString &error);
     void FavoriteReady(bool ok, const QVector<JmComicItem> &items, int total, const QString &error);
+    // 带 folderId 与 folder_list 的收藏列表：书架页用它做「收藏夹切换」，
+    // 并按 folderId 丢弃过期响应（快速切收藏夹会连发两次）。
+    // FavoriteReady 保持原样，避免动到其它目标的接线。
+    void FavoriteFolderListReady(bool ok, const QVector<JmComicItem> &items, int total,
+                                 const QString &folderId,
+                                 const QVector<JmFavoriteFolder> &folders, const QString &error);
+    // 收藏夹 add/del/move 的统一结果：ok 时 message 是服务端 msg 文案。
+    void FavoriteFolderOpReady(bool ok, const QString &message, const QString &error);
     // 加/取消收藏：与列表分开，避免"谁在飞"只能靠一个 int 猜（列表请求把
     // 加收藏的响应当成自己的，刷新收藏页时会出现空列表/错提示）。
     void FavoriteAddReady(bool ok, const QString &error);
@@ -246,6 +298,8 @@ private:
     // 不插队的话点登录后要等前面 20~40s 的请求跑完（真机实测）。
     void EnqueueFront(const Job &job);
     void Pump();
+    // POST /favorite_folder 的公共实现：type 之外的业务字段由 form 给出。
+    void FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form);
     void Request(const QString &path, const QVector<QPair<QString, QString>> &query,
                  const Handler &handler, bool post = false, const QByteArray &body = QByteArray(),
                  const QString &secret = QString(), qint64 maxBytes = 512 * 1024);

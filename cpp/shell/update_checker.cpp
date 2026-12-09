@@ -4,12 +4,19 @@
 #include "node_http.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSysInfo>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -21,6 +28,14 @@ namespace {
 // 上游发布线（本移植对齐的 Python 版本）。移植线自己发版时改这一行即可；
 // 也可以由 ui.ini [update] version 或环境变量 JM_APP_VERSION 覆盖（回归用）。
 constexpr const char *kReleaseLine = "v1.3.7";
+
+// 「前往下载页」：与旧页面层 AboutPage::downloadUrl_ 及 Python config.UpdateUrlBack 一致。
+constexpr const char *kDownloadPage = "https://github.com/tonquer/JMComic-qt/";
+
+// 进度回调步长（字节）：太小会让主线程被 queued 调用淹没。
+constexpr qint64 kProgressStep = 64 * 1024;
+// 无数据静默多久判超时（每收到一块就重置，所以大文件不会被误杀）。
+constexpr int kIdleTimeoutMs = 180000;
 
 // Python config.AppUrl / AppUrl2 / AppUrl3
 const char *kDefaultBases[] = {
@@ -41,6 +56,19 @@ QString ConfigIniPath()
 {
     const QString f = AppPaths::ConfigFile(QStringLiteral("ui.ini"));
     return f;
+}
+
+// 环境变量优先，其次 ui.ini [update]；两者都没有时返回空串（调用方按"未配置"处理）。
+QString EnvOrIni(const char *env, const char *key)
+{
+    const QString e = qEnvironmentVariable(env).trimmed();
+    if (!e.isEmpty())
+        return e;
+    const QString ini = ConfigIniPath();
+    if (ini.isEmpty())
+        return QString();
+    QSettings s(ini, QSettings::IniFormat);
+    return s.value(QString::fromLatin1(key)).toString().trimmed();
 }
 
 }  // namespace
@@ -343,4 +371,253 @@ void UpdateChecker::FetchConfig()
         }
         emit ConfigReady(true, c, QString());
     });
+}
+
+// ---------------------------------------------------------------------------
+// 更新包：只负责"下载到本地"，不做任何安装/覆盖当前版本的动作。
+// ---------------------------------------------------------------------------
+
+QString UpdateChecker::DownloadPageUrl()
+{
+    const QString v = EnvOrIni("JM_UPDATE_PAGE_URL", "update/pageUrl");
+    return v.isEmpty() ? QString::fromLatin1(kDownloadPage) : v;
+}
+
+QString UpdateChecker::PackageUrl()
+{
+    // 更新服务不下发安装包地址：只有显式配置过才允许在应用内下载。
+    return EnvOrIni("JM_UPDATE_PACKAGE_URL", "update/packageUrl");
+}
+
+QString UpdateChecker::PackageSha256()
+{
+    return EnvOrIni("JM_UPDATE_PACKAGE_SHA256", "update/packageSha256");
+}
+
+QString UpdateChecker::UpdateDir()
+{
+    const QString data = AppPaths::DataDir();
+    if (!data.isEmpty())
+        return QDir(data).filePath(QStringLiteral("updates"));
+    // 数据目录不可用（极少见）时退到临时目录：宁可落在临时目录，也不要写进
+    // 每次安装都会变的 appdir。
+    return QDir(QDir::tempPath()).filePath(QStringLiteral("jmcomic-updates"));
+}
+
+QString UpdateChecker::FileNameFromUrl(const QString &url)
+{
+    QString name = QUrl(url).path();
+    const int slash = name.lastIndexOf(QLatin1Char('/'));
+    if (slash >= 0)
+        name = name.mid(slash + 1);
+    name = QFileInfo(name).fileName();
+    // 只保留安全字符：URL 里的 ../、空格、盘符都不能进文件名。
+    static const QRegularExpression unsafe(QStringLiteral("[^A-Za-z0-9._-]"));
+    name.remove(unsafe);
+    while (name.startsWith(QLatin1Char('.')))
+        name.remove(0, 1);
+    if (name.size() > 120)
+        name = name.right(120);
+    return name.isEmpty() ? QStringLiteral("update-package.bin") : name;
+}
+
+UpdateChecker::PackageInfo UpdateChecker::Package()
+{
+    PackageInfo p;
+    p.url = PackageUrl();
+    p.sha256 = PackageSha256();
+    p.dir = UpdateDir();
+    p.fileName = FileNameFromUrl(p.url);
+    p.path = p.dir.isEmpty() ? QString() : QDir(p.dir).filePath(p.fileName);
+    p.exists = !p.path.isEmpty() && QFileInfo::exists(p.path);
+    return p;
+}
+
+bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
+                                    const QString &sha256,
+                                    const std::function<void(qint64, qint64)> &progress,
+                                    const std::function<bool()> &cancel, QString *err,
+                                    bool *cancelled)
+{
+    auto setErr = [err](const QString &m) {
+        if (err)
+            *err = m;
+    };
+    if (cancelled)
+        *cancelled = false;
+
+    const QUrl u(url);
+    if (url.isEmpty() || !u.isValid() || u.scheme().isEmpty()) {
+        setErr(QStringLiteral("更新包地址非法：%1").arg(url));
+        return false;
+    }
+    if (destPath.isEmpty()) {
+        setErr(QStringLiteral("落盘路径为空"));
+        return false;
+    }
+
+    const QString dirPath = QFileInfo(destPath).absolutePath();
+    if (!QDir().mkpath(dirPath)) {
+        setErr(QStringLiteral("无法创建目录：%1").arg(dirPath));
+        return false;
+    }
+    const QString partPath = destPath + QStringLiteral(".part");
+
+    QNetworkAccessManager nam;
+    QNetworkRequest req{u};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("JMComic-qt/update"));
+    QNetworkReply *reply = nam.get(req);
+
+    QFile part(partPath);
+    if (!part.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        reply->abort();
+        reply->deleteLater();
+        setErr(QStringLiteral("无法写入临时文件：%1").arg(partPath));
+        return false;
+    }
+
+    QCryptographicHash sha(QCryptographicHash::Sha256);
+    qint64 total = 0;
+    qint64 received = 0;
+    qint64 lastEmit = 0;
+    bool aborted = false;
+    QString errStr;
+    QEventLoop loop;
+
+    auto fail = [&](const QString &m) {
+        if (aborted)
+            return;
+        aborted = true;
+        errStr = m;
+        reply->abort();
+    };
+
+    // 静默超时：每收到一块就重置，避免大文件被固定超时误杀。
+    QTimer guard;
+    guard.setSingleShot(true);
+    QObject::connect(&guard, &QTimer::timeout, &loop, [&] {
+        fail(QStringLiteral("下载超时（%1 秒无数据）").arg(kIdleTimeoutMs / 1000));
+        loop.quit();
+    });
+    guard.start(kIdleTimeoutMs);
+
+    QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [&](qint64, qint64 t) {
+        if (t > 0)
+            total = t;
+    });
+    // 连接卡住时 readyRead 不会来，光靠它取消不了：单独轮询取消标记。
+    QTimer cancelPoll;
+    cancelPoll.setInterval(200);
+    QObject::connect(&cancelPoll, &QTimer::timeout, &loop, [&] {
+        if (aborted || !cancel || !cancel())
+            return;
+        aborted = true;
+        errStr = QStringLiteral("已取消");
+        reply->abort();
+        loop.quit();
+    });
+    cancelPoll.start();
+    QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] {
+        if (aborted)
+            return;
+        if (cancel && cancel()) {
+            aborted = true;
+            errStr = QStringLiteral("已取消");
+            reply->abort();
+            return;
+        }
+        const QByteArray chunk = reply->readAll();
+        if (chunk.isEmpty())
+            return;
+        guard.start(kIdleTimeoutMs);
+        sha.addData(chunk);
+        if (part.write(chunk) != chunk.size()) {
+            fail(QStringLiteral("写入磁盘失败（空间不足？）"));
+            return;
+        }
+        received += chunk.size();
+        if (progress && received - lastEmit >= kProgressStep) {
+            lastEmit = received;
+            progress(received, total);
+        }
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+
+    loop.exec();
+    guard.stop();
+    cancelPoll.stop();
+
+    if (!aborted) {
+        // finished 之后 reply 里还可能残留最后一块，只靠 readyRead 会少算 sha。
+        const QByteArray tail = reply->readAll();
+        if (!tail.isEmpty()) {
+            sha.addData(tail);
+            part.write(tail);
+            received += tail.size();
+        }
+    }
+    part.close();
+
+    const QNetworkReply::NetworkError netErr = reply->error();
+    const QString netErrStr = reply->errorString();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QString contentType =
+        reply->header(QNetworkRequest::ContentTypeHeader).toString().trimmed();
+    reply->deleteLater();
+
+    if (aborted) {
+        QFile::remove(partPath);
+        const bool isCancel = (errStr == QLatin1String("已取消"));
+        if (cancelled)
+            *cancelled = isCancel;
+        setErr(errStr.isEmpty() ? QStringLiteral("下载中止") : errStr);
+        return false;
+    }
+    if (netErr != QNetworkReply::NoError) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("下载失败：%1").arg(netErrStr));
+        return false;
+    }
+    if (status != 0 && (status < 200 || status >= 300)) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("服务器返回 HTTP %1").arg(status));
+        return false;
+    }
+    // 服务端把错误页当 200 返回时，别把它当安装包存下来。
+    if (contentType.startsWith(QLatin1String("text/html"), Qt::CaseInsensitive)) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("服务器返回的不是安装包（Content-Type: %1）").arg(contentType));
+        return false;
+    }
+    if (received <= 0) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("下载内容为空"));
+        return false;
+    }
+
+    if (!sha256.isEmpty()) {
+        const QString got = QString::fromLatin1(sha.result().toHex());
+        if (got.compare(sha256, Qt::CaseInsensitive) != 0) {
+            QFile::remove(partPath);
+            setErr(QStringLiteral("sha256 校验失败（期望 %1，实际 %2）").arg(sha256, got));
+            return false;
+        }
+    }
+
+    // 原子改名：已存在先删（实现"重新下载覆盖旧包"）。
+    if (QFileInfo::exists(destPath) && !QFile::remove(destPath)) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("无法覆盖已有文件：%1").arg(destPath));
+        return false;
+    }
+    if (!QFile::rename(partPath, destPath)) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("落盘失败：%1").arg(destPath));
+        return false;
+    }
+    if (progress)
+        progress(received, total > 0 ? total : received);
+    return true;
 }
