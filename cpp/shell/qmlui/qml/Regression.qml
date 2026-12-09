@@ -154,6 +154,14 @@ Item {
                 Regress.check(warn === "",
                               "页面 " + id + " 实例化无 QML 错误",
                               "无 QML 错误", warn)
+
+                // 右溢出：任何可见项的右边界都不得超过页面宽度
+                var item = host.currentPageItem()
+                var over = item ? Regress.overflowOf(item, 24) : []
+                Regress.check(over.length === 0,
+                              "页面 " + id + " 无右溢出",
+                              "无超出页面右边界的项",
+                              over.length === 0 ? "无" : over.join("; "))
             }
         }
     }

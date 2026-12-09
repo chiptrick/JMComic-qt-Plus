@@ -63,6 +63,11 @@ Item {
         return Object.keys(registry.map)
     }
 
+    // 回归门禁要遍历当前页的项树查右溢出
+    function currentPageItem() {
+        return stack.currentItem
+    }
+
     function tabOf(page) {
         for (var i = 0; i < tabs.length; ++i) {
             if (tabs[i].id === page)

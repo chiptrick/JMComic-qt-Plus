@@ -21,6 +21,7 @@
 #include <QTimer>
 
 class QQmlEngine;
+class QQuickItem;
 
 class Regression : public QObject
 {
@@ -62,6 +63,11 @@ public:
     Q_INVOKABLE int downloadState(const QString &key) const;
     // 直接读 ui.ini（"ui/themeMode"、"reader/zoom"…），验证"改了能读回"是真的落盘。
     Q_INVOKABLE QString iniValue(const QString &key) const;
+
+    // 遍历页面项树，返回右边界超出页面宽度的可见项（空 = 没有溢出）。
+    // ListView / GridView 自己管理布局并裁剪，横向 Flickable 本来就能滚出界，
+    // 这两类子树不检查；其余容器（包括纵向 Flickable 的内容）都要查。
+    Q_INVOKABLE QStringList overflowOf(QQuickItem *root, int maxDepth = 24) const;
 
     Q_INVOKABLE void finish();
 

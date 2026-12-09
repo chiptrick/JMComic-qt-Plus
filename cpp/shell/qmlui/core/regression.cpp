@@ -1,5 +1,8 @@
 #include "regression.h"
 
+#include <QQuickItem>
+#include <functional>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QNetworkProxy>
@@ -212,4 +215,49 @@ void Regression::finish()
     }
 
     QCoreApplication::exit(fail_ > 0 ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+// 右溢出检查：遍历页面项树，任何可见项的右边界都不得超过页面宽度。
+//
+// 这条断言对应的真实缺陷：在 Column/Row 上写 padding 的同时让子项用
+// width: parent.width，会让子项从左 padding 起排却仍占满全宽，整块卡片
+// 冲出屏幕右侧（人工看截图才发现的，门禁当时没覆盖）。
+QStringList Regression::overflowOf(QQuickItem *root, int maxDepth) const
+{
+    QStringList out;
+    if (!root)
+        return out;
+
+    std::function<void(QQuickItem *, int)> walk = [&](QQuickItem *it, int depth) {
+        if (!it || depth > maxDepth || !it->isVisible())
+            return;
+
+        if (it->width() > 0) {
+            const qreal right = it->mapToItem(root, QPointF(it->width(), 0)).x();
+            if (right > root->width() + 1.0) {
+                out << QStringLiteral("%1[%2] right=%3 > page=%4")
+                           .arg(QString::fromLatin1(it->metaObject()->className()),
+                                it->objectName().isEmpty() ? QStringLiteral("-") : it->objectName())
+                           .arg(right, 0, 'f', 1)
+                           .arg(root->width(), 0, 'f', 1);
+            }
+        }
+
+        const QByteArray cls = it->metaObject()->className();
+        // 自己排版并裁剪的视图：内容本来就会超出视口
+        if (cls.startsWith("QQuickListView") || cls.startsWith("QQuickGridView"))
+            return;
+        // 横向 Flickable：横向滚动是它的本职
+        if (cls.startsWith("QQuickFlickable")
+            && it->property("flickableDirection").toInt() == 1)
+            return;
+
+        const auto kids = it->childItems();
+        for (QQuickItem *k : kids)
+            walk(k, depth + 1);
+    };
+
+    walk(root, 0);
+    return out;
 }

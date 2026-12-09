@@ -25,6 +25,10 @@ ApplicationWindow {
         return shell.pageIds()
     }
 
+    function currentPageItem() {
+        return shell.currentPageItem()
+    }
+
     // 逐页导航一遍并可选截图：任何页面的 QML 错误都会出现在 stderr，
     // 走完全部页面后退出。
     function runSmoke(shotDir) {
