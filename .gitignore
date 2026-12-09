@@ -213,3 +213,7 @@ cpp/shell/ui/keys/*.jks
 cpp/shell/host_tests/build-win/
 # UI 回归过程落下的本机配置/证书缓存（含运行时域名与证书）
 docs/shots/suite/_uicfg/
+
+# QML 页面层的构建产物与回归截图
+cpp/shell/qmlui/build/
+cpp/shell/qmlui/shots/
