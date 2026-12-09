@@ -1,0 +1,110 @@
+# QML 页面层迁移说明
+
+- 日期：2026-12-09
+- 分支：`feat/qml-ui-rewrite`
+- 目标：页面层从 Qt Widgets 全量重写为 QML，只复用后端与底层架构；桌面与 Android 共用同一套前端。
+
+现状取证与问题清单见 [cpp_ui_audit_2026-12-09.md](cpp_ui_audit_2026-12-09.md)，本文件只讲新页面层怎么组织、怎么构建、怎么回归，以及还差什么。
+
+## 1. 目录结构
+
+```
+cpp/shell/qmlui/
+├── CMakeLists.txt        # 目标 jmcomic_qml：内核源码 + core/ + QML 模块 JmUi
+├── main.cpp              # 入口（桌面与 Android 共用）
+├── build_win.bat         # 桌面构建
+├── build_android.ps1     # Android 构建（ninja → androiddeployqt → gradle → 门禁）
+├── core/                 # C++ 适配层
+│   ├── theme.{h,cpp}     # 设计令牌单例（唯一视觉来源）
+│   ├── appcontext.{h,cpp}# 持有内核对象、装配顺序、分流应用
+│   ├── comicmodel.{h,cpp}# 卡片列表模型（封面 source 直接给出）
+│   ├── historystore.*    # 阅读记录（真实落盘）
+│   └── vm_*.{h,cpp}      # 各页面 ViewModel（QML 单例）
+└── qml/
+    ├── Main.qml          # 窗口 + 回归入口（--page / --smoke / --shot）
+    ├── AppShell.qml      # 导航、页面栈、顶栏、侧栏/底栏
+    ├── Nav.qml           # 跳转意图单例
+    ├── Toasts.qml        # 消息队列单例
+    ├── components/       # 设计系统组件
+    └── pages/            # 16 个页面
+```
+
+内核仍在 `cpp/shell/` 与 `cpp/shell/ui/`（`app_paths` / `cache_path` / `data_migrator` / `ui_prefs` /
+`search_history` / `cover_art` / `cover_cache` / `cover_provider` / `page_loader` / `download_manager` /
+`proxy_config` / `node_tester` / `node_bench_pool` / `region_code` / `session` / `ui_log` / `log_export` /
+`nas_store` / `sr_bench` / `app_font`），新目标与旧目标共用同一批文件。
+
+## 2. 构建
+
+桌面（MinGW + Qt 6.12 + Ninja）：
+
+```
+cmd /c cpp\shell\qmlui\build_win.bat
+```
+
+Android（与旧层同一条链路，产物 `cpp/dist/JMComic-Qt-<版本>-<abi>[-nomodels].apk`）：
+
+```
+powershell -ExecutionPolicy Bypass -File cpp\shell\qmlui\build_android.ps1 -Abi x86_64 -NoModels
+```
+
+脚本内含门禁：16 KB 页对齐、ECH / QUIC-TLS / H3 后端符号、ONNX Runtime 与模型数量。
+实测（x86_64 / -NoModels）：16 KB `82/82`、ECH / QUIC-TLS / H3 全部 ok、ORT 在包内，产物约 125 MB。
+注意脚本必须保持纯 ASCII：PS 5.1 按 ANSI 解析，中文注释会让脚本语法出错。
+**不要用管道运行该脚本**（gradle 守护进程会持有 stdout 句柄，导致假挂起）。
+
+## 3. 架构要点
+
+- **单一视觉来源**：`Theme` 是 C++ 单例，颜色 / 间距 / 圆角 / 字号 / 动效时长都从它取；
+  组件里不允许出现颜色字面量。支持 `system / dark / light` 三种模式（旧层没有系统跟随）。
+- **跳转语义不变**：push/pop 位移、同级切换淡入且不压栈；桌面侧栏、移动底栏、Esc、
+  Android 返回键走同一条路径（`Nav` 单例 → `AppShell` 的 `StackView`）。
+- **分页容器自实现**：`Pager.qml` 按已取证参数工作（提交阈值 28% 页宽或速度 ≥ 0.35 px/ms、
+  240ms OutCubic、一次手势一页、首尾不级联）。Qt 6.12 的 `ListView.snapMode` 已不可用。
+- **封面**：模型直接给出完整 `image://covers/...` source，QML 不再拼 URL（旧层的 percent-encode 坑）。
+- **阻塞接口不上主线程**：`SrPlugin::Install/Uninstall` 走 `QtConcurrent`，进度与结果 queued 回主线程。
+- **危险操作**：退出登录、删除下载文件、清空历史、卸载模型包、目录重置等全部先弹确认框，
+  危险确认框默认聚焦「取消」。
+
+## 4. 相对旧层修掉的取证缺陷
+
+| 缺陷 | 现在的做法 |
+|---|---|
+| 卡片长按「加入收藏/下载」是假动作 | 走真实 `FavoriteAdd`，带防连点与结果提示 |
+| 6 个设置键只写不读 | 这些控件不再出现 |
+| 代理下拉无信号、描述写死「当前：直连」 | 选择立即生效并回写，行内显示当前线路 |
+| 「清空历史」不删数据 | 历史落盘 `history.json`，清空真的删 |
+| About 页零入口、Help 指向死路 | 关于页有入口，帮助页不再指向不存在的路径 |
+| 危险操作 2/9 有确认 | 删除/清空/卸载/重置类全部确认 |
+| Toast 无关闭与撤销 | 队列化，带关闭按钮与可选动作按钮 |
+| 除阅读器外零快捷键 | Esc 返回、Ctrl+F / `/` 搜索、阅读器方向键/空格/+/-/0 |
+| 17 个侧栏项、5 个近义入口 | 5 个顶层页签 + 全局搜索；书架合并为收藏/本地/历史 |
+| 设置页 27 行单字段 | 卡片分组 + 可直接键入的数值控件 |
+| 缺少系统深浅跟随 | `Theme.mode = system` |
+| 自定义 IP 零校验 | 落盘前做 IP 字面量校验，不合法给出原因 |
+| 下载无多选、删除无确认 | 详情页可多选章节；下载页可多选批量删除并确认 |
+
+## 5. 回归
+
+```
+# 逐页导航一遍（任何页面的 QML 错误都会出现在 stderr）
+build\jmcomic_qml.exe --smoke
+
+# 每页截图（必须是 Windows 路径）
+build\jmcomic_qml.exe --smoke --shot C:\path\to\shots
+
+# 直接打开某一页
+build\jmcomic_qml.exe --page settings
+```
+
+截图落在 `cpp/shell/qmlui/shots/`（已 gitignore）。
+
+## 6. 已知缺口
+
+- 阅读器里的「本张超分 / 自动超分」还没接（超分模型与后端选择已在「我的 → 超分」可用）。
+- 模型测速（`SrBench`）未暴露到界面。
+- 旧层的离线回归 `PASS 75 / FAIL 0` 门禁没有迁移，当前只有页面冒烟与截图。
+- APK 的打包与静态门禁已通过（16 KB 对齐 82/82、ECH / QUIC-TLS / H3 后端符号、ONNX Runtime 在包内），
+  但**未在真机 / 模拟器上运行验证**。
+- 分页容器与旧层 SectionSwipe 的差异：Qt 的拖动起始阈值取系统 `startDragDistance`，
+  与旧层 12px 轴锁不完全一致；左缘 24dp 让位给系统返回未实现。需真机复核。

@@ -217,3 +217,4 @@ docs/shots/suite/_uicfg/
 # QML 页面层的构建产物与回归截图
 cpp/shell/qmlui/build/
 cpp/shell/qmlui/shots/
+cpp/shell/qmlui/build-android-*/

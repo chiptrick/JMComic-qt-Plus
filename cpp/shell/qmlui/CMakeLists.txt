@@ -181,7 +181,13 @@ else()
 endif()
 
 get_filename_component(_qt_bin_dir "${Qt6_DIR}/../../../bin" ABSOLUTE)
-find_program(JM_QSB NAMES qsb qsb.exe HINTS "${_qt_bin_dir}" REQUIRED)
+# qsb 是宿主工具：交叉编译（Android）时 Qt6_DIR 指向 android kit，那里没有 qsb，
+# 必须去 QT_HOST_PATH 的 bin 找。
+set(_jm_qsb_hints "${_qt_bin_dir}")
+if (QT_HOST_PATH)
+    list(PREPEND _jm_qsb_hints "${QT_HOST_PATH}/bin")
+endif()
+find_program(JM_QSB NAMES qsb qsb.exe HINTS ${_jm_qsb_hints} REQUIRED)
 set(JM_VK_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/vkshaders")
 file(MAKE_DIRECTORY "${JM_VK_SHADER_DIR}")
 set(JM_VK_QSB_FILES "")
@@ -441,7 +447,7 @@ if (_jm_quic)
         foreach (_jm_e IN ITEMS
                 "${_jm_stage}/libssl_3.so"
                 "${_jm_stage}/libcrypto_3.so"
-                "${_jm_tls_plugin"
+                "${_jm_tls_plugin}"
                 "${JM_OPENSSL41_SHARED}"
                 "${JM_OPENSSL41_CRYPTO}")
             list(FIND _jm_extra_keep "${_jm_e}" _jm_e_idx)

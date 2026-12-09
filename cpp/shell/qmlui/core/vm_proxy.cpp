@@ -239,7 +239,7 @@ bool ProxyVm::applyCustomIps(const QString &text)
         return false;
     }
     customIpError_.clear();
-    ProxyConfig::SetCustomIpText(parts.join(QLatin1Char('、')));
+    ProxyConfig::SetCustomIpText(parts.join(QStringLiteral("、")));
     ProxyConfig::Save();
     Rebuild();
     emit stateChanged();
