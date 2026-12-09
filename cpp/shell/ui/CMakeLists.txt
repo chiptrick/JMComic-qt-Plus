@@ -6,7 +6,10 @@
 # 不依赖：sr_qnn / onnxruntime / OpenSSL / JNI —— 那些属于设备侧 c1shell 目标。
 cmake_minimum_required(VERSION 3.22)
 # 需要 C：内嵌 libwebp 解码端是 C 源码（Qt 6.12 不带 qwebp 插件）
-project(JmComicUi VERSION 1.0 LANGUAGES CXX C)
+# 1.01 是用户可见的版本号（1.0 之后的修订版）。CMake 只按数字取 major/minor 推
+# versionCode（1.01 -> 1*100+01 = 101，必须大于上一版的 100，否则 INSTALL_FAILED_
+# VERSION_DOWNGRADE），PROJECT_VERSION 本身仍原样保留 "1.01" 给 versionName 用。
+project(JmComicUi VERSION 1.01 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -222,7 +225,7 @@ endif()
 # 一一对应（39 个 onnx，fp32）。桌面拷到 <exe>/sr_models/；Android 拷到
 # <build>/android-build/assets/sr_models/（gradle 的 assets.srcDirs=['assets']），
 # 运行时用 assets:/sr_models/... 读进内存后 CreateSessionFromArray。
-# _q16 是给 QNN NPU 用的量化模型，CPU EP 不用，不打进包（省 80MB）。
+# q16/QDQ 量化模型已整体移除（实测提速不明显），目录里只有 39 个 fp32 模型。
 set(JM_ORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/win-x64"
     CACHE PATH "onnxruntime.dll 所在目录（Windows）")
 set(JM_SR_MODELS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../../python/android/sr_qnn/models"
@@ -236,7 +239,7 @@ if (JM_BUNDLE_SR_MODELS)
 else()
     set(JM_SR_MODEL_FILES "")
 endif()
-# _q16 / _q16_lowq 是给 QNN NPU 的量化模型，CPU EP 不用；排除所有变体
+# 兜底过滤：即便目录里被手工放回 *_q16* 也不要打进包（该特性已下线）。
 list(FILTER JM_SR_MODEL_FILES EXCLUDE REGEX "_q16")
 if (JM_SR_MODEL_FILES)
     list(SORT JM_SR_MODEL_FILES)
@@ -245,10 +248,14 @@ endif()
 if (ANDROID AND JM_SR_MODEL_FILES)
     set(_sr_dest "${CMAKE_BINARY_DIR}/android-build/assets/sr_models")
     set(_sr_stamp "${CMAKE_BINARY_DIR}/sr_models.stamp")
+    # 先清空目标目录再拷：cmake -E copy 只会新增/覆盖，不会删除源里已经没有的文件。
+    # 之前删掉 q16 模型后，构建目录里残留的 39 个 *_q16.onnx 仍被打进了 APK
+    # （门禁显示 models=78 而不是 39），构建产物与源码树不一致。
     # 一条命令拷全部（cmake -E copy 支持多源 + 目标目录）；stamp 只在模型文件
     # 变化时失效，增量构建不会每次搬 260MB。
     add_custom_command(
         OUTPUT "${_sr_stamp}"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${_sr_dest}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_sr_dest}"
         COMMAND ${CMAKE_COMMAND} -E copy ${JM_SR_MODEL_FILES} "${_sr_dest}"
         COMMAND ${CMAKE_COMMAND} -E touch "${_sr_stamp}"
@@ -574,10 +581,29 @@ if (_jm_quic)
         if (NOT EXISTS "${_jm_tls_plugin}")
             message(FATAL_ERROR "Qt TLS plugin not found: ${_jm_tls_plugin}")
         endif()
-        # 覆盖脚本传进来的列表：内容一致（脚本在 QUIC 开启时同样从 4.x stage），
-        # 但能把旧的非 QUIC 构建缓存里的 3.x staging 路径清干净。
-        set(UI_ANDROID_EXTRA_LIBS
-            "${_jm_stage}/libssl_3.so;${_jm_stage}/libcrypto_3.so;${_jm_tls_plugin};${JM_OPENSSL41_SHARED};${JM_OPENSSL41_CRYPTO}"
+        # 不能整体覆盖：脚本会把自己注入的 .so（QNN 的 libsr_qnn_proc.so / libQnnHtp*.so）
+        # 一起放进 -DUI_ANDROID_EXTRA_LIBS，覆盖式赋值会把它们全部丢掉（历史 bug：
+        # QUIC 开启时 QNN 载荷一个都进不了包）。这里只剔除旧的非 QUIC 构建残留的
+        # 3.x staging 副本，再补上 4.x / 插件条目。
+        set(_jm_extra_keep "")
+        foreach (_jm_e IN LISTS UI_ANDROID_EXTRA_LIBS)
+            if (_jm_e MATCHES "/staging/lib(ssl|crypto)\.so$")
+                continue()
+            endif()
+            list(APPEND _jm_extra_keep "${_jm_e}")
+        endforeach()
+        foreach (_jm_e IN ITEMS
+                "${_jm_stage}/libssl_3.so"
+                "${_jm_stage}/libcrypto_3.so"
+                "${_jm_tls_plugin}"
+                "${JM_OPENSSL41_SHARED}"
+                "${JM_OPENSSL41_CRYPTO}")
+            list(FIND _jm_extra_keep "${_jm_e}" _jm_e_idx)
+            if (_jm_e_idx EQUAL -1)
+                list(APPEND _jm_extra_keep "${_jm_e}")
+            endif()
+        endforeach()
+        set(UI_ANDROID_EXTRA_LIBS "${_jm_extra_keep}"
             CACHE STRING "androiddeployqt extra .so files (semicolon separated)" FORCE)
         if (NOT EXISTS "${CMAKE_BINARY_DIR}/generated/cacert.pem")
             message(WARNING

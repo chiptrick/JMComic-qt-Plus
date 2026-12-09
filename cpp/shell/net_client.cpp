@@ -53,6 +53,51 @@ bool IsRetryable(const QString &code)
 
 }  // namespace
 
+QString NetHint(const QString &errorCode, bool hasNode)
+{
+    const QString code = errorCode.trimmed();
+    if (code.isEmpty())
+        return QString();
+
+    // 分流节点场景：几乎全部失败都是"这条线路到前端不通"，而不是用户网络坏了。
+    // 所以节点在用时，优先引导换节点 / 改回直连，而不是让用户去查 WiFi。
+    if (hasNode) {
+        if (code == QLatin1String("TimeOut"))
+            return QStringLiteral("节点超时：当前分流节点无响应，"
+                                  "请到「设置 → 分流」换一个节点，或临时改用直连");
+        if (code == QLatin1String("ResetErr"))
+            return QStringLiteral("节点断连：当前分流节点主动断开了连接，"
+                                  "请换一个节点后重试");
+        if (code == QLatin1String("ConnectErr"))
+            return QStringLiteral("节点不可达：无法建立到该节点的连接，"
+                                  "该节点可能已失效，请换节点");
+        if (code == QLatin1String("DnsError"))
+            return QStringLiteral("域名解析失败：请检查 DoH 设置，或改用直连排查");
+        if (code == QLatin1String("SSLErr"))
+            return QStringLiteral("证书校验失败：该线路可能被中间人劫持，"
+                                  "请换节点，不建议继续使用");
+    }
+
+    if (code == QLatin1String("TimeOut"))
+        return QStringLiteral("网络超时：请检查网络连接，稍后重试");
+    if (code == QLatin1String("ResetErr"))
+        return QStringLiteral("连接被重置：网络不稳定或服务端限制了该请求，"
+                              "可稍后重试；若持续出现请尝试更换分流节点");
+    if (code == QLatin1String("ConnectErr"))
+        return QStringLiteral("连接失败：无法连接到服务器，请检查网络或代理设置");
+    if (code == QLatin1String("DnsError"))
+        return QStringLiteral("域名解析失败：请检查网络与 DNS / DoH 设置");
+    if (code == QLatin1String("SSLErr"))
+        return QStringLiteral("证书校验失败：连接不安全，已中止");
+    if (code == QLatin1String("Busy"))
+        return QStringLiteral("请求过于频繁：上一请求尚未结束，请稍后重试");
+    if (code == QLatin1String("UserError"))
+        return QStringLiteral("请求参数错误");
+    if (code == QLatin1String("NetError"))
+        return QStringLiteral("网络异常：请检查网络后重试");
+    return QString();
+}
+
 QString NetResult::Summary() const
 {
     if (!ok) {

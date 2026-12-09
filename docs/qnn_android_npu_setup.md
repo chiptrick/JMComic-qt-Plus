@@ -275,3 +275,31 @@ Python 版既有协议。对 fp32 模型它抹掉了输入的 24 位精度，是
 
 判据：修复后 CPU 档的耗时必须与 NPU 档**明显不同**（同模型通常 2~3 倍差），
 且 `maxAbs` 不是 0 —— 两条同时成立才说明真的换了后端。
+
+### 8.7 W8A16 / W8A8 在 HTP 上的实测性能（2026-11-21）
+
+完整报告：`docs/w8a16_qnn_npu_bench_2026-11-21.md`。tile 192、5 次热推理中位数，
+5 个模型 × 3 个精度档**全部 100% 节点落在 HTP**（`1 partition, supported N = graph N`）：
+
+| 模型 | FP32 | W8A16 | W8A8 |
+|---|---|---|---|
+| waifu2x cunet 2x dn3 | 22.5 ms | 19.9 ms (1.13×) | **15.6 ms (1.44×)** |
+| realcugan pro 2x dn3 | 32.8 ms | 271.8 ms (**0.12×**) | **13.3 ms (2.46×)** |
+| realcugan se 2x dn3 | 30.9 ms | 270.6 ms (**0.11×**) | **13.1 ms (2.37×)** |
+| animevideo v3 2x | 23.6 ms | 34.2 ms (0.69×) | **13.0 ms (1.82×)** |
+| srmd 2x | 27.7 ms | 25.0 ms (1.11×) | **8.9 ms (3.09×)** |
+
+- **W8A16 是负收益**（中位 0.69×），Real-CUGAN 系慢 9 倍。原因是 QDQ 图里 72 个
+  `QuantizeLinear` 全是"Q→DQ"自配对：uint8↔uint8 可被编译器折叠掉，
+  uint16↔uint8 混搭则每处都变成真实 convert 算子。
+- **要量化请选 W8A8**：5/5 加速、中位 2.37×，相对 CPU 端到端 142~464×；代价是 PSNR 33~40dB
+  （W8A16 为 35~46dB）。
+- 矩阵规模：768×768 整图复核规律一致（realcugan se：189.5 → 1698.2 ms，0.11×）。
+
+**两个会让数据全废的坑**（本次踩到）：
+1. 缺 `libQnnHtpPrepare.so` → 只有 34/75 节点、随后 0 分区、整会话落 CPU（见 §32.5）。
+2. proc 构建版本与 `models.txt` 的 `quant` 列必须匹配：旧 proc 的
+   `ApplyQuantizedPreference()` 会把 float 条目自动换成 `_q16.onnx`，让对比变成自比自。
+   判别：`grep -c JM_SR_Q16 libsr_qnn_proc.so`，旧=2 / 新=0。
+3. 设备的 bionic linker 在 `debug.ld.all` 存在时会往 **fd 1** 打 `B|<pid>|dlopen:` 追踪行，
+   而 proc 的 `dup(1)` 在其后 → 二进制协议帧被前插文本。解析要按 `"sr_qnn "` 魔数定位。

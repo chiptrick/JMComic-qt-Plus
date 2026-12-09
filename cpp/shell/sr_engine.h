@@ -44,6 +44,8 @@ struct ModelInfo {
 
 // 全量模型目录（含未安装项：installed=false）。按 arch 排序，便于界面分组。
 QVector<ModelInfo> Catalog();
+// 只返回编译期声明的模型元数据，不触碰文件系统；用于打开浮层时先画骨架。
+QVector<ModelInfo> DeclaredModels();
 // 只返回磁盘/APK 里真实存在、可以立刻推理的模型
 QVector<ModelInfo> InstalledModels();
 // 主模型目录（第一个可用的真实目录；Android 上优先应用数据目录）
@@ -59,6 +61,13 @@ QString PluginsDir();
 QString RuntimeDir();
 // 卸载已加载的 onnxruntime（换/更新运行时后调用，下次推理重建会话即生效）。
 void UnloadRuntime();
+
+// 便宜的就绪判断：只查"运行时 DLL + 当前模型文件"是否存在，不加载 ORT、不建会话、
+// 不编译 Vulkan/OpenVINO。GUI 线程只能用它；Available()/Status() 会同步建会话，
+// 首次在 UI 线程调用可冻结数秒（Vulkan/Vulkan/OpenVINO 编译）。
+bool CanAttempt(QString *reason = nullptr);
+// 便宜的浅状态行（不建会话）。GUI 状态文本用它；CLI/真机自检仍用 Status()。
+QString LightStatus();
 
 // 引擎是否可用（ORT 库 + 当前模型都能找到且会话创建成功）。失败原因见 Status()。
 bool Available();
@@ -191,6 +200,16 @@ QVector<BenchSample> BenchModel(const QString &modelName, const QVector<QString>
 // 测速收尾：释放会话、把 Vulkan 设备切回默认（resetGpu=true 时），
 // 并按 restoreModel 重建会话。调用方必须在测速结束后调用一次。
 void BenchFinish(const QString &restoreModel, bool resetGpu);
+
+// 主动释放全部推理资源（ORT env/session、Vulkan 设备、QNN 子进程）。
+// 与 Shutdown() 的区别：之后还能继续用，下次 Upscale 会自动重建。
+//
+// 用途：超分页/批量超分页在**离开页面**时调用，把模型会话、ORT arena 与
+// 线程池还给系统。真机实测：39 模型 × 3 后端全量测速后 Native Heap 会停在
+// 684 MB、PSS 917 MB，只有等 surface 被系统销毁才回落到 38 MB。也就是说
+// 只要用户停在超分页不再操作，这几百 MB 就一直占着，其它应用（含本应用的
+// 阅读器）没有内存可用。页面退出时主动释放是最小、最安全的收口点。
+void ReleaseForIdle();
 
 // 回归：对同一张图跑一批模型，逐条写日志（--sr-model-test）
 // 调试：用 ORT 跑同一个 tile（与 Vulkan 逐像素对比用），不影响当前会话

@@ -105,8 +105,6 @@ def main():
                     help="ncnn 模型目录（含 models_vk.txt 与 param/bin）；用于 Vulkan 后端")
     ap.add_argument("--ncnn-base-url", action="append", default=[],
                     help="ncnn 下载源，可重复；缺省时把 --base-url 的 /models/ 替换为 /models_vk/")
-    ap.add_argument("--quantized-suffix", default="_q16.onnx",
-                    help="量化版文件名后缀；存在则登记到 quantized 段（不占模型列表）")
     ap.add_argument("--out", default="python/src/config/sr_models_manifest.json")
     args = ap.parse_args()
 
@@ -174,19 +172,8 @@ def main():
                 if ok:
                     ncnn_models.append(item)
 
-    # 量化版：与 float 同名 + 后缀，登记为附带的"资产"（列表/UI 不变，引擎按约定自动优先）
-    quantized = []
-    for m in models:
-        base = m["file"]
-        if not base.endswith(".onnx"):
-            continue
-        qname = base[:-5] + args.quantized_suffix
-        qpath = os.path.join(args.models, qname)
-        if not os.path.isfile(qpath):
-            continue
-        quantized.append({"base": base, "file": qname,
-                          "size": os.path.getsize(qpath), "sha256": sha256_of(qpath)})
-
+    # 量化版（q16/QDQ）已整体移除：实测在 SM8750 上相对 fp32 提速不明显，
+    # 却要多带 ~70MB 与一整套 _q16 优先逻辑，收益不成立。清单不再生成量化段。
     doc = {
         "version": 3,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -198,8 +185,6 @@ def main():
         "ncnn": ncnn_models,
         "ncnn_providers": ncnn_providers,
         "ncnn_bytes": sum(m["param_size"] + m["bin_size"] for m in ncnn_models),
-        "quantized": quantized,
-        "quantized_bytes": sum(q["size"] for q in quantized),
         "total_bytes": sum(m["size"] for m in models),
         "models": models,
         "texts": texts,
@@ -209,9 +194,8 @@ def main():
         json.dump(doc, f, ensure_ascii=False, indent=2, sort_keys=True)
         f.write("\n")
 
-    print("写出 {}：{} 个模型（{:.1f} MB）+ {} 个量化版（{:.1f} MB）+ {} 个 ncnn（{:.1f} MB）".format(
+    print("写出 {}：{} 个模型（{:.1f} MB）+ {} 个 ncnn（{:.1f} MB）".format(
         args.out, len(models), doc["total_bytes"] / 1048576.0,
-        len(quantized), doc["quantized_bytes"] / 1048576.0,
         len(ncnn_models), doc["ncnn_bytes"] / 1048576.0))
     print("Release 上传（在模型目录执行）：")
     print("  gh release create models-v1 --title 'SR models v1' --notes 'waifu2x/realcugan ONNX (fixed-shape)'")

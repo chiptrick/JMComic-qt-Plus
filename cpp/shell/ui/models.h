@@ -121,6 +121,10 @@ struct UserState {
     qint64 uid = 0;
     // 今天是否已打卡（服务端 /daily 的 signed 字段；仅用于按钮文案）
     bool signedToday = false;
+    // 会话被服务端拒绝过（401）的原因与时间；非空表示"凭证还在但需重新确认"。
+    // 只做 UI 提示与自检可见，不参与鉴权判定。
+    QString expiredReason;
+    QString expiredAt;
 };
 
 namespace UserSession {

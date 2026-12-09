@@ -22,6 +22,8 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include "sr_engine.h"
+
 #include <functional>
 
 namespace SrPlugin {
@@ -49,6 +51,9 @@ struct Package {
 
 // 清单里全部模型包（含未安装）。
 QVector<Package> Catalog();
+// 已由调用方扫描过引擎目录时传入，避免重复 Catalog()（外部存储上代价很高）。
+QVector<Package> Catalog(const QVector<SrEngine::ModelInfo> &installedModels);
+// 已由调用方扫描过引擎目录时传入，避免重复 Catalog()（外部存储上代价很高）。
 // 已安装的模型包。
 QVector<Package> Installed();
 

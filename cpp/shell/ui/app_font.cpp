@@ -9,7 +9,7 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontInfo>
-#include <QFontMetricsF>
+
 #include <QGuiApplication>
 #include <QScreen>
 #include <QSettings>
@@ -201,7 +201,7 @@ void AppFont::Load()
     cfg_.source = (src == QLatin1String("custom")) ? Source::Custom : Source::System;
     cfg_.family = s.value(QStringLiteral("family")).toString();
     cfg_.weight = qBound(100, s.value(QStringLiteral("weight"), 400).toInt(), 900);
-    cfg_.widthPct = qBound(50, s.value(QStringLiteral("width"), 100).toInt(), 200);
+
     cfg_.pointSize = qBound(kMinPoint, s.value(QStringLiteral("size"), 9).toInt(), kMaxPoint);
     s.endGroup();
     if (cfg_.source == Source::Custom && cfg_.family.isEmpty()) {
@@ -222,7 +222,7 @@ void AppFont::Persist() const
                cfg_.source == Source::Custom ? QStringLiteral("custom") : QStringLiteral("system"));
     s.setValue(QStringLiteral("family"), cfg_.family);
     s.setValue(QStringLiteral("weight"), cfg_.weight);
-    s.setValue(QStringLiteral("width"), cfg_.widthPct);
+
     s.setValue(QStringLiteral("size"), cfg_.pointSize);
     s.endGroup();
     s.sync();
@@ -283,11 +283,9 @@ QFont AppFont::Build() const
     // 与 qss 的缩放比保持一致：基础字号和 px 缩放必须是同一个夹取结果
     f.setPointSize(qBound(kMinPoint, cfg_.pointSize, kMaxPoint));
     f.setWeight(QFont::Weight(qBound(100, cfg_.weight, 900)));
-    f.setStretch(qBound(50, cfg_.widthPct, 200));
-    // 可变字体：显式给 wght / wdth 轴。字体不是可变字体时 Qt 会忽略这两个值，
-    // 退回上面的 weight/stretch 就近匹配 —— 两条路都留着，才能既支持变体又不炸普通字体。
+    // 可变字体：显式给 wght 轴。字体不是可变字体时 Qt 会忽略这个值，
+    // 退回上面的 weight 就近匹配 —— 两条路都留着，才能既支持变体又不炸普通字体。
     f.setVariableAxis(QFont::Tag("wght"), float(cfg_.weight));
-    f.setVariableAxis(QFont::Tag("wdth"), float(cfg_.widthPct));
     f.setHintingPreference(QFont::PreferFullHinting);
     return f;
 }
@@ -327,11 +325,10 @@ QString AppFont::StatusText() const
     // 显示"实际解析到"的值而不是滑块值：可变字体的轴有范围（Segoe UI Variable 的
     // wght 只到 700），滑块拉到 800 时如实写成 700，比拍胸脯说"可变轴生效"有用。
     const QFontInfo info(Build());
-    QString text = QStringLiteral("%1 · %2pt · 字重 %3 · 字宽 %4%")
+    QString text = QStringLiteral("%1 · %2pt · 字重 %3")
                        .arg(info.family())
                        .arg(cfg_.pointSize)
-                       .arg(int(info.weight()))
-                       .arg(cfg_.widthPct);
+                       .arg(int(info.weight()));
     if (!CustomFamilyAvailable())
         text += QStringLiteral(" · 字体不可用，已回退系统字体");
     if (qAbs(int(info.weight()) - cfg_.weight) > 30) {
@@ -341,17 +338,7 @@ QString AppFont::StatusText() const
                     .arg(cfg_.weight)
                     .arg(int(info.weight()));
     }
-    // 字宽：QFont::setStretch 只有在字体族能匹配/合成对应字面时才真正改变字形。
-    // 用同一串文字量一下"当前字宽"与"100% 字宽"的排版宽度，差得太少就说明没生效。
-    if (qAbs(cfg_.widthPct - 100) > 10) {
-        const QString probe = QStringLiteral("字体宽度 Width 100%");
-        QFont base = Build();
-        base.setStretch(100);
-        const qreal now = QFontMetricsF(Build()).horizontalAdvance(probe);
-        const qreal ref = QFontMetricsF(base).horizontalAdvance(probe);
-        if (ref > 1.0 && qAbs(now - ref) < ref * 0.03)
-            text += QStringLiteral(" · 该字体不支持字宽变化，实际未生效");
-    }
+
     return text;
 }
 
@@ -385,15 +372,6 @@ void AppFont::SetWeight(int w)
     ScheduleApply();
 }
 
-void AppFont::SetWidth(int pct)
-{
-    pct = qBound(50, pct, 200);
-    if (cfg_.widthPct == pct)
-        return;
-    cfg_.widthPct = pct;
-    Persist();
-    ScheduleApply();
-}
 
 void AppFont::SetPointSize(int pt)
 {
@@ -410,7 +388,6 @@ void AppFont::ResetToSystem()
     cfg_.source = Source::System;
     cfg_.family.clear();
     cfg_.weight = 400;
-    cfg_.widthPct = 100;
     Persist();
     ScheduleApply();
 }
@@ -446,11 +423,10 @@ void AppFont::ApplyNow()
     const QFont font = Build();
     // 去重必须带上可变轴与来源：QFont::key() 只覆盖 family/size/weight/stretch，
     // 有些平台（Android 的 FreeType 引擎）只认可变轴，光比 key 会把
-    // "只改字重/字宽"的请求判成没变化（设置页滑块拖了但界面不动）。
+    // "只改字重"的请求判成没变化（设置页滑块拖了但界面不动）。
     QString sig = font.key();
-    sig += QStringLiteral("|wght:%1|wdth:%2|src:%3")
+    sig += QStringLiteral("|wght:%1|src:%2")
                .arg(double(font.variableAxisValue(QFont::Tag("wght"))), 0, 'f', 2)
-               .arg(double(font.variableAxisValue(QFont::Tag("wdth"))), 0, 'f', 2)
                .arg(int(cfg_.source));
     // 首次必须应用一次（默认 QFont 恰好就是系统字体，key 相同，不能因此跳过）
     if (hasApplied_ && appliedKey_ == sig) {

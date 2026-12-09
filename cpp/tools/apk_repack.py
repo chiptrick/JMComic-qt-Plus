@@ -81,8 +81,8 @@ def main():
     ap.add_argument("--abi", default="arm64-v8a")
     ap.add_argument("--entry", default="", help="zip entry to replace (default lib/<abi>/<so name>)")
     ap.add_argument("--drop-quant", action="store_true",
-                    help="drop *_q16*/lowq onnx (old behaviour; off by default so the "
-                         "QDQ models stay selectable)")
+                    help="drop *_q16*/lowq onnx if a legacy base APK still carries them "
+                         "(q16 support has been removed; no-op on current packages)")
     ap.add_argument("--add-so", action="append", default=[],
                     help="追加 .so 条目：路径 或 路径:zip条目名（lib/ 下走 STORED+16K 对齐；"
                          "用于把 QNN 运行库打进 base APK，可重复传多个）")

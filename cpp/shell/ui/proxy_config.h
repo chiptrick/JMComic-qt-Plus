@@ -226,6 +226,24 @@ void NoteEchH3Rejected(const QString &host, const QString &nodeIp);
 void ResetEchH3Blocks();         // 换节点 / 页面保存时调用
 int EchH3BlockCount();           // --advanced-status / 自检可见
 
+// 在途探测标记：同一 (host, 节点) 上如果已有一条 H3+ECH 探测正在跑，后续请求
+// 不再各自再开一条 QUIC 连接，而是直接走 TCP+ECH。
+//
+// 为什么需要它：抑制集合 EchH3Blocks 只在**失败回调里**才写入。冷启动/首次
+// 进入阅读器时，封面与页图是并发的（封面 3 / 页图 6），这些请求几乎同刻进入
+// StartQuic，此时集合还是空的，于是**每一个**都各自白等一次 8s 超时（真机实测
+// 3 条并发各自 total=8182~8195ms）。有了在途标记，只有第一条真正去探测，
+// 其余立刻走 TCP+ECH，首屏时间从 8s 级降到几百毫秒。
+//
+// 语义要点：
+//   * 只在组合探测**开始**时登记、在**结束**时撤销；失败时另外写抑制集合，
+//     两者配合保证「失败一次之后，冷启动之外不再试」。
+//   * 与抑制集合一样只存内存，冷启动天然复位，绝不影响 ech-reject 注入验收。
+//   * 探测定时器兜底清理：回调没来（连接被直接丢弃等）时不会把该组合永久卡住。
+bool EchH3ProbeBegin(const QString &host, const QString &nodeIp);
+void EchH3ProbeEnd(const QString &host, const QString &nodeIp);
+bool EchH3ProbeInFlight(const QString &host, const QString &nodeIp);
+
 // ---------------- 回退/降级的计数（Q5） ----------------
 // 只做进程内累计，不落盘：目的是让「本次会话到底降级了几次」在页面与自检里
 // 看到同一个数字，而不是翻日志。计数点都在主线程（QUIC 回调、NodeHttp 回调），

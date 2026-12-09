@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStringList>
 #include <QVariant>
@@ -260,14 +261,40 @@ QString ImportData(const QString &dirPath)
         const QString dst = (name == QStringLiteral("ui.ini")) ? UiIniPath() : SessionIniPath();
         if (dst.isEmpty())
             return QStringLiteral("配置目录不可写，无法导入 ") + name;
+        // 先把来源读进内存：**绝不能**先删目标再拷贝。
+        // 旧实现是 remove(dst) -> copy(src, dst) 两步；只要 copy 失败（来源不可读、
+        // 权限不足、跨分区、磁盘满），目标文件就已经被删掉且不会恢复 ——
+        // 真机实测过这个后果：一次失败的导入直接把 session.ini 抹成了不存在，
+        // 靠 .bak 才救回来。导入必须是"要么全成、要么原样不动"。
+        QFile in(src);
+        if (!in.open(QIODevice::ReadOnly)) {
+            // 来源不可读时直接放弃，目标保持原样
+            qWarning("import-data: 来源不可读 %s（目标保持不变）", qPrintable(src));
+            continue;
+        }
+        const QByteArray payload = in.readAll();
+        in.close();
+        if (payload.isEmpty()) {
+            qWarning("import-data: 来源为空 %s（目标保持不变）", qPrintable(src));
+            continue;
+        }
         // 导入前的现场滚动进 .bak：导入内容不合意时还能退回
         RollingBackup(dst);
-        if (!QFile::remove(dst) && QFileInfo::exists(dst))
-            return QStringLiteral("无法替换现有文件: ") + dst;
-        if (!QFile::copy(src, dst))
-            return QStringLiteral("导入失败: ") + src;
+        // QSaveFile：写临时文件 + 原子 rename。中途失败不会留下半个文件，
+        // 也不会先把现有配置删掉。
+        QSaveFile out(dst);
+        if (!out.open(QIODevice::WriteOnly)) {
+            qWarning("import-data: 无法写入 %s（目标保持不变）", qPrintable(dst));
+            continue;
+        }
+        out.write(payload);
+        if (!out.commit()) {
+            qWarning("import-data: 提交失败 %s（目标保持不变）", qPrintable(dst));
+            continue;
+        }
         any = true;
-        qWarning("import-data: %s -> %s", qPrintable(src), qPrintable(dst));
+        qWarning("import-data: %s -> %s (%d bytes)", qPrintable(src), qPrintable(dst),
+                 int(payload.size()));
     }
     if (!any)
         return QStringLiteral("目录里没有 session.ini / ui.ini: ") + dirPath;

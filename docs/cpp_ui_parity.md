@@ -609,22 +609,21 @@ C++ 之前写的 `#ffab40`（orange）与 `#ea4c89`（pink）**和 qss 里的值
 - **qss 里的 px**：基础 qss + 覆盖层里所有 `font-size: Npx` 由 `ScaleFontPx()` 按 9pt 基准等比缩放。不缩放的话会出现"正文变大了、标签没变"的割裂感。
 - **自绘文字**：卡片标题/角标/作者、详情标题、关于页产品名都走 `UiStyle::Fpx()`；卡片的文字区高度（`+40`）也一起缩放，否则放大后标题会被裁。
 - **定高容器**：导航栏宽 260、行高 40、图标 32 跟着缩放——9pt 时"分类与排行"刚好一行，字号一大就会折行（第一版实测）。
-- **只有缩放比变了才重建 qss**：单纯换家族/字重/字宽时只 `setFont`，拖动滑块不会每一格都重刷整棵树（`AppFont` 里还有 40ms 合并）。
+- **只有缩放比变了才重建 qss**：单纯换家族/字重时只 `setFont`，拖动滑块不会每一格都重刷整棵树（`AppFont` 里还有 40ms 合并）。
 - **字号夹在 8~12pt（0.89~1.33 倍）**：这是实测出来的上界。16pt 时标题栏、卡片文字区、主推位简介会开始挤压/重叠——所以滑块与"跟随系统"都夹到 12pt。要放开就改 `app_font.cpp` 的 `kMaxPoint`，并逐页复核定高容器。
 
 ### 12.4 自定义字体（设置 → 字体）
 
 | 控件 | 范围 | 说明 |
 |---|---|---|
-| 字体来源 | 跟随系统 / 自定义 | 跟随系统时下面四行变灰（`:disabled` 样式） |
+| 字体来源 | 跟随系统 / 自定义 | 跟随系统时下面三行变灰（`:disabled` 样式） |
 | 字体 | 本机已装字体列表 | 缺中文时自动落到系统字体（回退链第 2 级） |
 | 字重 | 100–900，步进 25 | 同时写 `QFont::setWeight` 与可变轴 `wght` |
-| 字宽 | 50%–200%，步进 5 | 同时写 `setStretch` 与可变轴 `wdth` |
 | 字号 | 8–12pt | 联动整套 qss 缩放 |
 | 恢复默认 | — | 回到跟随系统 |
 
-- **可变字体**：`QFont::setVariableAxis(QFont::Tag("wght"/"wdth"), v)`（Qt 6.7+ API，6.12 可用）。字体不是可变字体时 Qt 会忽略轴、退回 `setWeight/setStretch` 的就近匹配，所以两套都写，普通字体也不会炸。
-- **持久化**：`AppConfigLocation/ui.ini` 的 `[font]` 段（source / family / weight / width / size），重启后仍在。
+- **可变字体**：`QFont::setVariableAxis(QFont::Tag("wght"), v)`（Qt 6.7+ API，6.12 可用）。字体不是可变字体时 Qt 会忽略轴、退回 `setWeight` 的就近匹配，普通字体也不会炸。
+- **持久化**：`AppConfigLocation/ui.ini` 的 `[font]` 段（source / family / weight / size），重启后仍在。
 - **状态行显示"实际解析值"**：Segoe UI Variable 的 `wght` 轴只到 700，滑块拉到 800 时状态行写"字重 700（请求 800：该字体 wght 轴范围只到 700）"——比笼统写"可变轴生效"有用。
 
 ### 12.5 验收
@@ -633,7 +632,7 @@ C++ 之前写的 `#ffab40`（orange）与 `#ea4c89`（pink）**和 qss 里的值
 |---|---|---|
 | 启动读系统字体 | 默认启动 | `source=system family=Microsoft YaHei UI -> resolved=Microsoft YaHei UI 9.0pt` |
 | **运行期系统字体变更** | `--demo-sysfont "Segoe UI,11"`（只伪造系统给的答案，防抖/比对/重设/刷新走真实路径） | 日志两行：`9.0pt` → `11.0pt`；截图西文变 Segoe、导航栏同步变宽、无错位（`docs/shots/font_syschange.png`） |
-| 自定义 + 可变轴 | `--font-family "Segoe UI Variable" --font-weight 800 --font-width 120 --font-size 11` | `resolved=Segoe UI Variable weight=700 size=11.0pt`，界面即时生效（`font_settings_custom.png`） |
+| 自定义 + 可变轴 | `--font-family "Segoe UI Variable" --font-weight 800 --font-size 11` | `resolved=Segoe UI Variable weight=700 size=11.0pt`，界面即时生效（`font_settings_custom.png`） |
 | 字体不可用回退 | `--font-family NoSuchFontXYZ` | `resolved=Microsoft YaHei UI`，状态行提示"字体不可用，已回退"（`font_fallback.png`） |
 | 字号极值 | `--font-size 8` / `--font-size 12` | 无裁切/重叠；12pt 时导航仍单行、卡片标题完整（`font_size8.png` / `font_size12.png`） |
 | 字号上限的依据 | `--font-size 16`（改造过程中） | 主推位简介与标签重叠、导航折行 → 因此把上限压到 12pt |
@@ -1366,3 +1365,143 @@ py cpp/tools/c1_ui_desktop_suite.py --only net
 截图：`docs/shots/proxy_adv_full.png`（抽屉全貌，含新标签与占位框）、
 `proxy_adv_phone.png`、`proxy_adv_desktop.png`。QMenu 是独立顶层窗口，
 `MainWindow::grab()` 拍不到，菜单本身只能靠日志断言 + 真机目视。
+
+## 31. 取消自定义字宽（2026-11-18）
+
+设置页「字体」里的**字宽滑块已删除**，`QFont::setStretch` 与可变轴 `wdth` 都不再写，`[font]` 段的 `width` 也不再落盘。
+
+**为什么删**：字宽拉到 200% 时，绝大多数系统字体（Roboto、微软雅黑等）没有这么宽的宽度面，Qt 只能**合成横向缩放**——观感就是"整个界面被横向拉宽"；而 `UiStyle::Fpx()` 只跟字号走，所有设计 px 常量不变，文字步进却宽了 80%+，行最小宽被顶大。实测 12pt / 字重 900 / 字宽 200% 时设置页 content 最小宽达到 `bodyMin=612`，420 逻辑宽的视口只能靠 `WrapScroll` 里 `content->setMinimumWidth(0)` + `QSizePolicy::Ignored` 压住（见 §12.3）。可变宽度真正需要的地方是阅读正文，UI 侧不再暴露这个轴。
+
+改动清单：
+- `cpp/shell/ui/app_font.h`：`Config` 去掉 `widthPct`；删 `void SetWidth(int pct);`。
+- `cpp/shell/ui/app_font.cpp`：`Build()` 不再调 `setStretch` / 不再写 `wdth` 轴；`Load()`/`Persist()` 不再读写 `[font] width`；删字宽探针（"该字体不支持字宽变化，实际未生效"）与整个 `AppFont::SetWidth`；`StatusText()` 改为 `"%1 · %2pt · 字重 %3"`；`ResetToSystem()` 不再重置字宽；`ApplyNow()` 的去重签名只剩 `|wght:%1|src:%2`。
+- `cpp/shell/ui/ui_pages_misc.cpp`：删「字宽」行、`MakeSliderField(50, 200, 5, …)`、`width_`/`widthVal_` 成员与信号连接；`customRows_` 只剩 `{famRow, wRow, szRow}`。
+- `cpp/shell/ui/main_desktop.cpp`：删 CLI `--font-width`（桌面参数解析、设备侧参数白名单、真机 A/B 分支三处）。
+- §12.3 / §12.4 / §12.5 的表格与命令示例已同步。
+
+验证（`--drawer --touch --win-size 430x932`，配置 `[font] source=custom family=Segoe UI Variable weight=900 size=12`；注意桌面模式的窗口下限是 980 宽，量手机宽度必须先 `--drawer`）：
+- 删字宽前：`settings-page: viewport=420 body=420 bodyMin=612 hbarMax=0`
+- 删字宽后：`settings-page: viewport=420 body=420 bodyHint=587 bodyMin=335 hbarMax=0`（字宽轴带来的 277px 最小宽消失，`hbarMax=0` 表示没有横向滚动余量、也就没有被藏起来的溢出）
+- 截图：`docs/shots/font_settings_no_width.png`（430×932）与 `docs/shots/font_settings_no_width_desktop.png`（宽屏两栏）——只剩 字体来源 / 字体 / 字重 / 字号 四行，`900`、`12pt` 数值完整，状态行折行不被裁。
+
+## 32. 版本 1.01：三个架构包与 QNN / 量化模型的打包方式（2026-11-19）
+
+本轮把「版本号 1.01」与「arm64 带 QNN 超分后端」落到构建脚本里，产出三个 APK。历史发布包（1.0）里 `lib/` 只有 48 个条目，**不含** `libsr_qnn.so` / `libsr_qnn_proc.so` / 任何 `libQnn*`。q16/QDQ 量化模型已整体下线（理由见 §32.7）。
+
+### 32.1 新增的构建开关
+
+- `cpp/shell/ui/build_android.ps1` 新增参数 `-QnnLibs <目录>`（仅 `-Abi arm64-v8a` 有效）：把目录里的 QNN 载荷打进 `lib/arm64-v8a/`，必须齐 `libsr_qnn_proc.so`、`libsr_qnn.so`、`libQnnHtp.so`、`libQnnSystem.so`、`libQnnHtpPrepare.so` 与任一 `libQnnHtpV*Stub.so` / `libQnnHtpV*Skel.so`（共 7 个）。**`libQnnHtpPrepare.so` 不是可选项**：ORT 的 QNN EP 靠它校验 HTP op config，缺了它除 Conv 外每个节点都返回错误码 4000，详见 §32.5。
+- 产物名带后缀区分：`JMComic-Qt-<ver>-<abi>[-nomodels][-qnn].apk`。
+
+### 32.2 三个包
+
+```
+# 1) x86_64：全部 39 个 fp32 模型，不接 QNN
+powershell -NoProfile -ExecutionPolicy Bypass -File cpp\shell\ui\build_android.ps1 `
+  -Abi x86_64 -VersionName 1.01
+
+# 2) arm64 全量：39 个 fp32 模型 + QNN
+powershell -NoProfile -ExecutionPolicy Bypass -File cpp\shell\ui\build_android.ps1 `
+  -Abi arm64-v8a -VersionName 1.01 -QnnLibs C:\Users\WQ159\jmcomic-build\deps\qnn\arm64-v8a
+
+# 3) arm64 裸包：0 模型 + QNN（必须串行，且裸包会删 assets/sr_models 与 sr_models.stamp）
+powershell -NoProfile -ExecutionPolicy Bypass -File cpp\shell\ui\build_android.ps1 `
+  -Abi arm64-v8a -VersionName 1.01 -NoModels -QnnLibs C:\Users\WQ159\jmcomic-build\deps\qnn\arm64-v8a
+```
+
+| 产物（`cpp/dist`） | 体积 | abis | lib 数 | 模型 | QNN | 16KB 门禁 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `JMComic-Qt-1.01-x86_64.apk` | 322.6 MB | x86_64 | 48 | 39 | 无 | OK 48/48 |
+| `JMComic-Qt-1.01-arm64-v8a-qnn.apk` | 410.5 MB | arm64-v8a | 55 | 39 | 7 个 so | OK 55/55 |
+| `JMComic-Qt-1.01-arm64-v8a-nomodels-qnn.apk` | 192.1 MB | arm64-v8a | 55 | 0 | 7 个 so | OK 55/55 |
+
+三者 `versionCode=101` / `versionName=1.01` / `minSdk=34` / `targetSdk=34` / 包名 `org.jmcomic.ui`，`apksigner verify` 通过（v1/v2 关闭、v3 开启，与 1.0 历史包一致）。
+
+### 32.3 打包链路上的四个坑（都在脚本里做了兜底）
+
+1. **`QT_ANDROID_EXTRA_LIBS` 不会被 androiddeployqt 复制**：部署 JSON 里能看到路径，但 `android-build/libs/<abi>/` 与 APK 里没有。QNN 的 so 改为构建后用 `python cpp\tools\apk_repack.py --add-so "<绝对路径>:lib/<abi>/<文件名>"` 追加，走 STORED + 16KB 对齐。
+2. **apksigner 默认会把未压缩条目按 4 字节重对齐**，累计 +56 字节把文件尾整体推掉，追加的 6 个 so 于是 `mod 16K = 56`、16KB 门禁 FAIL。签名必须加 `--alignment-preserved true`（本机 `build-tools\37.0.0\zipalign.exe` 跑不起来：`This version of ...zipalign.exe is not compatible with the version of Windows`，所以不能走 zipalign 路线）。
+3. **`-NoModels` 必须同时删 `sr_models.stamp`**（`cpp/shell/ui/CMakeLists.txt:255-270` 的自定义 target 用 stamp 判断是否重暂存），否则裸包构建后立刻打全量包会跳过模型暂存。
+4. **绝对不能靠日志文本判断构建成功**：gradle daemon 会占用旧日志导致读上一次的 `Android package built successfully`。现在每次构建用 `build-<yyyyMMdd-HHmmss>.log`，并且以"unsigned APK 是否比 ninja 启动时间新"为准。另外 PowerShell 5.1 下 .ps1 必须存成 **UTF-8 带 BOM**，否则无 BOM 时按 GBK 解码，中文注释会吞掉换行把下一行代码注释掉。
+
+### 32.4 复核方法
+
+- 内容：`python -c "import zipfile; ..."` 或 `%TEMP%\apk_report.py` 逐条列 `lib/` 与 `assets/sr_models/`，统计模型数、量化数、QNN 名单。
+- 版本：`aapt2 dump badging <apk> | findstr versionCode`。
+- 门禁：`python cpp\tools\check_ui_apk_16kb.py <apk>`。
+- 含最新修复：在 `lib/<abi>/libjmcomic_ui_<abi>.so` 里查 `settings-page: viewport=`（本轮新增诊断日志）与 `50%~200%`（字宽已删，应查不到）。
+
+
+### 32.5 真机 QNN「回退 CPU」的两个根因（2026-11-19，vivo V2463A / SM8750 / HTP v79）
+
+真机（`vivo V2463A (PD2463)`，Android 17，`ro.soc.model=SM8750`，HTP v79）上 NPU 一项长期显示 `QNN 建会话回退（cpu）` / `QNN 未真正接管（htp=1 backend=CPU (ONNX Runtime,QNN 未生效)）`。
+
+**根因一：QNN 载荷漏了 `libQnnHtpPrepare.so`。** ORT 的 QNN EP 在 `GetCapability` 阶段用这个库校验 HTP op config；缺失时日志里每个节点都是
+
+```
+[ORT W] onnxruntime: QNN.backendValidateOpConfig() failed for node '...' of type 'LeakyRelu' with error code 4000
+Validation FAILED for 1 nodes in NodeUnit (LeakyRelu) : REASON : base_op_builder.cc:348 ProcessOutputs Failed to add node.
+```
+
+只有 `Conv` 能通过。于是 layout transformer 为 QNN 插入的 NHWC 节点无人接管：
+
+```
+Node '/net/net.0/Conv_token_1' OpType:Conv with domain:com.ms.internal.nhwc was inserted using the NHWC
+format as requested by QNNExecutionProvider, but was not selected by that EP. ...
+```
+
+→ 会话创建失败 → `sr_qnn` 的 5 级梯子（含 VTCM → 去 VTCM → 基础项 → 最小项 → CPU 兜底）一路降到 `session xxx.onnx -> CPU EP`。
+
+对照实验（同一模型 `waifu2x_cunet_up2x_denoise3.onnx`、同一 skel、同一 QNN 2.42）：
+
+| 载荷 | Validation | 会话 | 单块耗时 |
+| --- | --- | --- | --- |
+| 6 个 so（无 Prepare） | PASSED 272 / FAILED 944 | `-> CPU EP` | - |
+| 7 个 so（含 Prepare，83.7MB，四个 LOAD 均 `0x4000`） | PASSED 152 / FAILED **0** | `-> HTP(整图)` | `run=19.8ms` |
+
+真机 App 内复验：设置 → 超分 → 默认模型 → 测试选中模型，`waifu2x cunet 2x 降噪3` 显示 `GPU0 777ms · NPU 21ms · CPU 472ms`，不再出现回退文案。另外 `JM_QNN_HTP_ARCH` 覆盖在本机 ORT（1.29/1.22）上无效——字符串与数字写法都回 `[ORT W] Invalid HTP architecture: ...`，且该 .so 里根本没有 `v79` 字面量，不要靠显式 arch 补救新机型。
+
+**根因二：`SrEngine` 把外部目录当成模型来源。** `ModelDirs()`（`cpp/shell/sr_engine.cpp:274-297`）把 `AppPaths::DataDir()/sr_models` 排在 `assets:/sr_models` 之前，而 `PluginsDir()`（`:2671-2680`）会 `mkpath` 它，于是这个目录永远存在，`ModelsDir()`（`:2655-2664`）永远返回它；旧 `QnnPrepareModels` 遇到非 assets 路径直接原样返回，子进程按 `models.txt` 里的纯文件名去找，得到 `模型文件缺失: /storage/emulated/0/Android/data/org.jmcomic.ui/files/sr_models/xxx.onnx`。修法：源文件统一用 `ResolveFile()`（`:299-313`，逐目录 `PathExists()`，asset 走 `QFile::exists`）定位，再按 4MB 分块缓存到 `QStandardPaths::AppDataLocation/qnn_models`，同尺寸命中即复用，成功打 `sr: qnn model cached %s <- %s (%.1fMB)`。
+
+### 32.6 真机 QNN 复现台（不用重装 APK）
+
+```
+adb push C:\Users\WQ159\jmcomic-build\deps\qnn\arm64-v8a/*.so /data/local/tmp/qnntest/
+adb push C:\Users\WQ159\jmcomic-build\deps\libs\arm64-v8a\libonnxruntime.so /data/local/tmp/qnntest/
+adb shell "cd /data/local/tmp/qnntest && JM_SR_MODELS=/data/local/tmp/qnntest/models JM_SR_CACHE=/data/local/tmp/qnntest/cache JM_QNN_DEBUG=1 LD_LIBRARY_PATH=/data/local/tmp/qnntest ADSP_LIBRARY_PATH=/vendor/dsp:/vendor/lib/rfsa/adsp:/dsp:/system/lib/rfsa/adsp:/data/local/tmp/qnntest /system/bin/linker64 /data/local/tmp/qnntest/libsr_qnn_proc.so < in.bin > out.bin 2> err.txt"
+```
+
+- 必须用绝对路径调用 `/system/bin/linker64`，否则 `error: expected absolute path`。
+- 协议：stdin/stdout 二进制帧，`uint32 cmd`：1=hello、2=add、4=info。hello 应答含 `ver[64]`、`backend[160]`、`htp`、`cores` 与模型表（id/name/file/scale/denoise/tile，blob 均为长度前缀）；add 请求为 `taskId,modelId,scale, targetW,targetH, width,height,stride,channels, format[16], tile, blob(pixels)`。
+- 模型 id 来自内建表而不是 `models.txt` 顺序（`WAIFU2X_CUNET_UP2X_DENOISE3`=49、`REALCUGAN_PRO_UP2X_DENOISE3X`=21、`SRMD*`=43~48）。
+- `JM_QNN_DEBUG=1` 打开 `[sr_qnn]` 细节日志；QNN 2.51 与 2.42 在本机表现完全一致（同一批 4000），所以不是 QNN 版本问题；把我们的 `libQnnHtpV79Skel.so` 改名隐藏后会得到 `QNN_DEVICE_ERROR_INVALID_CONFIG: Invalid config values`，说明 skel 确实被加载且是建设备的前提。
+
+
+### 32.7 q16 量化模型整体下线（2026-11-19）
+
+**为什么删**：修好 HTP 之后在真机（SM8750 / HTP v79）上对比，`*_q16` 与同族 fp32 模型**都跑 Hexagon HTP 整图**，单块耗时差距在噪声级（waifu2x cunet 2x：NPU 21ms 一档），但代价是多带 39 个模型 69.9MB、39 个额外列表条目、以及一整套「同名自动优先」逻辑。收益不成立，整体移除。
+
+**删了什么**：
+
+- 数据：`python/android/sr_qnn/models/*_q16*.onnx` 共 39 个（32 个曾入库 + 7 个 `_q16_lowq` 本地文件），目录里现在只有 39 个 fp32 模型（262.0MB）。
+- 清单：`python/src/config/sr_models_manifest.json` 去掉 `quantized` / `quantized_bytes` 两段（原 32 条），`total_bytes` 重算；`python/script/gen_model_manifest.py` 不再生成该段，`--quantized-suffix` 参数删除。
+- 引擎：`cpp/shell/sr_engine.cpp` 的 `Dyn()` 置空（不再扫描 `*_q16*|*lowq*` 并追加「量化 · xxx」条目），`QnnWriteModelsTxt()` 只映射 `kCatalog`，并清掉所有 `arch == "quant"` 的死分支（tile 钳制、`QnnPickModel` 兜底禁令、`wantQnn` 特例、CPU 回退文案、`RunPerfProbe` 的 tileFixed、`DebugOrtTile` 的 192 钳制）。
+- proc 侧：`python/android/sr_qnn/cpp/sr_qnn.cpp` 删除 `ApplyQuantizedPreference()` 与 `g_q16Pool`（不再让 QDQ 自动顶替 float）。
+- 构建：`cpp/shell/ui/CMakeLists.txt` 的 `option(JM_BUNDLE_QUANT_SR_MODELS)` 与条件过滤删除，只留一条兜底 `list(FILTER ... EXCLUDE REGEX "_q16")`；`build_android.ps1` 删除 `-QuantModels`、`-DJM_BUNDLE_QUANT_SR_MODELS`、`-quant` 产物后缀与门禁里的量化计数。
+- UI/其它：`sr_model_sheet.cpp` 去掉「量化模型（QNN / CPU）」分组与色点；`sr_plugin.cpp` 去掉 `_q16`→`quant` 的 arch 推断；`main_desktop.cpp` 删除只为 q16 存在的 `--vk-quant-test` 与 vk-compare 的 q16 过滤；`python/script/quantize_models.py` 删除；`model_store.py` 删除 `Quantized()/QuantizedFor()/DownloadQuantized()`；`test_model_store.py` 对应小节删除。
+
+**顺带修掉的构建坑（重要）**：`cmake -E copy` 只新增/覆盖，不会删除目标目录里源已不存在的文件。删掉 q16 后，两个构建目录的 `android-build/assets/sr_models` 仍残留 39 个 `*_q16.onnx`，导致 APK 里 `models=78`、与源码树不一致。现在暂存步骤先 `cmake -E remove_directory` 再拷贝，产物恒等于源目录内容（`models=39`）。
+
+**复验**：三个包均 `q16=0`、`models` 为 39/39/0，16KB 门禁分别 OK 48/48、55/55、55/55。
+
+> **2026-11-21 复核（详见 `w8a16_qnn_npu_bench_2026-11-21.md`）**：本节"差距在噪声级"的
+> **结论方向成立（W8A16 不值得为性能引入），但当时的测量前提不成立**，两条都会让 QNN 静默落回 CPU：
+> 1. 复现台目录里缺 `libQnnHtpPrepare.so` → QNN EP 只接 34/75 个节点（29 分区），第二次
+>    `GetCapability` 退化成 0 分区，整会话落回 CPU；
+> 2. 参与对比的 proc 是 11-15 旧构建，其 `ApplyQuantizedPreference()` 会把 float 条目
+>    **自动顶替成 `_q16.onnx`** —— 于是"量化 vs float"两档跑的是同一个文件。
+>
+> 补正后的真机实测（5 模型，全部 100% 节点在 HTP）：**W8A16 中位 0.69×**（waifu2x/SRMD 1.1×，
+> animevideo 0.69×，Real-CUGAN **0.11~0.12×，慢 9 倍**）；**W8A8 中位 2.37×、最大 3.09×**。
+> 原因：QDQ 图里 72 个 `QuantizeLinear` 全是"Q→DQ"自配对，uint8↔uint8 可被折叠，
+> uint16↔uint8 混搭则每处都变成真实 convert 算子。若将来要开量化，应选 **W8A8**（PSNR 33~40dB）。

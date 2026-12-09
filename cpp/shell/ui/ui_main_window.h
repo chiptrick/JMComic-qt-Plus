@@ -60,6 +60,7 @@ public:
     PageId CurrentPage() const { return current_; }
     // 回归：在阅读页合成一次点按（fx/fy 是 viewport 的比例坐标）
     void DemoReaderTap(qreal fx, qreal fy);
+    void DemoReaderDoubleTap(qreal fx, qreal fy);
     // 侧栏屏蔽词（正常路径是点"屏蔽词"那一行）
     void EditHideWords();
     // 打卡（真实 /daily_chk）。未登录时提示并跳登录页。
@@ -78,6 +79,7 @@ public:
     void LoadReaderDirForTest(const QString &dir);
     void RunReaderParityForTest();
     void RunReaderTouchForTest();
+    void RunReaderStressForTest(int steps);
     void RunReaderProgressiveForTest(const QString &dir);
     void ReaderSwipeForTest(int dx, int dy);
     void ReaderPinchForTest(qreal ratio);

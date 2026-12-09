@@ -666,7 +666,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("JMComic"));
     QApplication::setOrganizationName(QStringLiteral("JMComic"));
-    QApplication::setApplicationVersion(QStringLiteral("1.0"));
+    QApplication::setApplicationVersion(QStringLiteral("1.01"));
 
     QCommandLineParser parser;
     parser.addHelpOption();
@@ -732,8 +732,7 @@ int main(int argc, char *argv[])
                       QStringLiteral("name")});
     parser.addOption({QStringLiteral("font-weight"), QStringLiteral("字重 100..900"),
                       QStringLiteral("w")});
-    parser.addOption({QStringLiteral("font-width"), QStringLiteral("字宽 50..200（%）"),
-                      QStringLiteral("pct")});
+
     parser.addOption({QStringLiteral("font-size"), QStringLiteral("字号 8..16（pt）"),
                       QStringLiteral("pt")});
     parser.addOption({QStringLiteral("font-reset"), QStringLiteral("恢复为跟随系统字体")});
@@ -850,6 +849,9 @@ int main(int argc, char *argv[])
                       QStringLiteral("跑阅读器 9 模式 + 滑动/双指自检")});
     parser.addOption({QStringLiteral("reader-touch-selftest"),
                       QStringLiteral("用真实 QTouchEvent 验证滑动/双指")});
+    parser.addOption({QStringLiteral("reader-stress"),
+                      QStringLiteral("进程内快速翻页/缩放压力自检：步数（默认 200）"),
+                      QStringLiteral("steps")});
     parser.addOption({QStringLiteral("reader-swipe"),
                       QStringLiteral("合成一次滑动：dx[,dy]"), QStringLiteral("dx[,dy]")});
     parser.addOption({QStringLiteral("reader-pinch"),
@@ -976,6 +978,9 @@ int main(int argc, char *argv[])
     parser.addOption({QStringLiteral("demo-reader-tap"),
                       QStringLiteral("阅读页合成一次点按 fx,fy（比例坐标）"),
                       QStringLiteral("xy")});
+    parser.addOption({QStringLiteral("demo-reader-doubletap"),
+                      QStringLiteral("阅读页合成一次双击缩放 fx,fy（100% <-> 250%）"),
+                      QStringLiteral("xy")});
     parser.addOption({QStringLiteral("demo-reader-menu"),
                       QStringLiteral("阅读页弹开右上角菜单后截图")});
     parser.addOption({QStringLiteral("demo-drag"),
@@ -1026,9 +1031,6 @@ int main(int argc, char *argv[])
     parser.addOption({QStringLiteral("vk-iter"),
                       QStringLiteral("--vk-bench 的稳态迭代次数（默认 5）"),
                       QStringLiteral("n"), QStringLiteral("5")});
-    parser.addOption({QStringLiteral("vk-quant-test"),
-                      QStringLiteral("量化模型兼容性：ORT CPU 能否跑 + Vulkan 是否明确拒绝"),
-                      QStringLiteral("dir"), QStringLiteral("")});
     parser.addOption({QStringLiteral("sr-backend"),
                       QStringLiteral("打印超分后端探测结果（pref/chosen/QNN 就绪情况）")});
     parser.addOption({QStringLiteral("nas-selftest"),
@@ -1401,48 +1403,6 @@ int main(int argc, char *argv[])
         return r.ok ? 0 : 2;
     }
 
-    if (parser.isSet(QStringLiteral("vk-quant-test"))) {
-        QString dir = parser.value(QStringLiteral("vk-quant-test"));
-        if (dir.isEmpty())
-            dir = qEnvironmentVariable("JM_VK_QUANT_DIR");
-        if (dir.isEmpty())
-            dir = SrEngine::ModelsDir();
-        const QDir d(dir);
-        const QStringList files = d.entryList(
-            {QStringLiteral("*q16*.onnx"), QStringLiteral("*lowq*.onnx")}, QDir::Files,
-            QDir::Name);
-        if (files.isEmpty()) {
-            qWarning("vk-quant-test: no quantized onnx under %s", qPrintable(dir));
-            return 0;
-        }
-        int ortOk = 0;
-        int vkRejected = 0;
-        const int tile = qBound(32, parser.value(QStringLiteral("vk-tile")).toInt(), 512);
-        for (const QString &file : files) {
-            const QString path = d.filePath(file);
-            std::vector<float> input(static_cast<std::size_t>(3 * tile * tile), 0.0f);
-            std::vector<float> output;
-            int ow = 0;
-            int oh = 0;
-            QString err;
-            const bool cpu = SrEngine::DebugOrtTile(path, input, &output, &ow, &oh, &err);
-            SrVk::Session vk;
-            QString vkErr;
-            const bool loaded = vk.load(path, &vkErr);
-            const bool rejected = !loaded && vkErr.contains(QStringLiteral("量化模型"));
-            ortOk += cpu ? 1 : 0;
-            vkRejected += rejected ? 1 : 0;
-            qWarning("vk-quant-test: %s ort=%d %s vulkan=%s %s", qPrintable(file), int(cpu),
-                     cpu ? qPrintable(QStringLiteral("ok")) : qPrintable(err),
-                     rejected ? "rejected" : (loaded ? "ACCEPTED(BUG)" : "failed"),
-                     qPrintable(vkErr));
-        }
-        qWarning("vk-quant-test: total=%d ortOk=%d vulkanRejected=%d", int(files.size()), ortOk,
-                 vkRejected);
-        SrEngine::Shutdown();
-        return vkRejected == int(files.size()) ? 0 : 2;
-    }
-
     if (parser.isSet(QStringLiteral("vk-pad-test"))) {
         QString report;
         const bool ok = SrVk::PadSelfTest(&report);
@@ -1472,8 +1432,6 @@ int main(int argc, char *argv[])
         int compared = 0;
         int same = 0;
         for (const QString &file : files) {
-            if (file.contains(QLatin1String("_q16")) || file.contains(QLatin1String("lowq")))
-                continue;
             if (!only.isEmpty()) {
                 bool hit = false;
                 for (const QString &k : only) {
@@ -1953,14 +1911,13 @@ int main(int argc, char *argv[])
         AppFont::I().ResetToSystem();
 
     if (parser.isSet(QStringLiteral("font-family")) || parser.isSet(QStringLiteral("font-weight"))
-        || parser.isSet(QStringLiteral("font-width")) || parser.isSet(QStringLiteral("font-size"))) {
+        || parser.isSet(QStringLiteral("font-size"))) {
         AppFont::I().SetSource(AppFont::Source::Custom);
         if (parser.isSet(QStringLiteral("font-family")))
             AppFont::I().SetFamily(parser.value(QStringLiteral("font-family")));
         if (parser.isSet(QStringLiteral("font-weight")))
             AppFont::I().SetWeight(parser.value(QStringLiteral("font-weight")).toInt());
-        if (parser.isSet(QStringLiteral("font-width")))
-            AppFont::I().SetWidth(parser.value(QStringLiteral("font-width")).toInt());
+
         if (parser.isSet(QStringLiteral("font-size")))
             AppFont::I().SetPointSize(parser.value(QStringLiteral("font-size")).toInt());
     }
@@ -2181,9 +2138,10 @@ int main(int argc, char *argv[])
             QStringLiteral("--ech-probe"),      QStringLiteral("--direct-h3-probe"),
             QStringLiteral("--ech-h3-probe"),   QStringLiteral("--font-size"),
             QStringLiteral("--font-weight"),    QStringLiteral("--font-family"),
-            QStringLiteral("--font-width"),     QStringLiteral("--reader-mode"),
+            QStringLiteral("--reader-mode"),
             QStringLiteral("--reader-dir"),     QStringLiteral("--reader-progressive"),
             QStringLiteral("--layout-dump"),    QStringLiteral("--drawer-nav"),
+            QStringLiteral("--demo-reader-tap"), QStringLiteral("--demo-reader-doubletap"),
             QStringLiteral("--vk-bench"),       QStringLiteral("--vk-tile"),
             QStringLiteral("--vk-only"),        QStringLiteral("--vk-fp16"),
             QStringLiteral("--vk-wino"),        QStringLiteral("--qnn-probe"),
@@ -2272,6 +2230,20 @@ int main(int argc, char *argv[])
             watch->start(400);
         }
         // 真机布局体检：与桌面同一条 --layout-dump，宽度/最小宽度一起打
+        // 双击缩放回归入口（真机用 am start --es jm.args "--demo-reader-doubletap 0.5,0.5"）
+        if (opt.contains(QStringLiteral("--demo-reader-doubletap"))) {
+            const QStringList xy =
+                opt.value(QStringLiteral("--demo-reader-doubletap")).split(QLatin1Char(','));
+            const qreal fx = xy.size() == 2 ? xy[0].toDouble() : 0.5;
+            const qreal fy = xy.size() == 2 ? xy[1].toDouble() : 0.5;
+            window.DemoReaderDoubleTap(fx, fy);
+        }
+        if (opt.contains(QStringLiteral("--demo-reader-tap"))) {
+            const QStringList xy =
+                opt.value(QStringLiteral("--demo-reader-tap")).split(QLatin1Char(','));
+            if (xy.size() == 2)
+                window.DemoReaderTap(xy[0].toDouble(), xy[1].toDouble());
+        }
         if (opt.contains(QStringLiteral("--layout-dump"))) {
             const int depth = qBound(1, opt.value(QStringLiteral("--layout-dump")).toInt(), 8);
             QTimer::singleShot(900, &window, [&window, depth] {
@@ -2454,17 +2426,15 @@ int main(int argc, char *argv[])
                      qPrintable(UiTheme::I().Name()));
             qWarning("data-report: %s", qPrintable(SearchHistory::Report()));
         }
-        // 字体三轴在真机上的 A/B 验收：语义与桌面完全一致——只要给了任一字体参数，
-        // 就切到"自定义"来源（跟随系统模式下 Build() 会整段忽略 weight/width）。
+        // 字体参数在真机上的 A/B 验收：语义与桌面完全一致——只要给了任一字体参数，
+        // 就切到"自定义"来源（跟随系统模式下 Build() 会整段忽略 weight）。
         if (opt.contains(QStringLiteral("--font-family")) || opt.contains(QStringLiteral("--font-weight"))
-            || opt.contains(QStringLiteral("--font-width"))
             || opt.contains(QStringLiteral("--font-size"))) {
             AppFont::I().SetSource(AppFont::Source::Custom);
         }
         if (opt.contains(QStringLiteral("--font-family")))
             AppFont::I().SetFamily(opt.value(QStringLiteral("--font-family")));
-        if (opt.contains(QStringLiteral("--font-width")))
-            AppFont::I().SetWidth(opt.value(QStringLiteral("--font-width")).toInt());
+
         if (opt.contains(QStringLiteral("--font-weight")))
             AppFont::I().SetWeight(opt.value(QStringLiteral("--font-weight")).toInt());
         if (opt.contains(QStringLiteral("--font-size")))
@@ -2497,6 +2467,12 @@ int main(int argc, char *argv[])
         if (opt.contains(QStringLiteral("--open-chapter"))) {
             const QString cid = opt.value(QStringLiteral("--open-chapter"));
             window.OpenChapterById(cid, QStringLiteral("在线章节 %1").arg(cid));
+        }
+        // 本地目录建场：桌面 CLI 一直支持 --reader-dir，但 Android 的 jm.args
+        // 分支漏了它，真机上无法用本地图验证阅读器手势（双击/捏合/翻页）。
+        // 补上后可用 --es jm.args "--reader-dir /sdcard/... --page reader" 复现。
+        if (opt.contains(QStringLiteral("--reader-dir"))) {
+            window.LoadReaderDirForTest(opt.value(QStringLiteral("--reader-dir")));
         }
         if (opt.contains(QStringLiteral("--real-search")))
             window.RealSearch(opt.value(QStringLiteral("--real-search")));
@@ -2968,6 +2944,10 @@ int main(int argc, char *argv[])
         if (parser.isSet(QStringLiteral("reader-touch-selftest"))) {
             QTimer::singleShot(560, &window, [&window] { window.RunReaderTouchForTest(); });
         }
+        if (parser.isSet(QStringLiteral("reader-stress"))) {
+            const int steps = parser.value(QStringLiteral("reader-stress")).toInt();
+            QTimer::singleShot(700, &window, [&window, steps] { window.RunReaderStressForTest(steps); });
+        }
         if (parser.isSet(QStringLiteral("reader-sr"))) {
             QTimer::singleShot(700, &window, [&window] { window.ReaderSrForTest(); });
         }
@@ -3141,6 +3121,16 @@ int main(int argc, char *argv[])
         const QStringList xy = parser.value(QStringLiteral("demo-reader-tap")).split(QLatin1Char(','));
         if (xy.size() == 2)
             window.DemoReaderTap(xy[0].toDouble(), xy[1].toDouble());
+    }
+
+    // 回归入口：双击缩放（100% <-> 250%）。手机侧可用
+    // am start ... --es jm.args "--demo-reader-doubletap 0.5,0.5"
+    if (parser.isSet(QStringLiteral("demo-reader-doubletap"))) {
+        QString v = parser.value(QStringLiteral("demo-reader-doubletap"));
+        const QStringList xy = v.split(QLatin1Char(','));
+        const qreal fx = xy.size() == 2 ? xy[0].toDouble() : 0.5;
+        const qreal fy = xy.size() == 2 ? xy[1].toDouble() : 0.5;
+        window.DemoReaderDoubleTap(fx, fy);
     }
 
     if (parser.isSet(QStringLiteral("demo-reader-menu"))) {

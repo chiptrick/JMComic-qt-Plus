@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -679,6 +680,7 @@ void ReaderView::Relayout()
     horizontalScrollBar()->setSingleStep(qMax(20, vwi / 8));
     verticalScrollBar()->setSingleStep(qMax(20, vhi / 8));
     navGuard_ = false;
+    displayCache_.clear();   // 页矩形变了：预缩放图必须重建
 }
 
 // ============================================================ 图片缓存
@@ -696,6 +698,7 @@ QImage ReaderView::ImageAt(int index)
     t.start();
     const QImage img = DecodeFile(files_.at(index));
     if (!img.isNull()) {
+        displayCache_.remove(index);
         cache_.insert(index, img);
         cacheOrder_.prepend(index);
         cacheBytes_ += qint64(img.sizeInBytes());
@@ -712,16 +715,34 @@ QImage ReaderView::ImageAt(int index)
 
 void ReaderView::TrimCache()
 {
-    while ((cacheOrder_.size() > kMaxCachePages || cacheBytes_ > kMaxCacheBytes)
-           && !cacheOrder_.isEmpty()) {
-        const int victim = cacheOrder_.takeLast();
-        if (victim == current_ || (IsDoublePage() && victim == current_ + 1))
-            continue;   // 当前屏永远保留
+    // 修复：旧实现先 cacheOrder_.takeLast() 再把"当前屏"continue 掉，导致当前页
+    // 从 LRU 链里消失但 QImage 仍留在 cache_ 里 —— 之后它永远不会被淘汰，
+    // cacheBytes_ 只增不减（长章节连续阅读会稳定吃内存）。
+    // 现在从链尾挑第一个"非当前屏"的页，并保持当前屏仍在链上。
+    if (cacheBytes_ < 0)
+        cacheBytes_ = 0;
+    while (cacheOrder_.size() > kMaxCachePages || cacheBytes_ > kMaxCacheBytes) {
+        int victim = -1;
+        for (int i = cacheOrder_.size() - 1; i >= 0; --i) {
+            const int cand = cacheOrder_.at(i);
+            if (cand == current_ || (IsDoublePage() && cand == current_ + 1))
+                continue;   // 当前屏永远保留
+            victim = cand;
+            break;
+        }
+        if (victim < 0)
+            break;
+        cacheOrder_.removeAll(victim);
         const QImage img = cache_.take(victim);
         cacheBytes_ -= qint64(img.sizeInBytes());
-        if (cacheOrder_.isEmpty())
-            break;
+        displayCache_.remove(victim);
     }
+    // 防御：如果历史漂移让计数小于真实值，按真实内容重算一次
+    qint64 real = 0;
+    for (auto it = cache_.constBegin(); it != cache_.constEnd(); ++it)
+        real += qint64(it.value().sizeInBytes());
+    if (cacheBytes_ < real)
+        cacheBytes_ = real;
 }
 
 void ReaderView::EnsureCache(int center)
@@ -1007,6 +1028,32 @@ void ReaderView::Draw(QPainter &painter)
     }
 }
 
+// 大图预缩放缓存：只在目标尺寸变化或图像内容变化时做一次 SmoothTransformation，
+// paint 里不再对大 QImage 做平滑缩放（96MP 图单帧数百 ms 的根因）。
+const QPixmap *ReaderView::DisplayPixmapFor(int index, const QImage &img, const QSize &want)
+{
+    if (img.isNull() || want.width() <= 0 || want.height() <= 0)
+        return nullptr;
+    // 超大目标（例如 250% 放大 96MP 图）不缓存：一份 pixmap 可能上百 MB，
+    // 这种极端情况回退到直接 drawImage，优先保证不把内存打爆。
+    const qint64 wantPx = qint64(want.width()) * qint64(want.height());
+    if (wantPx > 8LL * 1024 * 1024)
+        return nullptr;
+    auto it = displayCache_.find(index);
+    if (it != displayCache_.end() && it->size == want && !it->pix.isNull())
+        return &it->pix;
+    QImage scaled = img;
+    if (img.width() > want.width() || img.height() > want.height())
+        scaled = img.scaled(want, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (scaled.isNull())
+        return nullptr;
+    DisplayPix entry;
+    entry.pix = QPixmap::fromImage(scaled);
+    entry.size = want;
+    displayCache_.insert(index, entry);
+    return &displayCache_[index].pix;
+}
+
 void ReaderView::DrawPage(QPainter &painter, int index)
 {
     if (index < 0 || index >= rects_.size())
@@ -1019,7 +1066,21 @@ void ReaderView::DrawPage(QPainter &painter, int index)
         DrawPlaceholder(painter, index);
         return;
     }
-    painter.drawImage(rects_.at(index), img);
+    const QRectF target = rects_.at(index);
+    const QSize want(qRound(target.width()), qRound(target.height()));
+    bool drawn = false;
+    if (want.width() > 0 && want.height() > 0) {
+        const QPixmap *pm = DisplayPixmapFor(index, img, want);
+        if (pm && !pm->isNull()) {
+            const QSizeF ps(pm->width(), pm->height());
+            const QRectF dst(target.center().x() - ps.width() / 2.0,
+                             target.center().y() - ps.height() / 2.0, ps.width(), ps.height());
+            painter.drawPixmap(dst, *pm, QRectF(pm->rect()));
+            drawn = true;
+        }
+    }
+    if (!drawn)
+        painter.drawImage(rects_.at(index), img);
     if (srPending_.contains(index) && !srReady) {
         const QRectF r = rects_.at(index);
         painter.setPen(QColor(255, 123, 0));
@@ -1801,6 +1862,35 @@ void ReaderView::EmitTap(const QPointF &local)
     const int h = qMax(1, viewport()->height());
     const int x = int(local.x());
     const int y = int(local.y());
+
+    // ---------------- 双击放大/还原 ----------------
+    // 单次点按负责翻页/滚半屏/显隐工具条，双击必须是"第三态"：命中第二次点按
+    // 就吞掉本次 TapZone，改为在 100% 与 250% 之间切换。
+    //
+    // 判定细节（都来自真机反馈）：
+    //   * 两次点按间隔 <= QApplication::doubleClickInterval()（系统设置，默认 400ms）；
+    //   * 两次落点相距不超过 ~10% 视口宽、6% 视口高——手指抖一点仍算同一次双击，
+    //     而"左边翻页、立刻点右边"这类快速连击不会被误判；
+    //   * 判中后**同时**清掉锚点，避免三连击被算成一串双击。
+    // 与系统鼠标双击语义一致：只认"同一位置附近的快速两次"。
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const QPointF dblAnchor = lastTapPos_;
+    const qint64 sinceLast = nowMs - lastTapMs_;
+    const qreal nearX = qMax<qreal>(24.0, w * 0.10);
+    const qreal nearY = qMax<qreal>(24.0, h * 0.06);
+    const bool near = dblAnchor.x() >= 0 && lastTapMs_ > 0
+                      && qAbs(local.x() - dblAnchor.x()) <= nearX
+                      && qAbs(local.y() - dblAnchor.y()) <= nearY;
+    if (near && sinceLast >= 0
+        && sinceLast <= QApplication::doubleClickInterval()) {
+        lastTapMs_ = 0;      // 清锚点：三连击不再触发第二次双击
+        lastTapPos_ = QPointF(-1, -1);
+        ToggleZoomAt(local);
+        return;
+    }
+    lastTapMs_ = nowMs;
+    lastTapPos_ = local;
+
     QString zone;
     if (y <= h / 2)
         zone = x <= w / 3 ? QStringLiteral("left-top")
@@ -1811,6 +1901,35 @@ void ReaderView::EmitTap(const QPointF &local)
                           : (x <= w * 2 / 3 ? QStringLiteral("mid-bottom")
                                             : QStringLiteral("right-bottom"));
     emit TapZone(zone, QPoint(x, y));
+}
+
+void ReaderView::ToggleZoomAt(const QPointF &localViewportPos)
+{
+    Q_UNUSED(localViewportPos);
+    // 双击语义：未放大 -> 250%；已放大（含缩小）-> 复位 100%。
+    // 阈值用 CanResetZoom 而不是 IsZoomed：用户先手动缩到 80% 时，
+    // 双击应当是"回到 100%"，而不是在 80% 的基础上再放大。
+    if (CanResetZoom()) {
+        ResetZoom();
+        emit StatusMessage(QStringLiteral("缩放：100%"));
+        std::fprintf(stderr, "reader-dbltap: reset zoom to 100%%\n");
+    } else {
+        SetZoomPercent(250);
+        emit StatusMessage(QStringLiteral("缩放：250%"));
+        std::fprintf(stderr, "reader-dbltap: zoom to 250%%\n");
+    }
+    std::fflush(stderr);
+}
+
+void ReaderView::SimulateDoubleTap(qreal fx, qreal fy)
+{
+    const QPointF pt(viewport()->width() * qBound<qreal>(0.02, fx, 0.98),
+                     viewport()->height() * qBound<qreal>(0.02, fy, 0.98));
+    // 走与真实双击完全相同的路径：第一次点按照常产生 TapZone（不触发缩放），
+    // 第二次在 EmitTap 内被识别为双击。这里不复用 SimulateTap 是为了避免
+    // 中间被别的事件改写锚点计时。
+    EmitTap(pt);
+    EmitTap(pt);
 }
 
 // ---------------------------------------------------------------- 滚轮/键盘
@@ -2042,13 +2161,15 @@ void ReaderView::ToggleSrCurrent()
 {
     if (current_ < 0 || files_.isEmpty())
         return;
-    if (!SrEngine::Available()) {
-        emit StatusMessage(QStringLiteral("超分不可用：%1").arg(SrEngine::Status()));
+    QString attemptWhy;
+    if (!SrEngine::CanAttempt(&attemptWhy)) {
+        emit StatusMessage(QStringLiteral("超分不可用：%1").arg(attemptWhy));
         return;
     }
     if (srWanted_.contains(current_)) {
         srWanted_.remove(current_);
         srCache_.remove(current_);
+        displayCache_.remove(current_);
         BeginViewportFade();
         viewport()->update();
         emit SrStateChanged(current_, false);
@@ -2085,8 +2206,6 @@ void ReaderView::MaybeAutoSr()
         return;
     if (srCache_.contains(current_) || srPending_.contains(current_))
         return;
-    if (!SrEngine::Available())
-        return;
     srWanted_.insert(current_);
     StartSr(current_);
 }
@@ -2101,16 +2220,29 @@ void ReaderView::StartSr(int index)
         srQueued_ = index;   // 同一时间只跑一块，避免 CPU 线程互相抢
         return;
     }
-    const QImage img = ImageAt(index);
-    if (img.isNull()) {
+    const QString path = files_.value(index);
+    if (path.isEmpty()) {
         emit StatusMessage(QStringLiteral("超分失败：当前页还没有图片"));
         return;
     }
     srPending_.insert(index);
     srJobPage_ = index;
     emit SrStateChanged(index, false);
-    emit StatusMessage(QStringLiteral("超分处理中…（%1x%2）").arg(img.width()).arg(img.height()));
-    srWatcher_->setFuture(QtConcurrent::run([img] { return SrEngine::Upscale(img); }));
+    // 尺寸只读 JPEG/PNG 头部（便宜）；真正的解码放到工作线程，
+    // 避免 96MP 大图解码把 UI 线程钉住数百 ms。
+    const QSizeF est = SourceSize(path);
+    emit StatusMessage(QStringLiteral("超分处理中…（%1x%2）")
+                           .arg(qRound(est.width()))
+                           .arg(qRound(est.height())));
+    srWatcher_->setFuture(QtConcurrent::run([path]() -> SrEngine::Result {
+        const QImage img = DecodeFile(path);
+        if (img.isNull()) {
+            SrEngine::Result bad;
+            bad.error = QStringLiteral("当前页图片解码失败");
+            return bad;
+        }
+        return SrEngine::Upscale(img);
+    }));
 }
 
 void ReaderView::OnSrFinished()
@@ -2127,6 +2259,7 @@ void ReaderView::OnSrFinished()
         emit SrStateChanged(page, false);
     } else {
         srCache_.insert(page, res.image);
+        displayCache_.remove(page);
         TrimSrCache();
         qInfo("sr: applied page=%d %dx%d %.0fms", page + 1, res.image.width(),
               res.image.height(), res.ms);
@@ -2155,6 +2288,7 @@ void ReaderView::TrimSrCache()
         for (int k : keys) {
             if (k != current_ && k != current_ + 1) {
                 srCache_.remove(k);
+                displayCache_.remove(k);
                 removed = true;
                 break;
             }
@@ -2177,12 +2311,14 @@ bool ReaderView::CurrentSrPending() const
 
 QString ReaderView::SrStatusText() const
 {
-    if (!SrEngine::Available())
-        return QStringLiteral("不可用：%1").arg(SrEngine::Status());
+    if (current_ < 0 || files_.isEmpty())
+        return QStringLiteral("无页面");
     if (CurrentSrPending())
         return QStringLiteral("处理中…");
     if (CurrentHasSr())
         return QStringLiteral("已应用 2x");
+    if (!SrEngine::CanAttempt())
+        return QStringLiteral("不可用");
     return QStringLiteral("未开启");
 }
 
@@ -2319,6 +2455,69 @@ void ReaderView::RunTouchEventSelfTest()
 
 // 渐进加载自检：不依赖网络，用本地目录扮演"第 1 页先到、其余页陆续到、末尾缺页"。
 // 断言口径与用户看到的一致：当前页那张一到就出图，总页数不变，收尾只摘缺页。
+void ReaderView::RunStressSelfTest(int steps)
+{
+    if (files_.isEmpty() || viewport()->width() < 50) {
+        std::fprintf(stderr, "reader-stress: SKIP no pages / tiny viewport\n");
+        std::fflush(stderr);
+        return;
+    }
+    steps = qBound(10, steps, 5000);
+    SetReadMode(1, false);
+    SetZoomPercent(100, false);
+    ShowPage(0);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+    QElapsedTimer timer;
+    timer.start();
+    QVector<qint64> stepMs;
+    stepMs.reserve(steps);
+    const int pageStart = current_;
+    int taps = 0;
+    int zooms = 0;
+    qint64 last = timer.elapsed();
+    for (int i = 0; i < steps; ++i) {
+        const int phase = i % 10;
+        if (phase < 7) {
+            // 快速翻页：右三分区点按 -> 下一页（同一路径与真实点按一致）
+            SimulateTap(0.82, 0.5);
+            ++taps;
+            if ((i % 23) == 0)
+                SimulateTap(0.18, 0.5);   // 偶尔回翻，覆盖双向翻页
+        } else {
+            SimulatePinch(phase < 9 ? 1.12 : 0.9);
+            ++zooms;
+            if ((i % 17) == 0)
+                SetZoomPercent(100, false);
+        }
+        // 让事件循环有机会处理绘制/异步加载，模拟真实输入节奏（而不是纯内存调用）
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+        const qint64 now = timer.elapsed();
+        stepMs.append(now - last);
+        last = now;
+    }
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 500);
+    const qint64 totalMs = timer.elapsed();
+    QVector<qint64> sorted = stepMs;
+    std::sort(sorted.begin(), sorted.end());
+    auto pct = [&sorted](double p) -> qint64 {
+        if (sorted.isEmpty())
+            return 0;
+        const int idx = qBound(0, int((sorted.size() - 1) * p), sorted.size() - 1);
+        return sorted.at(idx);
+    };
+    const qint64 maxMs = sorted.isEmpty() ? 0 : sorted.last();
+    int stalls = 0;
+    for (qint64 ms : stepMs)
+        stalls += (ms > 200) ? 1 : 0;
+    std::fprintf(stderr,
+                 "reader-stress: steps=%d taps=%d zooms=%d page=%d->%d zoom=%d%% "
+                 "totalMs=%lld p50=%lldms p95=%lldms max=%lldms stalls200=%d\n",
+                 steps, taps, zooms, pageStart + 1, current_ + 1, ZoomPercent(),
+                 static_cast<long long>(totalMs), static_cast<long long>(pct(0.50)),
+                 static_cast<long long>(pct(0.95)), static_cast<long long>(maxMs), stalls);
+    std::fflush(stderr);
+}
+
 void ReaderView::RunProgressiveSelfTest(const QString &dir)
 {
     const QStringList all = ImageFilesIn(dir);

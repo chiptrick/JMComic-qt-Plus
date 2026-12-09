@@ -6,7 +6,9 @@
 #include "data_migrator.h"
 #include "region_code.h"
 
+#include <QDateTime>
 #include <QDir>
+#include <QHash>
 #include <QHostAddress>
 #include <QRegularExpression>
 #include <QSet>
@@ -600,9 +602,49 @@ void NoteEchH3Rejected(const QString &host, const QString &nodeIp)
     Fallback().http3Off = true;
 }
 
+// 在途 H3+ECH 探测：key 同 EchH3Key，value 是探测开始的毫秒时间戳。
+// 带时间戳是为了兜底——回调若因连接被直接丢弃而没回来，超时后允许重新探测，
+// 不会让某个 (host, 节点) 永久停在"探测中"。
+QHash<QString, qint64> &EchH3Probes()
+{
+    static QHash<QString, qint64> s;
+    return s;
+}
+
+// 与 StartQuic 的 8s 上限同量级；这里再放宽一倍，避免正常慢探测被误清。
+constexpr qint64 kEchH3ProbeLeaseMs = 20 * 1000;
+
+bool EchH3ProbeInFlight(const QString &host, const QString &nodeIp)
+{
+    const QString key = EchH3Key(host, nodeIp);
+    const auto it = EchH3Probes().constFind(key);
+    if (it == EchH3Probes().constEnd())
+        return false;
+    return QDateTime::currentMSecsSinceEpoch() - it.value() < kEchH3ProbeLeaseMs;
+}
+
+bool EchH3ProbeBegin(const QString &host, const QString &nodeIp)
+{
+    if (host.isEmpty())
+        return false;
+    const QString key = EchH3Key(host, nodeIp);
+    if (EchH3ProbeInFlight(host, nodeIp))
+        return false;   // 已有一条在跑：调用方应直接走 TCP+ECH
+    EchH3Probes().insert(key, QDateTime::currentMSecsSinceEpoch());
+    return true;
+}
+
+void EchH3ProbeEnd(const QString &host, const QString &nodeIp)
+{
+    if (host.isEmpty())
+        return;
+    EchH3Probes().remove(EchH3Key(host, nodeIp));
+}
+
 void ResetEchH3Blocks()
 {
     EchH3Blocks().clear();
+    EchH3Probes().clear();
     Fallback().http3Off = false;
 }
 

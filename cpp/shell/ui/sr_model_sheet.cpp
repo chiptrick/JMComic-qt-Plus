@@ -2,6 +2,8 @@
 #include "sr_model_sheet.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFontMetrics>
 #include <QFrame>
@@ -15,10 +17,14 @@
 #include <QPainter>
 #include <QPointer>
 #include <QScrollBar>
+#include <QAbstractScrollArea>
+#include <QScroller>
+#include <QScrollerProperties>
 #include <QStyledItemDelegate>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QFutureWatcher>
 #include <QtConcurrent>
 
@@ -61,17 +67,12 @@ QString ArchLabel(const QString &arch)
         return QStringLiteral("Real-ESRGAN");
     if (arch == QLatin1String("srmd"))
         return QStringLiteral("SRMD");
-    if (arch == QLatin1String("quant"))
-        return QStringLiteral("量化模型（QNN / CPU）");
     return arch;
 }
 
 // 筛选 chip 用短名：分组条里已经是全称，chip 只负责"定位到哪一组"。
-// 「量化模型（QNN / CPU）」这种长名会把 chip 行从 2 行挤成 3 行，白吃掉 30dp。
 QString ArchChipLabel(const QString &arch)
 {
-    if (arch == QLatin1String("quant"))
-        return QStringLiteral("量化");
     return ArchLabel(arch);
 }
 
@@ -86,8 +87,6 @@ QColor ArchColor(const QString &arch)
         return QColor(0xd3, 0xa0, 0x3c);
     if (arch == QLatin1String("srmd"))
         return QColor(0x6f, 0x9a, 0xd6);
-    if (arch == QLatin1String("quant"))
-        return QColor(0xb0, 0x7a, 0x8c);
     return T().textFaint;
 }
 
@@ -165,16 +164,30 @@ int DlButtonWidth()
 {
     QFont f = UiFont(10);
     const QFontMetrics fm(f);
-    return qMax(BadgeWidth(), fm.horizontalAdvance(QStringLiteral("下载中 100%"))
-                                    + UiStyle::Fpx(12));
+    return qMax(UiStyle::Fpx(44), qMax(BadgeWidth(),
+                                        fm.horizontalAdvance(QStringLiteral("下载中 100%"))
+                                            + UiStyle::Fpx(12)));
 }
 
 // 「未下载」行右侧按钮矩形（delegate 画 + 外层做命中判定，共用同一套几何）。
 QRect DownloadButtonRect(const QRect &r)
 {
     const int bw = DlButtonWidth();
-    const int bh = UiStyle::Fpx(24);
+    // 移动端视觉高度也要到 44dp；桌面行高约 45dp 时退化为「行高减 4」，
+    // 不把桌面列表撑变形。触摸模式的行高在 delegate::sizeHint 里保证 >=52dp。
+    const int bh = qMin(UiStyle::Fpx(44), qMax(UiStyle::Fpx(30), r.height() - UiStyle::Fpx(4)));
     return QRect(r.right() - UiStyle::Fpx(13) - bw, r.center().y() - bh / 2, bw, bh);
+}
+
+// 命中区在视觉区基础上再兜到 44x44（行高不够时裁到行内）。
+// 绘制和命中都从这里派生，避免「看得见却点不到」。
+QRect DownloadButtonHitRect(const QRect &r)
+{
+    QRect b = DownloadButtonRect(r);
+    const int w = qMax(b.width(), UiStyle::Fpx(44));
+    const int h = qMax(b.height(), UiStyle::Fpx(44));
+    QRect out(b.center().x() - w / 2, b.center().y() - h / 2, w, h);
+    return out.intersected(r);
 }
 
 int GroupRowHeight() { return UiStyle::Fpx(26); }
@@ -203,6 +216,7 @@ enum Role {
     InstalledRole,
     StateRole,      // 下载行：idle/downloading/verifying/error
     ProgressRole,   // 下载行：0..100
+    PressedRole,    // 下载按钮按下态（仅绘制用）
 };
 
 // ---------------------------------------------------------------- 测速快照
@@ -384,6 +398,9 @@ public:
         if (index.data(GroupRole).toBool())
             return QSize(0, GroupRowHeight());
         int h = RowHeight();
+        // 移动端行高至少 52dp：44dp 的下载热区要完整落在行内，且不压到两行文字。
+        if (Touch::IsTouchMode())
+            h = qMax(h, UiStyle::Fpx(52));
         if (view_) {
             // 有耗时行时行高要加上折行后的高度（宽度按当前视口算）
             h += TimingHeight(*view_, index.data(NameRole).toString(),
@@ -516,6 +533,11 @@ public:
                 txt = T().danger;
                 bd = T().danger;
             }
+            if (index.data(PressedRole).toBool()) {
+                QColor pf = (st == QLatin1String("error")) ? T().danger : T().accent;
+                pf.setAlpha(T().dark ? 48 : 36);
+                fill = pf;
+            }
             Q_UNUSED(enabled);
             p->setPen(QPen(bd, 1));
             p->setBrush(fill);
@@ -623,25 +645,74 @@ public:
         setGeometry(host->rect());
         setFocusPolicy(Qt::StrongFocus);
         host->installEventFilter(this);
+        qApp->installEventFilter(this);
+        installEventFilter(this);
         if (blocking)
             loop_ = new QEventLoop(this);
+        openedAt_ = QDateTime::currentMSecsSinceEpoch();
+        if (auto *field = host_->findChild<SrModelField *>())
+            field->CancelPress();
+        SuspendHostScrollers();
         BuildUi();
-        if (!current_.isEmpty()) {
-            for (const SrEngine::ModelInfo &m : SrEngine::Catalog()) {
-                if (m.name == current_ && m.installed) {
-                    chosen_ = current_;
-                    break;
-                }
-            }
-        }
-        Rebuild();
-        SrBench::EnsureLoaded();
-        UpdateBenchLegend();
-        UpdateBenchUi();
+        // 先只画骨架；真正的 Catalog()/Rebuild() 由 StartLoad() 在首帧之后执行。
+        if (!current_.isEmpty())
+            chosen_ = current_;
+        ShowLoading();
         poll_ = new QTimer(this);
         poll_->setInterval(160);
         connect(poll_, &QTimer::timeout, this, [this] { UpdateBenchUi(); });
         poll_->start();
+    }
+
+    void StartLoad()
+    {
+        if (loadStarted_)
+            return;
+        loadStarted_ = true;
+        QElapsedTimer t;
+        t.start();
+        auto *watcher = new QFutureWatcher<SheetData>(this);
+        connect(watcher, &QFutureWatcher<SheetData>::finished, this, [this, watcher, t] {
+            const SheetData data = watcher->result();
+            ApplyData(data.first, data.second, false);
+            SrBench::EnsureLoaded();
+            UpdateBenchLegend();
+            UpdateBenchUi();
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([] {
+            SheetData d;
+            d.first = SrEngine::Catalog();
+            QVector<SrEngine::ModelInfo> installed;
+            installed.reserve(d.first.size());
+            for (const SrEngine::ModelInfo &m : d.first) {
+                if (m.installed)
+                    installed.push_back(m);
+            }
+            for (const SrPlugin::Package &p : SrPlugin::Catalog(installed))
+                d.second.insert(p.file, p);
+            return d;
+        }));
+    }
+
+    void ShowLoading()
+    {
+        if (!list_)
+            return;
+        list_->clear();
+        auto *it = new QListWidgetItem(list_);
+        it->setFlags(Qt::NoItemFlags);
+        it->setData(GroupRole, true);
+        it->setData(ArchRole, QStringLiteral("正在加载模型…"));
+        it->setData(CountRole, 0);
+        if (count_)
+            count_->setText(QStringLiteral("加载中…"));
+        if (funcHint_)
+            funcHint_->setText(QStringLiteral("…"));
+        if (chosenText_)
+            chosenText_->SetFullText(QString());
+        UpdateOkButton();
+        UpdateSticky();
     }
 
     QString Chosen() const { return accepted_ ? chosen_ : QString(); }
@@ -650,6 +721,12 @@ public:
     {
         if (loop_)
             loop_->exec();
+    }
+
+    ~SrModelSheetWidget() override
+    {
+        qApp->removeEventFilter(this);
+        ResumeHostScrollers();
     }
 
 protected:
@@ -682,12 +759,187 @@ protected:
         QWidget::mousePressEvent(e);
     }
 
+    void wheelEvent(QWheelEvent *e) override
+    {
+        // 浮层内任何未被列表消费的滚轮都在这里终止，绝不向底层页面传播。
+        e->accept();
+    }
+
     bool eventFilter(QObject *obj, QEvent *ev) override
     {
+        // 浮层打开时，凡是发给宿主页面（不是浮层子控件）的滚动/指针事件一律吞掉。
+        // 这是滚动链的最后一道保险：即便某个后创建的滚动区没被 SuspendHostScrollers
+        // 扫到，或 QScroller 在手势移出列表后仍试图把事件交给宿主，底层页面也不会动。
+        const QEvent::Type gt = ev->type();
+        if (list_ && (gt == QEvent::TouchBegin || gt == QEvent::TouchUpdate
+                      || gt == QEvent::TouchEnd || gt == QEvent::TouchCancel)) {
+            auto *te = static_cast<QTouchEvent *>(ev);
+            if (!te->points().isEmpty()) {
+                const QPoint vp = list_->viewport()->mapFromGlobal(
+                        te->points().first().globalPosition().toPoint());
+                if (gt == QEvent::TouchBegin) {
+                    if (!list_->viewport()->rect().contains(vp))
+                        return false;
+                    touchScroll_ = true;
+                    touchMoved_ = false;
+                    touchStart_ = vp;
+                    touchStartValue_ = list_->verticalScrollBar()->value();
+                    ev->accept();
+                    return true;
+                }
+                if (touchScroll_ && gt == QEvent::TouchUpdate) {
+                    const int dy = touchStart_.y() - vp.y();
+                    if (qAbs(dy) > Touch::Dp(6, list_)) {
+                        touchMoved_ = true;
+                        listDragSuppressClickUntil_ = QDateTime::currentMSecsSinceEpoch() + 350;
+                        list_->verticalScrollBar()->setValue(touchStartValue_ + dy);
+                    }
+                    ev->accept();
+                    return true;
+                }
+                if (touchScroll_ && (gt == QEvent::TouchEnd || gt == QEvent::TouchCancel)) {
+                    if (gt == QEvent::TouchEnd && !touchMoved_) {
+                        QListWidgetItem *it = list_->itemAt(touchStart_);
+                        lastReleaseOnButton_ = false;
+                        lastReleaseFile_.clear();
+                        if (it && !it->data(GroupRole).toBool()
+                            && !it->data(InstalledRole).toBool()
+                            && DownloadButtonHitRect(list_->visualItemRect(it)).contains(touchStart_)) {
+                            lastReleaseOnButton_ = true;
+                            lastReleaseFile_ = it->data(FileRole).toString();
+                        }
+                        ActivateItem(it);
+                    }
+                    touchScroll_ = false;
+                    touchMoved_ = false;
+                    ev->accept();
+                    return true;
+                }
+            }
+        }
+        // 全局坐标命中：MuMu 上落在列表里的点击有时被 QPushButton 抢走，
+        // 不能只看 obj；只要按下的全局位置在 list viewport 内，就由列表接管。
+        if (isVisible()
+            && (gt == QEvent::Wheel || gt == QEvent::TouchBegin || gt == QEvent::TouchUpdate
+                || gt == QEvent::TouchEnd || gt == QEvent::TouchCancel
+                || gt == QEvent::MouseButtonPress || gt == QEvent::MouseButtonDblClick
+                || gt == QEvent::MouseMove || gt == QEvent::MouseButtonRelease)) {
+            auto *w = qobject_cast<QWidget *>(obj);
+            if (w && w->window() == window() && w != this && !isAncestorOf(w)
+                && w->objectName() != QLatin1String("SrModelField")) {
+                ev->accept();
+                return true;
+            }
+        }
         if (obj == host_ && ev->type() == QEvent::Resize) {
             setGeometry(host_->rect());
             LayoutCard();
             UpdateSticky();
+        }
+        if (list_ && (obj == list_ || obj == list_->viewport())) {
+            const QPoint vpOff = (obj == list_) ? list_->viewport()->pos() : QPoint(0, 0);
+            if (ev->type() == QEvent::TouchBegin) {
+                auto *te = static_cast<QTouchEvent *>(ev);
+                if (te->points().isEmpty())
+                    return false;
+                touchScroll_ = true;
+                touchMoved_ = false;
+                touchStart_ = te->points().first().position().toPoint() - vpOff;
+                touchStartValue_ = list_->verticalScrollBar()->value();
+                ev->accept();
+                return true;
+            }
+            if (ev->type() == QEvent::TouchUpdate && touchScroll_) {
+                auto *te = static_cast<QTouchEvent *>(ev);
+                if (te->points().isEmpty())
+                    return false;
+                const QPoint pos = te->points().first().position().toPoint() - vpOff;
+                const int dy = touchStart_.y() - pos.y();
+                if (qAbs(dy) > Touch::Dp(6, list_)) {
+                    touchMoved_ = true;
+                    listDragSuppressClickUntil_ = QDateTime::currentMSecsSinceEpoch() + 350;
+                    QScrollBar *sb = list_->verticalScrollBar();
+                    sb->setValue(touchStartValue_ + dy);
+                }
+                ev->accept();
+                return true;
+            }
+            if ((ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel)
+                && touchScroll_) {
+                if (ev->type() == QEvent::TouchEnd && !touchMoved_) {
+                    const QPoint pos = touchStart_;
+                    QListWidgetItem *it = list_->itemAt(pos);
+                    lastReleaseOnButton_ = false;
+                    lastReleaseFile_.clear();
+                    if (it && !it->data(GroupRole).toBool()
+                        && !it->data(InstalledRole).toBool()
+                        && DownloadButtonHitRect(list_->visualItemRect(it)).contains(pos)) {
+                        lastReleaseOnButton_ = true;
+                        lastReleaseFile_ = it->data(FileRole).toString();
+                    }
+                    ActivateItem(it);
+                }
+                touchScroll_ = false;
+                touchMoved_ = false;
+                ev->accept();
+                return true;
+            }
+            if (ev->type() == QEvent::Wheel) {
+                auto *we = static_cast<QWheelEvent *>(ev);
+                QScrollBar *sb = list_->verticalScrollBar();
+                int delta = 0;
+                if (!we->pixelDelta().isNull()) {
+                    delta = -we->pixelDelta().y();
+                } else {
+                    const int step = qMax(UiStyle::Fpx(36), list_->fontMetrics().height() * 3);
+                    delta = qRound(-we->angleDelta().y() / 120.0 * step);
+                }
+                if (delta != 0 && sb)
+                    sb->setValue(sb->value() + delta);
+                we->accept();
+                return true;
+            }
+            if (ev->type() == QEvent::MouseButtonPress) {
+                auto *me = static_cast<QMouseEvent *>(ev);
+                lastReleaseOnButton_ = false;
+                lastReleaseFile_.clear();
+                QListWidgetItem *it = list_->itemAt(me->position().toPoint());
+                if (it && !it->data(GroupRole).toBool() && !it->data(InstalledRole).toBool()) {
+                    const QString st = it->data(StateRole).toString();
+                    if (st != QLatin1String("downloading") && st != QLatin1String("verifying")
+                        && DownloadButtonHitRect(list_->visualItemRect(it))
+                               .contains(me->position().toPoint())) {
+                        ClearPressed();
+                        it->setData(PressedRole, true);
+                        pressedFile_ = it->data(FileRole).toString();
+                        list_->viewport()->update();
+                    }
+                }
+            } else if (ev->type() == QEvent::MouseMove) {
+                auto *me = static_cast<QMouseEvent *>(ev);
+                if (!pressedFile_.isEmpty()) {
+                    QListWidgetItem *it = list_->itemAt(me->position().toPoint());
+                    if (!it || it->data(FileRole).toString() != pressedFile_
+                        || !DownloadButtonHitRect(list_->visualItemRect(it))
+                                .contains(me->position().toPoint())) {
+                        ClearPressed();
+                    }
+                }
+            } else if (ev->type() == QEvent::MouseButtonRelease) {
+                auto *me = static_cast<QMouseEvent *>(ev);
+                lastReleasePos_ = me->position().toPoint();
+                lastReleaseOnButton_ = false;
+                lastReleaseFile_.clear();
+                QListWidgetItem *it = list_->itemAt(lastReleasePos_);
+                if (it && !it->data(GroupRole).toBool() && !it->data(InstalledRole).toBool()
+                    && DownloadButtonHitRect(list_->visualItemRect(it)).contains(lastReleasePos_)) {
+                    lastReleaseOnButton_ = true;
+                    lastReleaseFile_ = it->data(FileRole).toString();
+                }
+                ClearPressed();
+            } else if (ev->type() == QEvent::Leave) {
+                ClearPressed();
+            }
         }
         return QWidget::eventFilter(obj, ev);
     }
@@ -695,10 +947,12 @@ protected:
     void showEvent(QShowEvent *e) override
     {
         QWidget::showEvent(e);
+        if (!intro_)
+            openedAt_ = QDateTime::currentMSecsSinceEpoch();
         LayoutCard();
         // 列表的实际行高/可视区要等第一次 polish 之后才成立，滚动定位放到下一轮
         // 事件循环：否则 scrollToItem 用的是"还没布局"的空矩形，等于没滚
-        QTimer::singleShot(0, this, [this] { ScrollToChosen(); });
+        QTimer::singleShot(150, this, [this] { ScrollToChosen(); });
         if (intro_)
             return;
         intro_ = true;
@@ -866,22 +1120,170 @@ private:
         }
     }
 
-    // 触发一个模型包下载（后台线程跑 Install，主线程只轮询状态刷进度）。
-    void StartDownload(const QString &file)
+    bool JustOpened() const
     {
-        if (file.isEmpty() || dlBusy_)
+        return openedAt_ > 0
+               && QDateTime::currentMSecsSinceEpoch() - openedAt_
+                      < QApplication::doubleClickInterval() + 50;
+    }
+
+    void SuspendHostScrollers()
+    {
+        if (hostSuspended_)
             return;
+        Touch::SuspendScrollGestures(host_);
+        hostAreas_.clear();
+        hostScrollPos_.clear();
+        QVector<QAbstractScrollArea *> areas = host_->findChildren<QAbstractScrollArea *>();
+        if (auto *rootArea = qobject_cast<QAbstractScrollArea *>(host_))
+            areas.prepend(rootArea);
+        for (QAbstractScrollArea *a : areas) {
+            if (!a || !a->verticalScrollBar() || !a->horizontalScrollBar())
+                continue;
+            if (isAncestorOf(a) || a == list_)
+                continue;
+            hostAreas_.push_back(a);
+            hostScrollPos_.push_back(QPoint(a->horizontalScrollBar()->value(),
+                                            a->verticalScrollBar()->value()));
+        }
+        hostSuspended_ = true;
+    }
+
+    void ResumeHostScrollers()
+    {
+        if (!hostSuspended_)
+            return;
+        for (int i = 0; i < hostAreas_.size(); ++i) {
+            QAbstractScrollArea *a = hostAreas_.at(i);
+            if (!a || i >= hostScrollPos_.size() || !a->verticalScrollBar()
+                || !a->horizontalScrollBar())
+                continue;
+            const QPoint want = hostScrollPos_.at(i);
+            if (a->horizontalScrollBar()->value() != want.x())
+                a->horizontalScrollBar()->setValue(want.x());
+            if (a->verticalScrollBar()->value() != want.y()) {
+                a->verticalScrollBar()->setValue(want.y());
+                ++hostBlocked_;
+            }
+        }
+        hostAreas_.clear();
+        hostScrollPos_.clear();
+        Touch::ResumeScrollGestures(host_);
+        hostSuspended_ = false;
+    }
+
+    void ClearPressed()
+    {
+        if (pressedFile_.isEmpty())
+            return;
+        if (list_) {
+            for (int i = 0; i < list_->count(); ++i) {
+                QListWidgetItem *it = list_->item(i);
+                if (it->data(PressedRole).toBool())
+                    it->setData(PressedRole, false);
+            }
+            list_->viewport()->update();
+        }
+        pressedFile_.clear();
+    }
+
+    void ShowHint(const QString &text, bool error)
+    {
+        if (!hint_)
+            return;
+        hint_->setText(text);
+        hint_->setProperty("error", error);
+        hint_->setVisible(!text.isEmpty());
+        hint_->style()->unpolish(hint_);
+        hint_->style()->polish(hint_);
+    }
+
+    void UpdateOkButton()
+    {
+        if (!okBtn_)
+            return;
+        const SrEngine::ModelInfo *m = FindModel(models_, chosen_);
+        if (chosen_.isEmpty() || !m) {
+            okBtn_->setEnabled(false);
+            okBtn_->setText(QStringLiteral("确定"));
+            return;
+        }
+        if (m->installed) {
+            okBtn_->setEnabled(true);
+            okBtn_->setText(QStringLiteral("确定"));
+            return;
+        }
+        const QString st = SrPlugin::StatusSnapshot().value(m->file).state;
+        if (pendingApply_ || dlBusy_ || st == QLatin1String("downloading")
+            || st == QLatin1String("verifying")) {
+            okBtn_->setEnabled(false);
+            okBtn_->setText(QStringLiteral("下载中…"));
+            return;
+        }
+        if (downloadErrors_.contains(m->file)) {
+            okBtn_->setEnabled(true);
+            okBtn_->setText(QStringLiteral("重试下载"));
+            return;
+        }
+        okBtn_->setEnabled(true);
+        okBtn_->setText(QStringLiteral("下载并应用"));
+    }
+
+    // 触发一个模型包下载（后台线程跑 Install，主线程只轮询状态刷进度）。
+    // 返回 false 表示没有真正启动（已有任务/文件为空），调用方不要进入待应用态。
+    bool StartDownload(const QString &file)
+    {
+        if (file.isEmpty())
+            return false;
+        if (dlBusy_) {
+            ShowHint(QStringLiteral("已有下载任务进行中，请稍候…"), false);
+            UpdateOkButton();
+            return false;
+        }
+        QString name = file;
+        for (const SrEngine::ModelInfo &m : models_) {
+            if (m.file == file) {
+                name = m.name;
+                break;
+            }
+        }
+        downloadErrors_.remove(file);
         dlBusy_ = true;
+        ShowHint(QStringLiteral("正在下载 %1…").arg(name), false);
+        UpdateOkButton();
         auto *watcher = new QFutureWatcher<QPair<bool, QString>>(this);
         connect(watcher, &QFutureWatcher<QPair<bool, QString>>::finished, this,
                 [this, watcher, file] {
                     const auto res = watcher->result();
                     dlBusy_ = false;
-                    if (!res.first && !res.second.isEmpty())
-                        qWarning("sr-sheet: download %s failed: %s", qPrintable(file),
-                                 qPrintable(res.second));
-                    // 完成/失败都整表重建：装好的模型要归位到对应算法分组
-                    Rebuild(true);
+                    const bool wantApply = pendingApply_ && pendingFile_ == file && !finished_;
+                    if (res.first) {
+                        downloadErrors_.remove(file);
+                        if (!finished_) {
+                            // 完成/失败都整表重建：装好的模型要归位到对应算法分组
+                            Rebuild(true);
+                            if (wantApply && !finished_) {
+                                ShowHint(QStringLiteral("下载完成，正在应用…"), false);
+                                Finish(true);
+                            } else if (!finished_) {
+                                ShowHint(QStringLiteral("下载完成，点「确定」应用"), false);
+                            }
+                        }
+                    } else {
+                        const QString why = res.second.isEmpty()
+                                                ? QStringLiteral("下载失败")
+                                                : res.second;
+                        downloadErrors_.insert(file, why);
+                        if (pendingApply_)
+                            pendingApply_ = false;
+                        if (!finished_) {
+                            qWarning("sr-sheet: download %s failed: %s", qPrintable(file),
+                                     qPrintable(why));
+                            Rebuild(true);
+                            ShowHint(QStringLiteral("下载失败：%1").arg(why), true);
+                            UpdateOkButton();
+                        }
+                    }
                     watcher->deleteLater();
                 });
         watcher->setFuture(QtConcurrent::run([file] {
@@ -891,6 +1293,7 @@ private:
             return qMakePair(ok, e);
         }));
         UpdateDownloadPoll();
+        return true;
     }
 
     // 下载进行中：每 250ms 把状态刷进下载行（进度/校验中），并持续重绘列表。
@@ -961,6 +1364,37 @@ private:
         }));
     }
 
+    void ActivateItem(QListWidgetItem *item)
+    {
+
+        // 双击的第一下已经打开浮层，第二下不能穿透到某一行（否则会误选/误下载）。
+        if (JustOpened() || !item || item->data(GroupRole).toBool())
+            return;
+        if (QDateTime::currentMSecsSinceEpoch() < listDragSuppressClickUntil_)
+            return;
+        const QString file = item->data(FileRole).toString();
+        if (!item->data(InstalledRole).toBool()) {
+            // 只有点中右侧下载按钮才立即下载；点行本身 = 选中（之后可点「确定」
+            // 自动下载并应用），避免「想选却直接开始下载」的歧义。
+            const bool onButton = lastReleaseOnButton_ && lastReleaseFile_ == file;
+            if (onButton) {
+                const QString st = item->data(StateRole).toString();
+                if (st != QLatin1String("downloading")
+                    && st != QLatin1String("verifying")) {
+                    pendingApply_ = false;
+                    pendingFile_.clear();
+                    StartDownload(file);
+                }
+                return;
+            }
+        }
+        pendingApply_ = false;
+        pendingFile_.clear();
+        chosen_ = item->data(NameRole).toString();
+        ShowHint(QString(), false);
+        MarkChosen();
+    }
+
     void BuildUi()
     {
         card_ = new QWidget(this);
@@ -1009,7 +1443,8 @@ private:
         lay->addWidget(head);
 
         // ---- 算法筛选（计数跟着 chip 走，和 demo 一致）----
-        const QVector<SrEngine::ModelInfo> all = SrEngine::Catalog();
+        // 打开浮层时不能扫文件系统：这里只取编译期声明的元数据，真实安装状态稍后由 Rebuild() 异步补齐。
+    const QVector<SrEngine::ModelInfo> all = SrEngine::DeclaredModels();
         QHash<QString, int> counts;
         QStringList order;
         for (const SrEngine::ModelInfo &m : all) {
@@ -1051,34 +1486,26 @@ private:
         }
         lay->addWidget(chipsHost);
 
-        // ---- 功能区：刷新清单（模型包从网络按需下载，清单可在列表上方刷新）----
-        auto *funcRow = new QWidget(card_);
-        auto *frl = new QHBoxLayout(funcRow);
-        frl->setContentsMargins(UiStyle::Fpx(13), UiStyle::Fpx(2), UiStyle::Fpx(13),
-                                UiStyle::Fpx(2));
-        frl->setSpacing(UiStyle::Fpx(8));
-        refreshBtn_ = new QPushButton(QStringLiteral("刷新清单"), funcRow);
+        // ---- 工具条：刷新与三个测试按钮强制同一行；状态只显示 已安装/总数 ----
+        auto *tools = new QWidget(card_);
+        toolsGrid_ = new QGridLayout(tools);
+        toolsGrid_->setContentsMargins(UiStyle::Fpx(13), UiStyle::Fpx(9), UiStyle::Fpx(13), 0);
+        toolsGrid_->setHorizontalSpacing(UiStyle::Fpx(2));
+        toolsGrid_->setVerticalSpacing(UiStyle::Fpx(6));
+        toolsGrid_->setColumnStretch(5, 1);
+        refreshBtn_ = new QPushButton(QStringLiteral("刷新清单"), tools);
         refreshBtn_->setObjectName(QStringLiteral("SrSheetRefresh"));
         refreshBtn_->setProperty("benchBtn", true);
         refreshBtn_->setProperty("hitGrow", false);
         refreshBtn_->setCursor(Qt::PointingHandCursor);
         refreshBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        refreshBtn_->setMinimumWidth(0);
         connect(refreshBtn_, &QPushButton::clicked, this, [this] { RefreshAsync(); });
-        frl->addWidget(refreshBtn_, 0);
-        funcHint_ = new QLabel(funcRow);
+        funcHint_ = new QLabel(tools);
         funcHint_->setObjectName(QStringLiteral("SrBenchStat"));
         funcHint_->setMinimumWidth(0);
-        funcHint_->setWordWrap(true);
-        frl->addWidget(funcHint_, 1);
-        lay->addWidget(funcRow);
-
-        // ---- 测速工具条（demo v2：第 1 行按钮，第 2 行状态 + 细进度条）----
-        auto *tools = new QWidget(card_);
-        toolsGrid_ = new QGridLayout(tools);
-        toolsGrid_->setContentsMargins(UiStyle::Fpx(13), UiStyle::Fpx(9), UiStyle::Fpx(13), 0);
-        toolsGrid_->setHorizontalSpacing(UiStyle::Fpx(8));
-        toolsGrid_->setVerticalSpacing(UiStyle::Fpx(6));
-        toolsGrid_->setColumnStretch(3, 1);
+        funcHint_->setWordWrap(false);
+        funcHint_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         benchAll_ = MakeBenchButton(QStringLiteral("一键测试全部"), "benchPrimary", tools);
         benchSel_ = MakeBenchButton(QStringLiteral("测试选中模型"), nullptr, tools);
         benchGroup_ = MakeBenchButton(QStringLiteral("仅测试当前分组"), nullptr, tools);
@@ -1087,10 +1514,12 @@ private:
         benchSel_->setObjectName(QStringLiteral("SrBenchSel"));
         benchGroup_->setObjectName(QStringLiteral("SrBenchGroup"));
         benchStop_->setObjectName(QStringLiteral("SrBenchStop"));
-        toolsGrid_->addWidget(benchAll_, 0, 0);
-        toolsGrid_->addWidget(benchSel_, 0, 1);
-        toolsGrid_->addWidget(benchGroup_, 0, 2);
-        toolsGrid_->addWidget(benchStop_, 0, 4, Qt::AlignRight | Qt::AlignVCenter);
+        toolsGrid_->addWidget(refreshBtn_, 0, 0);
+        toolsGrid_->addWidget(benchAll_, 0, 1);
+        toolsGrid_->addWidget(benchSel_, 0, 2);
+        toolsGrid_->addWidget(benchGroup_, 0, 3);
+        toolsGrid_->addWidget(funcHint_, 0, 4);
+        toolsGrid_->addWidget(benchStop_, 0, 6, Qt::AlignRight | Qt::AlignVCenter);
         benchStop_->hide();
         toolsWide_ = true;
         lay->addWidget(tools);
@@ -1178,31 +1607,16 @@ private:
         list_->setUniformItemSizes(false);
         list_->setMouseTracking(true);
         list_->setItemDelegate(new SrModelDelegate(&benchView_, list_));
+        list_->installEventFilter(this);
+        list_->viewport()->installEventFilter(this);
         lay->addWidget(list_, 1);
 
         sticky_ = new SrStickyBand(list_->viewport());
         sticky_->hide();
         connect(list_->verticalScrollBar(), &QScrollBar::valueChanged, this,
                 [this] { UpdateSticky(); });
-        connect(list_, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-            if (!item || item->data(GroupRole).toBool())
-                return;
-            // 未下载行：点行/点右侧按钮都触发下载（按钮是画出来的，靠命中矩形判）
-            if (!item->data(InstalledRole).toBool()) {
-                const QString st = item->data(StateRole).toString();
-                if (st != QLatin1String("downloading") && st != QLatin1String("verifying"))
-                    StartDownload(item->data(FileRole).toString());
-                return;
-            }
-            chosen_ = item->data(NameRole).toString();
-            MarkChosen();
-        });
-        connect(list_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
-            if (!item || item->data(GroupRole).toBool() || !item->data(InstalledRole).toBool())
-                return;
-            chosen_ = item->data(NameRole).toString();
-            Finish(true);
-        });
+        connect(list_, &QListWidget::itemClicked, this,
+                [this](QListWidgetItem *item) { ActivateItem(item); });
 
         // ---- 取消后的"继续测试"悬浮条（浮在列表顶部）----
         resume_ = new QWidget(list_->viewport());
@@ -1253,6 +1667,12 @@ private:
         selRow->addWidget(chosenText_, 1);
         fl->addLayout(selRow);
 
+        hint_ = new QLabel(foot);
+        hint_->setObjectName(QStringLiteral("SrSheetHint"));
+        hint_->setWordWrap(true);
+        hint_->hide();
+        fl->addWidget(hint_);
+
         auto *btns = new QHBoxLayout();
         btns->setSpacing(UiStyle::Fpx(8));
         auto *cancel = new QPushButton(QStringLiteral("关闭"), foot);
@@ -1274,10 +1694,16 @@ private:
 
         // 触摸：列表自己也要能被手指拖动（InstallScrollGestures 只扫已存在的子树，
         // 浮层是点开时才建的，必须在这里补装一次）
-        Touch::InstallScrollGestures(list_);
-
-        MarkChosen();
+                Touch::InstallScrollGestures(list_);
+        QScroller::ungrabGesture(list_);
+        list_->viewport()->setAttribute(Qt::WA_AcceptTouchEvents, true);
+        // 列表改为由 eventFilter 直接按像素滚动：MuMu 上 QScroller 的
+        // Touch/Mouse 手势类型不稳定，且 QScroller 的 overshoot 会产生回弹。
+        // 先卸掉 QScroller 手势，避免和下面的手动拖动重复处理。
+ MarkChosen();
     }
+
+    using SheetData = QPair<QVector<SrEngine::ModelInfo>, QHash<QString, SrPlugin::Package>>;
 
     void Rebuild(bool keepScroll = false)
     {
@@ -1285,12 +1711,27 @@ private:
             return;
         const int keepValue = keepScroll ? list_->verticalScrollBar()->value() : 0;
         QVector<SrEngine::ModelInfo> all = SrEngine::Catalog();
-        models_ = all;
-
-        // 在线清单里的体积/大小（未下载模型用）；一次取好，避免逐行重复解析。
+        QVector<SrEngine::ModelInfo> installedModels;
+        installedModels.reserve(all.size());
+        for (const SrEngine::ModelInfo &m : all) {
+            if (m.installed)
+                installedModels.push_back(m);
+        }
         QHash<QString, SrPlugin::Package> pkgs;
-        for (const SrPlugin::Package &p : SrPlugin::Catalog())
+        for (const SrPlugin::Package &p : SrPlugin::Catalog(installedModels))
             pkgs.insert(p.file, p);
+        ApplyData(all, pkgs, keepScroll, keepValue);
+    }
+
+    void ApplyData(const QVector<SrEngine::ModelInfo> &all,
+                   const QHash<QString, SrPlugin::Package> &pkgs,
+                   bool keepScroll = false, int keepValue = -1)
+    {
+        if (!list_)
+            return;
+        if (keepValue < 0)
+            keepValue = keepScroll ? list_->verticalScrollBar()->value() : 0;
+        models_ = all;
         const QHash<QString, SrPlugin::StatusEntry> status = SrPlugin::StatusSnapshot();
 
         list_->clear();
@@ -1326,8 +1767,12 @@ private:
                     it->setData(StateRole, QStringLiteral("idle"));
                 } else {
                     const SrPlugin::StatusEntry st = status.value(m.file);
-                    it->setData(StateRole,
-                                st.state.isEmpty() ? QStringLiteral("idle") : st.state);
+                    QString state = st.state.isEmpty() ? QStringLiteral("idle") : st.state;
+                    // StatusSnapshot 不带错误文本；本表自己记住的失败原因要覆盖掉
+                    // 插件可能已经回落成 idle 的状态，否则失败后行上看不到「重试」。
+                    if (downloadErrors_.contains(m.file))
+                        state = QStringLiteral("error");
+                    it->setData(StateRole, state);
                     it->setData(ProgressRole, st.progress);
                 }
                 ++shown;
@@ -1353,12 +1798,7 @@ private:
             int installedN = 0;
             for (const SrEngine::ModelInfo &m : all)
                 installedN += m.installed ? 1 : 0;
-            funcHint_->setText(QStringLiteral("已安装 %1 · 未下载 %2 · 下载源 %3")
-                                   .arg(installedN)
-                                   .arg(all.size() - installedN)
-                                   .arg(SrPlugin::ManifestBaseUrl().isEmpty()
-                                            ? QStringLiteral("（离线清单）")
-                                            : QStringLiteral("在线")));
+            funcHint_->setText(QStringLiteral("%1/%2").arg(installedN).arg(all.size()));
         }
         MarkChosen();
         // 首次构建把滚动归零；测速刷新时保留原位置，否则列表会每次跳回顶部
@@ -1393,10 +1833,7 @@ private:
                                          : (m ? QStringLiteral("%1 · %2").arg(m->name, m->file)
                                               : chosen_));
         }
-        if (okBtn_) {
-            const SrEngine::ModelInfo *m = FindModel(models_, chosen_);
-            okBtn_->setEnabled(!chosen_.isEmpty() && m && m->installed);
-        }
+        UpdateOkButton();
         UpdateSticky();
     }
 
@@ -1468,9 +1905,9 @@ private:
         toolsWide_ = wide;
         toolsGrid_->removeWidget(benchStop_);
         if (wide)
-            toolsGrid_->addWidget(benchStop_, 0, 4, Qt::AlignRight | Qt::AlignVCenter);
+            toolsGrid_->addWidget(benchStop_, 0, 6, Qt::AlignRight | Qt::AlignVCenter);
         else
-            toolsGrid_->addWidget(benchStop_, 1, 0, 1, 5, Qt::AlignRight | Qt::AlignVCenter);
+            toolsGrid_->addWidget(benchStop_, 1, 0, 1, 7, Qt::AlignRight | Qt::AlignVCenter);
     }
 
     void LayoutCard()
@@ -1505,7 +1942,37 @@ private:
     {
         if (finished_)
             return;
+        if (ok) {
+            const SrEngine::ModelInfo *m = FindModel(models_, chosen_);
+            if (chosen_.isEmpty() || !m) {
+                ShowHint(QStringLiteral("请先选择一个模型"), true);
+                UpdateOkButton();
+                return;
+            }
+            if (!m->installed) {
+                const QString st = SrPlugin::StatusSnapshot().value(m->file).state;
+                if (dlBusy_ || st == QLatin1String("downloading")
+                    || st == QLatin1String("verifying")) {
+                    ShowHint(QStringLiteral("正在下载，请稍候…"), false);
+                    UpdateOkButton();
+                    return;
+                }
+                // 未下载模型：确定 = 下载，成功后再自动走一次 Finish(true) 应用。
+                pendingApply_ = true;
+                pendingFile_ = m->file;
+                if (!StartDownload(m->file)) {
+                    pendingApply_ = false;
+                    pendingFile_.clear();
+                    ShowHint(QStringLiteral("无法开始下载，请稍后重试"), true);
+                    UpdateOkButton();
+                }
+                return;
+            }
+        }
         finished_ = true;
+        pendingApply_ = false;
+        pendingFile_.clear();
+        ResumeHostScrollers();
         // 关闭浮层 = 取消测试：已完成的结果留在 SrBench 里，下次打开提示继续
         if (SrBench::Snapshot().running)
             SrBench::Cancel();
@@ -1560,6 +2027,30 @@ private:
     QLabel *funcHint_ = nullptr;
     QTimer *dlPoll_ = nullptr;
     bool dlBusy_ = false;
+    QLabel *hint_ = nullptr;
+    QString pressedFile_;
+    QPoint lastReleasePos_;
+    bool lastReleaseOnButton_ = false;
+    QString lastReleaseFile_;
+    QHash<QString, QString> downloadErrors_;
+    bool pendingApply_ = false;
+    QString pendingFile_;
+    qint64 openedAt_ = 0;
+    bool hostSuspended_ = false;
+    bool loadStarted_ = false;
+    bool touchScroll_ = false;
+    bool touchMoved_ = false;
+    QPoint touchStart_;
+    int touchStartValue_ = 0;
+    bool listDragging_ = false;
+    bool listDragMoved_ = false;
+    QPoint listDragStart_;
+    QPoint listDragCurrent_;
+    int listDragStartValue_ = 0;
+    qint64 listDragSuppressClickUntil_ = 0;
+    QVector<QPointer<QAbstractScrollArea>> hostAreas_;
+    QVector<QPoint> hostScrollPos_;
+    int hostBlocked_ = 0;
     QVector<Chip *> chips_;
     QVector<SrEngine::ModelInfo> models_;
     QEventLoop *loop_ = nullptr;
@@ -1580,10 +2071,15 @@ QString Pick(QWidget *host, const QString &current)
 {
     if (!host)
         return QString();
+    QElapsedTimer t;
+    t.start();
     auto *sheet = new SrModelSheetWidget(host->window(), current, true);
     sheet->show();
     sheet->raise();
     sheet->setFocus();
+    // 先把骨架真正画到屏幕上，再在事件循环里做 Catalog()/Rebuild()。
+    sheet->repaint();
+    QTimer::singleShot(0, sheet, [sheet] { sheet->StartLoad(); });
     sheet->Exec();
     const QString out = sheet->Chosen();
     sheet->deleteLater();
@@ -1598,6 +2094,8 @@ QWidget *Show(QWidget *host, const QString &current)
     sheet->show();
     sheet->raise();
     sheet->setFocus();
+    sheet->repaint();
+    QTimer::singleShot(0, sheet, [sheet] { sheet->StartLoad(); });
     return sheet;
 }
 
@@ -1610,6 +2108,8 @@ SrModelField::SrModelField(QWidget *parent) : QWidget(parent)
     setAttribute(Qt::WA_StyledBackground, true);
     setAttribute(Qt::WA_Hover, true);
     setCursor(Qt::PointingHandCursor);
+    // 刚滑完列表/页面后的第一下 tap 不被 TapGuard 的滚动后静默期吞掉。
+    setProperty("tapGuardAllowAfterScroll", true);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setMinimumWidth(0);
 
@@ -1640,12 +2140,101 @@ SrModelField::SrModelField(QWidget *parent) : QWidget(parent)
     UpdateTexts();
 }
 
+void SrModelField::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        pressPos_ = event->position().toPoint();
+        pressed_ = true;
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void SrModelField::mouseMoveEvent(QMouseEvent *event)
+{
+    if (pressed_ && (event->position().toPoint() - pressPos_).manhattanLength()
+                        > Touch::Dp(8, this)) {
+        // 已经变成滑动/拖拽，不再当作一次打开操作。
+        pressed_ = false;
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
 void SrModelField::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()))
-        emit clicked();
-    QWidget::mouseReleaseEvent(event);
+    const bool fire = event->button() == Qt::LeftButton && pressed_
+                      && rect().contains(event->position().toPoint());
+    pressed_ = false;
+    if (fire) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        // 双击的第二下不再打开一次（否则会出现重复浮层/重复副作用）。
+        if (now - lastActivateMs_ > 350) {
+            lastActivateMs_ = now;
+            emit clicked();
+        }
+    }
+    event->accept();
 }
+
+void SrModelField::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    pressed_ = false;
+    event->accept();
+}
+void SrModelField::CancelPress()
+{
+    pressed_ = false;
+    pressPos_ = QPoint();
+    lastActivateMs_ = QDateTime::currentMSecsSinceEpoch();
+}
+
+bool SrModelField::event(QEvent *event)
+{
+    const QEvent::Type t = event->type();
+    if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate
+        || t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+        auto *te = static_cast<QTouchEvent *>(event);
+        if (t == QEvent::TouchBegin) {
+            if (te->points().size() == 1) {
+                pressPos_ = te->points().first().position().toPoint();
+                pressed_ = true;
+            } else {
+                pressed_ = false;
+            }
+            te->accept();
+            return true;
+        }
+        if (t == QEvent::TouchUpdate) {
+            if (pressed_ && !te->points().isEmpty()
+                && (te->points().first().position().toPoint() - pressPos_).manhattanLength()
+                       > Touch::Dp(12, this)) {
+                pressed_ = false;
+            }
+            te->accept();
+            return true;
+        }
+        if (t == QEvent::TouchEnd) {
+            const bool fire = pressed_ && !te->points().isEmpty()
+                              && rect().contains(te->points().first().position().toPoint());
+            pressed_ = false;
+            if (fire) {
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                if (now - lastActivateMs_ > 350) {
+                    lastActivateMs_ = now;
+                    emit clicked();
+                }
+            }
+            te->accept();
+            return true;
+        }
+        pressed_ = false;
+        te->accept();
+        return true;
+    }
+    return QWidget::event(event);
+}
+
 
 void SrModelField::SetModel(const QString &name)
 {

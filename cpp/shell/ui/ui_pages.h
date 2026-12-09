@@ -281,6 +281,9 @@ public:
     void OpenRemote(const QString &title);
     void ShowImages(const QString &title, const QStringList &files);
     void SetStatus(const QString &text);
+    // 章节加载失败：状态行改写成"点一下重试"并进入失败态，下一次点按触发
+    // RequestRetryChapter()（以前失败后画面点哪都没反应）。
+    void SetLoadFailed(const QString &text);
     bool HasImages() const;
 
     // ---- 渐进加载（在线章节）----
@@ -308,6 +311,8 @@ public:
 
     // 触摸点按分区（左/中/右 × 上/下）：回归入口，合成一次真实点按
     void TapDemo(qreal fx, qreal fy);
+    // 回归入口：双击缩放（100% <-> 250%）。返回操作后的缩放百分比。
+    int DoubleTapDemo(qreal fx, qreal fy);
 
     // 继续阅读：外壳记住"章节 + 页码"，重开同章时跳回上次位置
     void ResumePage(int index);
@@ -316,6 +321,7 @@ public:
     int LoadDirForTest(const QString &dir);
     void RunReaderParitySelfTest();
     void RunReaderTouchSelfTest();
+    void RunReaderStressSelfTest(int steps);
     void RunReaderProgressiveSelfTest(const QString &dir);
     void SwipeDemo(int dx, int dy);
     void PinchDemo(qreal ratio);
@@ -331,6 +337,9 @@ signals:
     void RequestFullScreen();
     void RequestBack();
     void ProgressChanged(int page, int total);
+    // 章节加载失败后，用户点一下画面即重试同一章。以前失败只把状态行写成
+    // "加载失败"，没有任何可点入口，用户只能退回详情页重新点章节。
+    void RequestRetryChapter();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -366,6 +375,8 @@ private:
     QWidget *emptyHost_ = nullptr; // 没有章节图片时的空态
     bool pendingRemote_ = false;   // 正在等真实章节，OnEnter 不要覆盖空态
     bool progressive_ = false;     // 正在渐进加载（占位页 + 逐张补图）
+    // 上一次章节加载已失败：此刻点画面应触发重试，而不是翻页/切工具栏。
+    bool loadFailed_ = false;
     int loadDone_ = 0;
     int loadTotal_ = 0;
     bool fullScreen_ = false;
@@ -521,6 +532,9 @@ class SrPage : public PageBase
 public:
     explicit SrPage(QWidget *parent = nullptr);
     void OnEnter() override;
+    // 离开页面时释放推理资源：模型会话/ORT arena/线程池在真机上会滞留
+    // 数百 MB（实测全量测速后 Native 684 MB），不主动还就一直占着。
+    void OnLeave() override;
 
     // 重新扫描模型目录（安装/推送模型后不必重启）
     void ReloadModels();
@@ -786,6 +800,8 @@ class BatchSrPage : public PageBase
 public:
     explicit BatchSrPage(QWidget *parent = nullptr);
     void OnEnter() override;
+    // 同 SrPage：离开批量超分页时把模型会话还回去。
+    void OnLeave() override;
 
 private:
     void StartBatch();

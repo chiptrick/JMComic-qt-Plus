@@ -40,7 +40,6 @@ public:
         Source source = Source::System;
         QString family;        // 仅 Custom 有效
         int weight = 400;      // 100..900（Thin..Black）
-        int widthPct = 100;    // 50..200（映射到 wdth 轴 / QFont::setStretch）
         int pointSize = 9;     // 8..12（超出后定高容器会裁字，见 app_font.cpp 的 kMaxPoint）
     };
 
@@ -65,7 +64,7 @@ public:
     void SetSource(Source s);
     void SetFamily(const QString &family);
     void SetWeight(int w);
-    void SetWidth(int pct);
+
     void SetPointSize(int pt);
     void ResetToSystem();
 
@@ -96,7 +95,7 @@ private:
     QFont sysFont_;        // 最近一次读到的系统字体
     QFont applied_;        // 最近一次已应用的字体（去重用）
     // 去重签名：QFont::key() 在部分 Qt 版本里不含可变轴，只比 key 会让
-    // "只改字重/字宽"的请求被当成重复而丢弃（手机上表现为设置不生效）
+    // "只改字重"的请求被当成重复而丢弃（手机上表现为设置不生效）
     QString appliedKey_;
     bool sysFromTest_ = false;
     bool hasApplied_ = false;

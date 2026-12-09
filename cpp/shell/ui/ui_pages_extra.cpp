@@ -500,6 +500,17 @@ BatchSrPage::BatchSrPage(QWidget *parent) : PageBase(parent)
     UpdateOutDir();
 }
 
+void BatchSrPage::OnLeave()
+{
+    if (busy_) {
+        qWarning("sr: 离开批量超分页，但仍有任务在跑，跳过资源释放");
+        PageBase::OnLeave();
+        return;
+    }
+    SrEngine::ReleaseForIdle();
+    PageBase::OnLeave();
+}
+
 void BatchSrPage::OnEnter()
 {
     if (!modelField_)
@@ -545,10 +556,11 @@ void BatchSrPage::StartBatch()
         emit Toast(QStringLiteral("请先选择目录"));
         return;
     }
-    if (!SrEngine::Available()) {
-        emit Toast(QStringLiteral("超分不可用：%1").arg(SrEngine::Status()));
+    QString attemptWhy;
+    if (!SrEngine::CanAttempt(&attemptWhy)) {
+        emit Toast(QStringLiteral("超分不可用：%1").arg(attemptWhy));
         if (hint_)
-            hint_->setText(QStringLiteral("超分不可用：%1").arg(SrEngine::Status()));
+            hint_->setText(QStringLiteral("超分不可用：%1").arg(attemptWhy));
         return;
     }
     const QString modelName = modelName_.isEmpty() ? SrEngine::CurrentModel() : modelName_;

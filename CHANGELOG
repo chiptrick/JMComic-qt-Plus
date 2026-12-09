@@ -1,6 +1,45 @@
 # update log file.
 # tonquer<tonquer@qq.com>
 #####################################################################################
+# Version: cpp-ui 1.01（取消自定义字宽 + 三个 1.01 架构包）
+# 2026/11/19
+# 1)取消「字体 → 字宽」设置：删掉字宽滑块、QFont::setStretch/wdth 轴、[font] 的 width
+#   字段、--font-width CLI 与设备侧参数。没有宽度面的字体上 Qt 只能合成横向缩放，
+#   观感就是"整页被横向拉宽"，而且会把每一行的最小宽顶大（设置页 bodyMin 612 -> 335），
+#   窄屏下整页被撑出视口。现在字体卡片只剩 字体来源/字体/字重/字号 四行。
+# 2)设置页横向溢出加固：WrapScroll 的内容宽度只由视口决定（content setMinimumWidth(0)
+#   + QSizePolicy::Ignored）；数值标签按采样文字的实际宽度自适应（FieldValueLabel），
+#   不再 setFixedWidth(Fpx(48)) 把 "184%" 裁成 "|84%"；滑块下限改为随字号缩放；
+#   字体来源/字体下拉框改成 min/max 双约束；SettingTitle/SectionTitle 允许压到 0 宽。
+# 3)版本号 1.01：versionName=1.01、versionCode=101（大于 1.0 的 100，可直接覆盖安装）。
+# 4)构建脚本：新增 -QnnLibs（arm64 打包 QNN 超分后端 libsr_qnn_proc/libsr_qnn/libQnnHtp/
+#   libQnnSystem/V79Stub/V79Skel/HtpPrepare）。QNN 载荷改用 apk_repack.py --add-so 追加
+#   （androiddeployqt 不复制自定义 extra libs），签名加 --alignment-preserved 保住 16 KB
+#   页对齐，日志改每次唯一文件名，SR 门禁改成"裸包允许 0 模型、全量包要求 39 个模型、
+#   带 QNN 要求 7 个 so（缺 libQnnHtpPrepare.so 直接算失败）"。
+# 5)门禁：三个包均通过 16KB 页对齐（OK 48/48、55/55、55/55）与 v3 签名校验。
+# 6)真机 QNN 超分「回退 CPU」根因一：QNN 载荷漏了 libQnnHtpPrepare.so（83.7MB）。
+#   ORT 的 QNN EP 用它校验 HTP op config，缺失时除 Conv 外所有节点校验返回错误码 4000，
+#   layout transformer 插入的 NHWC Conv/Transpose 无人接收 -> 会话创建失败 -> 逐级降级到
+#   CPU EP。补进载荷后真机 waifu2x_cunet_up2x_denoise3 走 HTP 整图，NPU 21ms
+#   （GPU 777ms / CPU 472ms）；复现台里 run=19.8ms，与 2026-11-15 的 HTP 记录一致。
+# 7)删除全部 q16/QDQ 量化模型（39 个，69.9MB）：真机上它们与 fp32 同样跑 HTP 整图，
+#   耗时差距在噪声级，却要多带 39 个模型、39 个列表条目和一整套"同名自动优先"逻辑。
+#   同步删掉：清单 quantized 段、gen_model_manifest 的 --quantized-suffix、引擎的
+#   Dyn() 扫描与 arch=="quant" 死分支、proc 的 ApplyQuantizedPreference、CMake 的
+#   JM_BUNDLE_QUANT_SR_MODELS、脚本的 -QuantModels/--vk-quant-test、UI 的量化分组、
+#   quantize_models.py 与 model_store 的 Quantized*/DownloadQuantized。现在只有 39 个 fp32。
+# 8)修构建残留：cmake -E copy 不删源里已无的文件，删 q16 后构建目录仍留着 39 个
+#   *_q16.onnx 被打进包（门禁 models=78）。暂存步骤改为先 remove_directory 再拷。
+# 9)发布物更新（cpp/dist）：x86_64 322.6MB（48 lib / 39 模型 / 无 QNN）、
+#   arm64-v8a-qnn 410.5MB（55 lib / 39 模型 / 7 个 QNN so）、arm64-v8a-nomodels-qnn
+#   192.1MB（55 lib / 0 模型 / 7 个 QNN so）。三包均 q16=0，16KB 门禁全过。
+# 10)真机 QNN「模型文件缺失」根因二：SrEngine 把外部目录当模型来源。ModelDirs() 里
+#   DataDir()/sr_models 因 PluginsDir() 会 mkpath 而永远存在，QnnPrepareModels 就把这个空
+#   目录交给子进程，子进程按 models.txt 的纯文件名找不到 APK assets 里的模型。现在统一用
+#   ResolveFile() 定位源文件（assets / 插件目录 / 程序目录都覆盖），再按 4MB 分块缓存到
+#   AppDataLocation/qnn_models 交给 proc，同尺寸命中即复用。
+#
 # Version: cpp-ui 1.0.3（桌面裸包同样修复模型选择入口）
 # 2026/11/18
 # 1)桌面端「不带模型」的 portable 版本存在与安卓裸包相同的问题：默认模型选择栏在选择一个

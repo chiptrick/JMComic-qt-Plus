@@ -85,8 +85,6 @@ QString CacheManifestPath()
 QString ArchFromFile(const QString &file)
 {
     const QString f = file.toLower();
-    if (f.contains(QStringLiteral("_q16")) || f.contains(QStringLiteral("lowq")))
-        return QStringLiteral("quant");
     if (f.startsWith(QStringLiteral("waifu2x")))
         return QStringLiteral("waifu2x");
     if (f.startsWith(QStringLiteral("realcugan")))
@@ -223,13 +221,19 @@ QString ManifestBaseUrl()
 
 QVector<Package> Catalog()
 {
+    return Catalog(SrEngine::InstalledModels());
+}
+
+QVector<Package> Catalog(const QVector<SrEngine::ModelInfo> &installedModels)
+{
     QVector<Package> pkgs = LoadPackages();
     // 用引擎的搜索路径判断"已安装"（含随包 assets），并单独标出是否在受管目录。
     const QString plugDir = QDir(PluginsDir()).absolutePath();
+    // 一次扫描，避免每个包重复遍历模型目录
     for (Package &p : pkgs) {
         // 是否命中引擎可解析的任意目录
         const bool resolved = [&] {
-            for (const SrEngine::ModelInfo &m : SrEngine::InstalledModels()) {
+            for (const SrEngine::ModelInfo &m : installedModels) {
                 if (m.file.compare(p.file, Qt::CaseInsensitive) == 0)
                     return true;
             }
@@ -243,7 +247,7 @@ QVector<Package> Catalog()
             p.installedBytes = QFileInfo(inPlug).size();
         else {
             // 随包/其它目录：字节数交给引擎
-            for (const SrEngine::ModelInfo &m : SrEngine::InstalledModels()) {
+            for (const SrEngine::ModelInfo &m : installedModels) {
                 if (m.file.compare(p.file, Qt::CaseInsensitive) == 0) {
                     p.installedBytes = m.bytes;
                     break;

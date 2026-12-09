@@ -1120,6 +1120,16 @@ void MainWindow::BuildPages()
         connect(reader_, &ReaderPage::RequestPrevChapter, this, [this] { OpenAdjacentChapter(-1); });
         connect(reader_, &ReaderPage::RequestFullScreen, this, &MainWindow::ToggleReaderFullScreen);
         connect(reader_, &ReaderPage::RequestBack, this, &MainWindow::Back);
+        // 章节加载失败后点画面 = 重试同一章。重试要保留"继续阅读"语义：
+        // 重开同章时 resumePage_ 会被重新算，这里直连 OpenChapterById 即可。
+        connect(reader_, &ReaderPage::RequestRetryChapter, this, [this] {
+            if (currentChapterId_.isEmpty()) {
+                Toast::Show(this, QStringLiteral("没有可重试的章节"));
+                return;
+            }
+            qWarning("chapter-retry: %s", qPrintable(currentChapterId_));
+            OpenChapterById(currentChapterId_, currentChapterLabel_);
+        });
         // 继续阅读：每次换页落库；恢复期间（resumePending_）不覆盖上次进度
         connect(reader_, &ReaderPage::ProgressChanged, this, [this](int page, int) {
             if (page > 0 && !resumePending_ && !currentChapterId_.isEmpty())
@@ -1452,6 +1462,17 @@ void MainWindow::DemoReaderTap(qreal fx, qreal fy)
     QTimer::singleShot(350, this, [this, fx, fy] {
         if (reader_)
             reader_->TapDemo(fx, fy);
+    });
+}
+
+void MainWindow::DemoReaderDoubleTap(qreal fx, qreal fy)
+{
+    QTimer::singleShot(350, this, [this, fx, fy] {
+        if (!reader_)
+            return;
+        const int before = reader_->ZoomPercent();
+        const int after = reader_->DoubleTapDemo(fx, fy);
+        qWarning("demo-doubletap: before=%d%% after=%d%%", before, after);
     });
 }
 
@@ -1805,6 +1826,83 @@ void MainWindow::LoadRealData()
     api_->FetchPromote(0);
 }
 
+namespace {
+
+// 把底层错误串翻译成用户能据此行动的提示。
+//
+// 为什么需要它：净错误串形如 "TimeOut: timeout" / "ResetErr: closed before
+// response" / "http 502"，界面直接拼在中文字后面（"章节加载失败：TimeOut: timeout"），
+// 用户既分不清是网络、节点还是服务端的问题，也不知道下一步做什么。真机上最
+// 常见的场景是「换了个分流节点之后章节一直失败」——界面只给"加载失败"，
+// 用户唯一能做的是反复重试一条已经不通的线路。
+//
+// 归类规则：先从净错误串里认出 NetClient 的错误码，再交给 NetHint 生成提示；
+// 认不出来（HTTP 状态码、解密失败等）就按服务端/数据方向给提示。
+QString FriendlyNetError(const QString &err)
+{
+    const QString e = err.trimmed();
+    if (e.isEmpty())
+        return QString();
+
+    // 已经启用分流节点时，提示要引导"换节点/改回直连"，而不是让用户查 WiFi。
+    const bool hasNode = !ProxyConfig::SelectedIp().trimmed().isEmpty();
+
+    // 错误串前缀可能是错误码本身（"ConnectErr: ..."），也可能把底层文本直接
+    // 透传上来（NodeHttp 的 "closed before response" / QNAM 的
+    // "Connection closed"）。两种都要认，否则界面上还是英文原样。
+    for (const char *code : {"TimeOut", "ResetErr", "ConnectErr", "DnsError", "SSLErr",
+                             "NetError", "Busy", "UserError"}) {
+        const QString c = QString::fromLatin1(code);
+        if (e.startsWith(c, Qt::CaseInsensitive)) {
+            const QString hint = NetHint(c, hasNode);
+            if (!hint.isEmpty())
+                return hint;
+        }
+    }
+    // 底层文本特征匹配（顺序有意义：先认更具体的断连/超时/证书，再认 DNS）。
+    const QString low = e.toLower();
+    const auto fromText = [&](const char *code) {
+        const QString hint = NetHint(QString::fromLatin1(code), hasNode);
+        return hint.isEmpty() ? QString() : hint;
+    };
+    if (low.contains(QStringLiteral("closed")) || low.contains(QStringLiteral("reset"))
+        || low.contains(QStringLiteral("reset by peer")) || low.contains(QStringLiteral("broken pipe")))
+        return fromText("ResetErr");
+    if (low.contains(QStringLiteral("timeout")) || low.contains(QStringLiteral("timed out")))
+        return fromText("TimeOut");
+    if (low.contains(QStringLiteral("refused")) || low.contains(QStringLiteral("unreachable"))
+        || low.contains(QStringLiteral("network is down")) || low.contains(QStringLiteral("connect")))
+        return fromText("ConnectErr");
+    if (low.contains(QStringLiteral("host not found")) || low.contains(QStringLiteral("resolve"))
+        || low.contains(QStringLiteral("name or service")))
+        return fromText("DnsError");
+    if (low.contains(QStringLiteral("ssl")) || low.contains(QStringLiteral("certificate")))
+        return fromText("SSLErr");
+    if (e.startsWith(QStringLiteral("http "), Qt::CaseInsensitive)) {
+        const int status = e.mid(5).trimmed().toInt();
+        if (status == 403)
+            return QStringLiteral("服务端拒绝访问（403）：当前线路可能被限制，"
+                                  "请尝试更换分流节点");
+        if (status == 404)
+            return QStringLiteral("内容不存在（404）：可能已被删除或下架");
+        if (status == 429)
+            return QStringLiteral("请求过于频繁（429）：请稍后重试");
+        if (status >= 500)
+            return QStringLiteral("服务端暂时不可用（%1）：请稍后重试").arg(status);
+        return QStringLiteral("服务端返回错误（%1）").arg(status);
+    }
+    if (e.contains(QStringLiteral("decrypt"), Qt::CaseInsensitive))
+        return QStringLiteral("响应解密失败：可能被中间线路篡改，建议更换节点后重试");
+    if (e.contains(QStringLiteral("decode"), Qt::CaseInsensitive))
+        return QStringLiteral("图片解码失败：该图片可能已损坏");
+    if (e.contains(QStringLiteral("save"), Qt::CaseInsensitive))
+        return QStringLiteral("缓存写入失败：请检查存储空间");
+    // 认不出来的保留原文，便于反馈问题时定位（但不再伪装成"网络错误"）。
+    return e;
+}
+
+}  // namespace
+
 void MainWindow::EnsureApi()
 {
     if (api_)
@@ -1821,6 +1919,17 @@ void MainWindow::EnsureApi()
     if (!u.avs.isEmpty())
         api_->RestoreSession(u.avs.toLatin1(), u.name);
     api_->SetUid(u.uid);
+    // 上次被标记过失效但凭证还在：主动试一次鉴权接口做"恢复探测"。
+    // 成功 → 收藏页回调里会自动恢复登录态；失败 → 维持未登录并保留凭证。
+    // 这一步很重要：否则用户看到的是永久未登录，而实际上 Cookie 可能仍然有效
+    // （节点拦截/风控造成的假 401 在换线路后通常就好了）。
+    if (!u.avs.isEmpty() && !u.loggedIn) {
+        qWarning("session: 检测到保留的凭证，发起恢复探测");
+        QTimer::singleShot(1200, this, [this] {
+            if (api_ && !UserSession::User().avs.isEmpty())
+                api_->FavoriteFolder(0);
+        });
+    }
 
     // 签到（打卡）结果：成功 → 按钮置"已打卡"并落库；失败 → 提示服务端文案
     connect(api_, &JmApi::DailyReady, this,
@@ -1862,7 +1971,7 @@ void MainWindow::EnsureApi()
             return;   // 用户已经切到别的作品
         if (!ok) {
             qWarning("album-fail: %s\n", qPrintable(err));
-            Toast::Show(this, QStringLiteral("详情加载失败：%1").arg(err));
+            Toast::Show(this, QStringLiteral("详情加载失败：%1").arg(FriendlyNetError(err)));
             return;
         }
         detail_->SetAlbum(a);
@@ -1926,7 +2035,7 @@ void MainWindow::EnsureApi()
 
     connect(api_, &JmApi::FavoriteAddReady, this, [this](bool ok, const QString &err) {
         if (!ok) {
-            Toast::Show(this, QStringLiteral("收藏失败：%1").arg(err));
+            Toast::Show(this, QStringLiteral("收藏失败：%1").arg(FriendlyNetError(err)));
             return;
         }
         detail_->SetFavorite(pendingFavWanted_);
@@ -1955,15 +2064,28 @@ void MainWindow::EnsureApi()
                     }
                     if (fp)
                         fp->SetState(FavoritePage::State::Error,
-                                     QStringLiteral("加载失败：%1").arg(err));
+                                     QStringLiteral("加载失败：%1").arg(FriendlyNetError(err)));
                     return;
                 }
                 QVector<Comic> list;
                 list.reserve(items.size());
                 for (const JmComicItem &it : items)
                     list.append(RealComic(it, api_->ImageDomain()));
-                // total 才是服务端权威的收藏数（album_favorites 可能是登录时的快照）
+                // 收藏接口能拿到数据 = 服务端接受了当前的 AVS：
+                // 说明会话可用。若此前被标记过"失效"（例如上次撞上一次 401
+                // 而被 MarkExpired），这里是恢复点——把凭证重新登记为已登录，
+                // 用户不需要再扫码登录一次。
                 UserSession::Ref().favorites = total;
+                if (!UserSession::Ref().loggedIn && !UserSession::Ref().avs.isEmpty()) {
+                    UserState &us = UserSession::Ref();
+                    us.loggedIn = true;
+                    us.expiredReason.clear();
+                    us.expiredAt.clear();
+                    SessionStore::ClearExpiredFlag();
+                    UpdateNavUser();
+                    qWarning("session: 凭证仍有效，已自动恢复登录（user=%s）",
+                             qPrintable(us.name));
+                }
                 SessionStore::Save();
                 UpdateNavUser();
                 if (fp)
@@ -1976,7 +2098,12 @@ void MainWindow::EnsureApi()
     connect(api_, &JmApi::SessionExpired, this, [this](const QString &msg) {
         if (!UserSession::User().loggedIn && UserSession::User().avs.isEmpty())
             return;   // 本来就没登录
-        SessionStore::Clear();   // 清 avs/uid/账号字段（保留屏蔽词等本地偏好）
+        // 服务端拒绝会话：**保留 AVS**，只把 UI 与内存状态标成失效。
+        // 旧代码这里调 SessionStore::Clear()，会把 session.ini 里唯一能恢复登录
+        // 的凭证一起删掉——一次节点拦截/服务端风控造成的 401，就变成永久登出，
+        // 这正是"装新版后丢登录信息"的直接放大器。改为 MarkExpired 后，凭证仍在，
+        // 下次启动/下次成功请求即可自动恢复。
+        SessionStore::MarkExpired(msg);
         if (api_) {
             api_->RestoreSession(QByteArray(), QString());
             api_->SetUid(0);
@@ -2381,8 +2508,17 @@ void MainWindow::OpenChapterById(const QString &chapterId, const QString &label)
                         // 一页都没落地才是真失败；已经显示出来的页不要清掉
                         if (reader_ && reader_->IsProgressive())
                             reader_->FinishProgressive(files);
-                        reader_->SetStatus(QStringLiteral("加载失败"));
-                        Toast::Show(this, QStringLiteral("章节加载失败：%1").arg(err));
+                        // 失败态必须可自救：进入 loadFailed_ 后点画面即重试同一章。
+                        // 以前只写一行"加载失败"，用户只能退回详情页重新点章节。
+                        // 失败原因要可行动：把净错误码翻成"换节点/检查网络/稍后重试"，
+                        // 而不是把 "TimeOut: timeout" 原样糊在界面上。
+                        const QString why = FriendlyNetError(err);
+                        if (reader_)
+                            reader_->SetLoadFailed(why.isEmpty()
+                                                       ? QStringLiteral("加载失败 · 点一下重试")
+                                                       : QStringLiteral("加载失败：%1 · 点一下重试")
+                                                             .arg(why));
+                        Toast::Show(this, QStringLiteral("章节加载失败：%1").arg(why));
                         return;
                     }
                     if (reader_ && reader_->IsProgressive()) {
@@ -3221,6 +3357,12 @@ void MainWindow::RunReaderTouchForTest()
 {
     if (reader_)
         reader_->RunReaderTouchSelfTest();
+}
+
+void MainWindow::RunReaderStressForTest(int steps)
+{
+    if (reader_)
+        reader_->RunReaderStressSelfTest(steps);
 }
 
 void MainWindow::RunReaderProgressiveForTest(const QString &dir)
@@ -4840,7 +4982,7 @@ QString MainWindow::ExportLogsTo(const QString &dir)
                  .arg(ProxyConfig::ImgLine())
                  .arg(ProxyConfig::SelectedIp().isEmpty() ? QStringLiteral("(off)")
                                                           : ProxyConfig::SelectedIp());
-    extra << QStringLiteral("超分: %1").arg(SrEngine::Status());
+    extra << QStringLiteral("超分: %1").arg(SrEngine::LightStatus());
     extra << QStringLiteral("网络后端: %1").arg(NetBackend::Summary());
     extra << QStringLiteral("更新端点: %1")
                  .arg(updates_ ? updates_->Bases().value(0) : QStringLiteral("-"));

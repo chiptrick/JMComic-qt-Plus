@@ -59,6 +59,11 @@ void SetSafeAreaOverride(const Insets &in);
 // 递归给所有 QAbstractScrollArea 装手势滚动（触摸模式才装）
 void InstallScrollGestures(QWidget *root);
 
+// 临时挂起/恢复 root 下所有已装 QScroller 的滚动容器。
+// 模型选择浮层打开时用它切断底层页面/表格的滚动链，关闭后原样恢复。
+void SuspendScrollGestures(QWidget *root);
+void ResumeScrollGestures(QWidget *root);
+
 // 关掉某个滚动区的横向平移（纵向页面专用）。
 //
 // 为什么需要：QScrollArea 即使把横向滚动条策略设为 AlwaysOff，只要内容比视口宽，

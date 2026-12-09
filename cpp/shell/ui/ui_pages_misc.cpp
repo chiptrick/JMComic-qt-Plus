@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -26,6 +27,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
+#include <QStringList>
 #include <QThread>
 #include <QtConcurrent>
 #include <cstdio>
@@ -89,6 +91,12 @@ QScrollArea *WrapScroll(QWidget *content, QWidget *parent)
     area->setWidgetResizable(true);
     area->setFrameShape(QFrame::NoFrame);
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // 内容宽度只能由视口决定，绝不能由"内容最小宽度"决定：widgetResizable 的
+    // QScrollArea 按 qSmartMinSize(content) 撑内容，字体极端时（字重 900 / 12pt）
+    // 行最小宽会超过视口，于是整页被横向撑开、右边被裁掉。
+    // 横向策略设 Ignored + 最小宽 0 = 允许把内容压到视口宽，超宽交给行内控件自己收缩。
+    content->setMinimumWidth(0);
+    content->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     area->setWidget(content);
     // 手机端纵向页面不该能左右滑（内容稍宽时 QScroller 会平移，滑完还不回位）
     Touch::LockHorizontalPan(area);
@@ -134,6 +142,42 @@ const UiTokens &T() { return UiTheme::I().Tokens(); }
 // 一段式解决"跟随系统 / 自定义（含可变字体轴）"：改动立即生效并写盘。
 namespace {
 
+// 数值标签：宽度按"当前字体下最宽的那个值"算，而不是写死 48 设计像素。
+// 写死宽度不跟字重/字号走：字重 900 + 12pt 时 "184%" 比 48 设计像素宽出
+// 一大截，QLabel 右对齐会把最左边的数字裁掉（截图里的 "|84%"）。
+class FieldValueLabel : public QLabel
+{
+public:
+    explicit FieldValueLabel(const QStringList &samples, QWidget *parent = nullptr)
+        : QLabel(parent), samples_(samples)
+    {
+        setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        setMinimumWidth(UiStyle::Fpx(40));
+        SyncWidth();
+    }
+
+protected:
+    void changeEvent(QEvent *e) override
+    {
+        QLabel::changeEvent(e);
+        if (e->type() == QEvent::FontChange || e->type() == QEvent::StyleChange)
+            SyncWidth();
+    }
+
+private:
+    void SyncWidth()
+    {
+        const QFontMetrics fm = fontMetrics();
+        int w = 0;
+        for (const QString &s : samples_)
+            w = qMax(w, fm.horizontalAdvance(s));
+        setFixedWidth(qMax(UiStyle::Fpx(40), w + UiStyle::Fpx(6)));
+    }
+
+    QStringList samples_;
+};
+
 QWidget *MakeSliderField(int min, int max, int step, int value, const QString &suffix,
                          QSlider **outSlider, QLabel **outValue, QWidget *parent)
 {
@@ -151,14 +195,18 @@ QWidget *MakeSliderField(int min, int max, int step, int value, const QString &s
     // 最小宽 = 设计宽度（随字号缩放），但**允许被拉长**：堆叠布局下整行都是它的，
     // 以前用 setFixedWidth 锁死在 150px，表格里就变成"滑块在左、数值被顶到行尾"，
     // 中间一大段空白——用户报的"界面被拉伸"正是这个。
-    slider->setMinimumWidth(UiStyle::Fpx(Touch::IsTouchMode() ? 150 : 180));
+    // 150/180 是硬下限：字体轴放大后它与数值标签一起把整行最小宽顶出视口，
+    // 页面就被横向撑开。这里只保留"别把滑块压成一条缝"的下限。
+    slider->setMinimumWidth(UiStyle::Fpx(Touch::IsTouchMode() ? 96 : 120));
     slider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     slider->setCursor(Qt::PointingHandCursor);
-    auto *label = new QLabel(host);
+    // 宽度取"本控件所有可能取值里最宽的那个"（字重/字号变化时由
+    // FieldValueLabel::changeEvent 重算），既不会裁字，也不会让滑块随数字跳动
+    QStringList samples;
+    for (int v = min; v <= max; v += step)
+        samples << QString::number(v) + suffix;
+    auto *label = new FieldValueLabel(samples, host);
     label->setObjectName(QStringLiteral("RowMeta"));
-    // 固定宽度：数值文本变长（50%→100%、9pt→12pt）时滑块宽度不该跟着抖
-    label->setFixedWidth(UiStyle::Fpx(48));
-    label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     label->setText(QString::number(value) + suffix);
     lay->addWidget(slider, 1);
     lay->addWidget(label, 0);
@@ -180,7 +228,7 @@ public:
 
         lay->addWidget(new SectionHeader(
             QStringLiteral("字体"),
-            QStringLiteral("跟随系统会随系统字体变更自动切换；自定义支持可变字体的字重/字宽轴"),
+            QStringLiteral("跟随系统会随系统字体变更自动切换；自定义支持可变字体的字重轴"),
             QString(), this));
 
         auto *card = new QWidget(this);
@@ -191,7 +239,9 @@ public:
         lay->addWidget(card);
 
         source_ = MakeCombo({QStringLiteral("跟随系统"), QStringLiteral("自定义")}, 0, card);
-        source_->setFixedWidth(180);
+        // 写死 px 在字重放大后要么裁字、要么把行顶宽；给区间，宽度交给 sizeHint
+        source_->setMinimumWidth(UiStyle::Fpx(110));
+        source_->setMaximumWidth(UiStyle::Fpx(180));
         cl->addWidget(new SettingRow(QStringLiteral("字体来源"),
                                      QStringLiteral("系统字体变化时自动同步"), source_, card));
 
@@ -200,7 +250,8 @@ public:
                                       nullptr, card);
         family_ = new TouchCombo(famRow);   // 弹窗列表：滑动只滚列表，点选才换字体
         family_->setObjectName(QStringLiteral("SettingCombo"));
-        family_->setFixedWidth(240);
+        family_->setMinimumWidth(UiStyle::Fpx(140));
+        family_->setMaximumWidth(UiStyle::Fpx(240));
         family_->setMaxVisibleItems(18);
         family_->addItems(AppFont::Families());
         famRow->SetControl(family_);
@@ -212,12 +263,6 @@ public:
         wRow->SetControl(MakeSliderField(100, 900, 25, 400, QString(), &weight_, &weightVal_, wRow));
         cl->addWidget(wRow);
 
-        auto *wdRow = new SettingRow(QStringLiteral("字宽"),
-                                     QStringLiteral("50%~200%；可变字体走 wdth 轴，普通字体按 stretch 匹配"),
-                                     nullptr, card);
-        wdRow->SetControl(MakeSliderField(50, 200, 5, 100, QStringLiteral("%"), &width_, &widthVal_,
-                                          wdRow));
-        cl->addWidget(wdRow);
 
         auto *szRow = new SettingRow(QStringLiteral("字号"),
                                      QStringLiteral("8~12pt，界面其余尺寸按比例跟着缩放"), nullptr,
@@ -225,7 +270,7 @@ public:
         szRow->SetControl(MakeSliderField(8, 12, 1, 9, QStringLiteral("pt"), &size_, &sizeVal_, szRow));
         cl->addWidget(szRow);
 
-        customRows_ = {famRow, wRow, wdRow, szRow};
+        customRows_ = {famRow, wRow, szRow};
 
         auto *footer = new QHBoxLayout();
         footer->setContentsMargins(0, 8, 0, 8);
@@ -250,10 +295,7 @@ public:
             weightVal_->setText(QString::number(v));
             AppFont::I().SetWeight(v);
         });
-        connect(width_, &QSlider::valueChanged, this, [this](int v) {
-            widthVal_->setText(QString::number(v) + QStringLiteral("%"));
-            AppFont::I().SetWidth(v);
-        });
+
         connect(size_, &QSlider::valueChanged, this, [this](int v) {
             sizeVal_->setText(QString::number(v) + QStringLiteral("pt"));
             AppFont::I().SetPointSize(v);
@@ -270,7 +312,7 @@ private:
         const AppFont::Config &cfg = AppFont::I().Cfg();
         const bool custom = cfg.source == AppFont::Source::Custom;
 
-        const QSignalBlocker b1(source_), b2(family_), b3(weight_), b4(width_), b5(size_);
+        const QSignalBlocker b1(source_), b2(family_), b3(weight_), b4(size_);
         source_->setCurrentIndex(custom ? 1 : 0);
         // 跟随系统时这一行显示系统字体（禁用状态），切到自定义后从它起步
         const QString shown = custom ? cfg.family : AppFont::I().SystemFamily();
@@ -280,10 +322,8 @@ private:
         if (idx >= 0)
             family_->setCurrentIndex(idx);
         weight_->setValue(cfg.weight);
-        width_->setValue(cfg.widthPct);
         size_->setValue(cfg.pointSize);
         weightVal_->setText(QString::number(cfg.weight));
-        widthVal_->setText(QString::number(cfg.widthPct) + QStringLiteral("%"));
         sizeVal_->setText(QString::number(cfg.pointSize) + QStringLiteral("pt"));
 
         family_->setEnabled(custom);
@@ -295,10 +335,8 @@ private:
     QComboBox *source_ = nullptr;
     QComboBox *family_ = nullptr;
     QSlider *weight_ = nullptr;
-    QSlider *width_ = nullptr;
     QSlider *size_ = nullptr;
     QLabel *weightVal_ = nullptr;
-    QLabel *widthVal_ = nullptr;
     QLabel *sizeVal_ = nullptr;
     QLabel *status_ = nullptr;
     QVector<QWidget *> customRows_;
@@ -689,6 +727,17 @@ void ReaderPage::HandleTap(const QString &zone, const QPoint &pos)
     //   上排：左右三分之一 = 显隐工具条；中间 = 上滚半屏
     //   下排：左右三分之一 = 上一页/下一页（放大时不翻页，避免丢视角）；中间 = 下滚半屏
     Q_UNUSED(pos);
+    // 失败态优先：此时画面是空的，翻页/滚半屏/切工具栏都没有意义，
+    // 用户点一下就是想把这一章重新拉一遍。
+    if (loadFailed_) {
+        loadFailed_ = false;
+        if (pageInfo_)
+            pageInfo_->setText(QStringLiteral("正在重试…"));
+        std::fprintf(stderr, "reader-tap: zone=%s retry-requested\n", qPrintable(zone));
+        std::fflush(stderr);
+        emit RequestRetryChapter();
+        return;
+    }
     const bool top = zone.endsWith(QStringLiteral("-top"));
     if (top) {
         if (zone.startsWith(QStringLiteral("mid")))
@@ -714,6 +763,14 @@ void ReaderPage::TapDemo(qreal fx, qreal fy)
 {
     if (view_)
         view_->SimulateTap(fx, fy);
+}
+
+int ReaderPage::DoubleTapDemo(qreal fx, qreal fy)
+{
+    if (!view_)
+        return 0;
+    view_->SimulateDoubleTap(fx, fy);
+    return view_->ZoomPercent();
 }
 
 void ReaderPage::ResumePage(int index)
@@ -746,6 +803,12 @@ void ReaderPage::RunReaderTouchSelfTest()
 {
     if (view_)
         view_->RunTouchEventSelfTest();
+}
+
+void ReaderPage::RunReaderStressSelfTest(int steps)
+{
+    if (view_)
+        view_->RunStressSelfTest(steps);
 }
 
 void ReaderPage::RunReaderProgressiveSelfTest(const QString &dir)
@@ -1109,6 +1172,7 @@ void ReaderPage::OnEnter()
 void ReaderPage::OpenRemote(const QString &title)
 {
     pendingRemote_ = true;
+    loadFailed_ = false;
     if (emptyHost_)
         emptyHost_->hide();
     if (view_)
@@ -1151,6 +1215,17 @@ void ReaderPage::SetStatus(const QString &text)
 {
     if (pageInfo_)
         pageInfo_->setText(text);
+}
+
+// 章节加载失败的收口：状态行写清楚"点一下重试"，并把 loadFailed_ 立起来，
+// 让下一次点按走重试而不是翻页。外壳在 PageLoader::Finished 失败分支调用。
+void ReaderPage::SetLoadFailed(const QString &text)
+{
+    loadFailed_ = true;
+    pendingRemote_ = false;
+    if (pageInfo_)
+        pageInfo_->setText(text.isEmpty() ? QStringLiteral("加载失败 · 点一下重试")
+                                          : text);
 }
 
 // ---------------------------------------------------------------- 渐进加载
@@ -1397,8 +1472,9 @@ SrPage::SrPage(QWidget *parent) : PageBase(parent)
             return;
         }
         UpdateStatusLine();
-        if (!SrEngine::Available()) {
-            emit Toast(SrEngine::Status());
+        QString attemptWhy;
+        if (!SrEngine::CanAttempt(&attemptWhy)) {
+            emit Toast(QStringLiteral("超分不可用：%1").arg(attemptWhy));
             return;
         }
         QImage probe(64, 64, QImage::Format_RGB888);
@@ -1535,6 +1611,18 @@ SrPage::SrPage(QWidget *parent) : PageBase(parent)
 
 void SrPage::OnEnter() { ReloadModels(); }
 
+void SrPage::OnLeave()
+{
+    // 正在跑超分时不要抽走资源：等这次任务收尾由 worker 自己收口。
+    if (busy_) {
+        qWarning("sr: 离开超分页，但仍有任务在跑，跳过资源释放");
+        PageBase::OnLeave();
+        return;
+    }
+    SrEngine::ReleaseForIdle();
+    PageBase::OnLeave();
+}
+
 void SrPage::ReloadModels()
 {
     // 选的模型：内存里的当前模型 > ui.ini 的 srModelName > 第一个可用
@@ -1607,10 +1695,11 @@ void SrPage::UpdateStatusLine()
         return;
     }
     QString line;
-    if (SrEngine::Available())
-        line = QStringLiteral("引擎就绪 · %1").arg(SrEngine::Status());
+    QString attemptWhy;
+    if (SrEngine::CanAttempt(&attemptWhy))
+        line = QStringLiteral("引擎就绪 · %1").arg(SrEngine::LightStatus());
     else
-        line = QStringLiteral("引擎不可用：%1").arg(SrEngine::Status());
+        line = QStringLiteral("引擎不可用：%1").arg(attemptWhy);
     if (all.size() > installed.size()) {
         line += QStringLiteral(" · 已安装 %1/%2 个模型（缺的可在 sr_models/ 补文件）")
                     .arg(installed.size())
@@ -1655,7 +1744,7 @@ QString SrPage::Report() const
     return QStringLiteral("sr-page: models=%1 engine=%2 selected=%3 source=%4x%5 result=%6x%7 "
                           "ms=%8 busy=%9")
         .arg(installed.size())
-        .arg(int(SrEngine::Available()))
+        .arg(int(SrEngine::CanAttempt()))
         .arg(model_.isEmpty() ? QStringLiteral("-") : model_)
         .arg(source_.width())
         .arg(source_.height())
@@ -1725,8 +1814,9 @@ void SrPage::StartUpscale(const QString &path)
         emit Toast(QStringLiteral("读不了这张图"));
         return;
     }
-    if (!SrEngine::Available()) {
-        emit Toast(QStringLiteral("超分不可用：%1").arg(SrEngine::Status()));
+    QString attemptWhy;
+    if (!SrEngine::CanAttempt(&attemptWhy)) {
+        emit Toast(QStringLiteral("超分不可用：%1").arg(attemptWhy));
         return;
     }
     source_ = img;
@@ -2520,6 +2610,26 @@ SettingsView::SettingsView(QWidget *parent) : PageBase(parent)
 
     body_->addStretch(1);
     root->addWidget(WrapScroll(body, this));
+
+    // 一次性诊断：设置页首次可见时量"视口 vs 内容"的宽度。构造期 width() 还是 0，
+    // 所以按 120ms 轮询，量到有效宽度就停；hmax>0 或 body>viewport 即为横向溢出。
+    auto *probe = new QTimer(this);
+    probe->setInterval(120);
+    connect(probe, &QTimer::timeout, this, [this, body, probe] {
+        if (!body->isVisible() || body->width() <= 0)
+            return;
+        probe->stop();
+        probe->deleteLater();
+        auto *vp = body->parentWidget();
+        auto *areaOfScroll = vp ? qobject_cast<QScrollArea *>(vp->parentWidget()) : nullptr;
+        if (!areaOfScroll)
+            return;
+        qWarning("settings-page: viewport=%d body=%d bodyHint=%d bodyMin=%d hbarMax=%d",
+                 areaOfScroll->viewport()->width(), body->width(), body->sizeHint().width(),
+                 body->minimumSizeHint().width(),
+                 areaOfScroll->horizontalScrollBar()->maximum());
+    });
+    probe->start();
 }
 
 void SettingsView::OnEnter()

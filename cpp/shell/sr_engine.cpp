@@ -313,12 +313,20 @@ QString ResolveFile(const QString &file)
 }
 
 // ---------------------------------------------------------------- 量化模型（QDQ）
-// 目录里若存在 *_q16* / *lowq* 的 ONNX，就作为"量化模型"动态加入目录。
-// 这些权重是 QNN HTP 专用（uint16 激活 + uint8 权重，即 w8a16）：Vulkan 的 fp32
-// 管线会明确拒绝（Graph::load 里检查 QuantizeLinear/DequantizeLinear），QNN HTP
-// 才是它们的正常落点；ORT CPU 能执行但慢（--vk-quant-test 39/39 只证明可跑）。
-// 让用户能选、能跑，并在状态行如实显示实际后端，比彻底隐藏更有用。
-// 数组是静态存储，Spec 里的 const char* 指向稳定的 QByteArray，不会悬空。
+// 已整体移除：*_q16* / *lowq* 的 QDQ 模型不值得随包分发。
+//
+// 2026-11-21 真机复核（docs/w8a16_qnn_npu_bench_2026-11-21.md）：
+//   * 移除时的理由"与 fp32 差距在噪声级"测量前提有误（当时对比的 proc 会把 float
+//     自动顶替成 _q16，两档跑的是同一个文件；复现台还缺 libQnnHtpPrepare.so 导致
+//     整个 QNN 会话退到 CPU）。但**结论方向仍然成立**，只是数据要换成：
+//   * W8A16（QUInt16 激活 + QUInt8 权重）在 SM8750 / HTP v79 上是**负收益**：
+//     中位 0.69×，Real-CUGAN 系 0.11~0.12×（慢约 9 倍）。QDQ 图里 Q→DQ 自配对
+//     在 uint16↔uint8 混搭时无法被折叠，每处都变成真实 convert 算子。
+//   * 真要量化应选 **W8A8**（中位 2.37×、最大 3.09×），代价是 PSNR 33~40dB
+//     （W8A16 为 35~46dB）。
+// 故当前仍只分发 fp32 模型：量化模型要么没收益（A16）、要么要牺牲精度并重做
+// 打包/清单/精度验收（A8），这是产品决策，不是能顺手打开的功能。
+// 这里保留一个空表仅是为了不改动 ModelDirs()/SpecByFile() 等调用点。
 struct DynStorage
 {
     QByteArray names[128];
@@ -331,44 +339,7 @@ struct DynStorage
 DynStorage &Dyn()
 {
     static DynStorage d;
-    static bool built = false;
-    if (built)
-        return d;
-    built = true;
-    const QString note = QStringLiteral("QDQ 量化模型（w8a16，QNN NPU 优先，Vulkan 不支持）");
-    QStringList seen;
-    for (const QString &dir : ModelDirs()) {
-        QDir qd(dir);
-        const QStringList fs = qd.entryList(
-            {QStringLiteral("*_q16*.onnx"), QStringLiteral("*lowq*.onnx")}, QDir::Files,
-            QDir::Name);
-        for (const QString &f : fs) {
-            if (seen.contains(f) || d.count >= 128)
-                continue;
-            seen.append(f);
-            const int i = d.count++;
-            // 倍数从文件名解析。两种命名都要认：
-            //   *_up2x*（realcugan / realesrgan / waifu2x）与 *_x2*（srmd），
-            // 只认前者会让 srmd_x3_q16 被当成 2 倍——QNN 协议里的目标尺寸会算错。
-            int scale = 2;
-            for (int s = 2; s <= 4; ++s) {
-                if (f.contains(QStringLiteral("_up%1x").arg(s))) {
-                    scale = s;
-                    break;
-                }
-                if (f.contains(QStringLiteral("_x%1").arg(s))) {
-                    scale = s;
-                    break;
-                }
-            }
-            d.files[i] = f.toUtf8();
-            d.names[i] = (QStringLiteral("量化 · ") + QFileInfo(f).completeBaseName()).toUtf8();
-            d.notes[i] = note.toUtf8();
-            d.specs[i] = Spec{d.names[i].constData(), d.files[i].constData(), "quant", scale, 0,
-                              192, d.notes[i].constData()};
-        }
-    }
-    return d;
+    return d;   // 恒空：q16 量化模型已移除
 }
 
 const Spec *SpecByName(const QString &name)
@@ -667,10 +638,8 @@ int TileForModel(const Spec *spec, bool forVulkan)
     const int over = TileOverride(&userSet);
     if (over <= 0 || over == base)
         return base;
-    if (QString::fromUtf8(spec->arch) == QLatin1String("srmd")
-        || QString::fromUtf8(spec->arch) == QLatin1String("quant")) {
-        // SRMD 图里有 [1,1,192,192] 固定形状常量；QDQ 量化模型的输入维度
-        // 同样被 ORT 钉死在 192（tile=64 实测报 invalid dimensions）。
+    if (QString::fromUtf8(spec->arch) == QLatin1String("srmd")) {
+        // SRMD 图里有 [1,1,192,192] 固定形状常量，tile 必须保持 192。
         qWarning("sr: tile override %d ignored for %s (model requires fixed %d)", over, spec->file,
                  base);
         return base;
@@ -1348,14 +1317,25 @@ bool QpReadBlob(QByteArray *out, int timeoutMs)
 
 // 引擎在子进程里读不了 APK assets（那是 App 进程的 Qt 文件引擎能力）：
 // 模型打包在 assets 时，把当前要用的那个解到 filesDir/qnn_models 再启动。
+// 引擎在子进程里读不了 APK assets（那是 App 进程的 Qt 文件引擎能力），而子进程只认
+// models.txt 同目录下的【纯文件名】，所以不管模型来自 assets 还是用户目录，都把"这次
+// 要用的那一个"落到 filesDir/qnn_models 里再启动子进程。
+// 不能再用 SrEngine::ModelsDir() 判来源：它按"目录是否存在"取第一个命中的目录，而
+// Android 上 DataDir/sr_models 几乎总是存在（插件/下载/上次写 models.txt 都会建它），
+// 于是内置在 assets 里的模型会被判成"文件缺失"，QNN 建会话失败后一路退回 CPU。
 QString QnnPrepareModels(const QString &wantFile, QString *why)
 {
-    const QString dir = SrEngine::ModelsDir();
-    if (!dir.startsWith(QLatin1String("assets:")))
-        return dir;
     if (wantFile.isEmpty()) {
         if (why)
-            *why = QStringLiteral("模型在 assets 里但未指定文件名");
+            *why = QStringLiteral("未指定模型文件名");
+        return QString();
+    }
+    // 真正能读到模型的那个路径（assets:/sr_models/... 或用户目录/程序目录）
+    const QString srcPath = ResolveFile(wantFile);
+    if (srcPath.isEmpty()) {
+        if (why)
+            *why = QStringLiteral("模型文件缺失：%1（搜索路径 %2）")
+                       .arg(wantFile, SrEngine::ModelSearchPath());
         return QString();
     }
     QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -1368,17 +1348,16 @@ QString QnnPrepareModels(const QString &wantFile, QString *why)
         return QString();
     }
     const QString dst = outDir + QLatin1Char('/') + wantFile;
-    const QString srcPath = dir + QLatin1Char('/') + wantFile;
+    const qint64 size = PathSize(srcPath);
+    const QFileInfo dstInfo(dst);
+    if (size > 0 && dstInfo.exists() && dstInfo.size() == size)
+        return outDir;   // 已缓存
     QFile src(srcPath);
     if (!src.open(QIODevice::ReadOnly)) {
         if (why)
-            *why = QStringLiteral("内置模型读不到：%1").arg(srcPath);
+            *why = QStringLiteral("读不到模型：%1").arg(srcPath);
         return QString();
     }
-    const qint64 size = src.size();
-    const QFileInfo dstInfo(dst);
-    if (dstInfo.exists() && dstInfo.size() == size)
-        return outDir;   // 已缓存
     QFile dstFile(dst);
     if (!dstFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (why)
@@ -1407,7 +1386,8 @@ QString QnnPrepareModels(const QString &wantFile, QString *why)
             *why = QStringLiteral("模型拷贝不完整");
         return QString();
     }
-    qInfo("sr: qnn model cached %s (%.1fMB)", qPrintable(dst), double(size) / 1048576.0);
+    qInfo("sr: qnn model cached %s <- %s (%.1fMB)", qPrintable(dst), qPrintable(srcPath),
+          double(copied) / 1048576.0);
     return outDir;
 }
 
@@ -1452,17 +1432,24 @@ QString QnnPrepareDspLibs(const QString &libDir, QString *why)
     return outDir;
 }
 
-// 【当前未启用】真正让 HTP 跑通的是把 libcdsprpc.so 随 jniLibs 打进
-// nativeLibraryDir；复制到 filesDir 这条路在 Android 10+ 走不通（app_data_file
-// 不允许 dlopen）。保留此函数作为排障参考与其它机型的备选。
-// 原始说明：libQnnHtpV79Stub.so 的 NEEDED 里有 libcdsprpc.so(FastRPC 客户端)，但 app 的
-// linker namespace 的 default_library_paths 只有 /system/lib64:/system_ext/lib64，
-// permitted_paths 里也没有 /vendor/lib64 —— 直接 dlopen 绝对路径会报
-// "is not accessible for the namespace"，裸名同理（C++ 的 dlopen 不走 Java 层
-// libnativeloader 的 public.libraries 白名单，那份名单只对 System.loadLibrary 生效）。
-// QnnDevice_create 一碰 FastRPC 就失败，报 QNN_DEVICE_ERROR_INVALID_CONFIG。
-// 但 permitted_paths 里有 /data：把厂商库复制到 app 私有目录、再让 LD_LIBRARY_PATH
-// 指过去，Stub 的依赖就能解析（local-dream 把整套 QNN 运行时放 filesDir 是同一道理）。
+// 【已启用】把设备自带的厂商 FastRPC 库在运行时复制到应用私有目录，再让
+// 子进程的 LD_LIBRARY_PATH 指过去 —— 安装包里不含任何厂商私有库。
+//
+// 为什么必须这样做：libsr_qnn_proc.so 自己的 DT_NEEDED 就有 libcdsprpc.so /
+// libvmmem.so / vendor.qti.hardware.dsp-V1-ndk.so，它们只在 /vendor|/odm，
+// 而应用（含 exec 出来的子进程）namespace 的 permitted_paths 不含 /vendor/lib64，
+// 直接解析必然报 "is not accessible for the namespace"，QnnDevice_create 随之
+// 失败并报 QNN_DEVICE_ERROR_INVALID_CONFIG（HTP 不可用）。
+//
+// 注意 System.loadLibrary 这条路走不通：虽然 libcdsprpc.so 在
+// /vendor/etc/public.libraries.txt 白名单里，但 (a) Android 12+ 还要求 manifest
+// 声明 uses-native-library，(b) 即便父进程加载成功，exec 出来的子进程也不继承
+// 已加载的库和 namespace，DT_NEEDED 仍会失败。
+//
+// 而 namespace 的 permitted_paths 里有 /data，ld_library_paths 又来自
+// LD_LIBRARY_PATH —— 所以把库放到 app 私有目录（/data/user/0/<pkg>/files/qnn_libs）
+// 并加进 LD_LIBRARY_PATH，子进程就能按名字解析到这份副本。
+// 每个设备用自己的 vendor 库，天然避免跨机型 FastRPC 协议版本错配。
 QString QnnPrepareFastRpcLib(QString *why)
 {
     QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -1548,11 +1535,7 @@ void QnnWriteModelsTxt(const QString &dir)
     lines << QStringLiteral("# generated by jmcomic ui for qnn proc; safe to delete");
     for (const Spec &sp : kCatalog)
         lines << line(sp);
-    // 动态量化模型（QDQ，如 *_q16_lowq.onnx）也是用户可选的后端输入，
-    // 不在 kCatalog 里，必须一并映射，否则会判成"引擎模型表缺少"。
-    DynStorage &dyn = Dyn();
-    for (int i = 0; i < dyn.count; ++i)
-        lines << line(dyn.specs[i]);
+    // 注：q16/QDQ 动态模型已移除，models.txt 只映射 kCatalog（39 个 fp32）。
     QFile f(dir + QStringLiteral("/models.txt"));
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         f.write(lines.join(QLatin1Char('\n')).toUtf8() + '\n');
@@ -1615,6 +1598,44 @@ bool QnnProcStart(const QString &wantFile, QString *why)
     // 这是两版在"如何启动 proc"上唯一的实质差异，其余（二进制/ORT/QNN 库/
     // ADSP 顺序/targetSdk）都已逐项核对一致。
     const int logFd = open(logPath.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    // ---------------- 厂商 FastRPC 库：走 Java 白名单动态加载 ----------------
+    // libQnnHtpV79Stub.so 的 NEEDED 里有 libcdsprpc.so（厂商私有库，只在 /vendor|/odm）。
+    // 应用 namespace 的 permitted_paths 不含 /vendor/lib64，所以 C++ 侧任何 dlopen
+    // 写法都会报 "is not accessible for the namespace"。
+    //
+    // 但设备把 libcdsprpc.so 列进了 /vendor/etc/public.libraries.txt，
+    // **该白名单只对 Java 层的 System.loadLibrary 生效**（libnativeloader 会为名单内
+    // 的库开放 vendor 命名空间）。因此这里经 JNI 调 FastRpcLoader.load()，
+    // 拿到它在 /proc/self/maps 里的真实路径，再让子进程 LD_PRELOAD 那一份。
+    //
+    // 这样**不需要把厂商私有库打进 APK**：私有库按定义是设备专属的，
+    // 跨机型复用会因 FastRPC 协议/驱动版本不匹配让 HTP 直接崩。
+    // ---------------- 厂商 FastRPC 库：运行时动态加载，不进安装包 ----------------
+    // libsr_qnn_proc.so 自己的 DT_NEEDED 里就有 libcdsprpc.so / libvmmem.so /
+    // vendor.qti.hardware.dsp-V1-ndk.so —— 这三个是设备厂商私有库，只存在于
+    // /vendor|/odm，而应用（含我们 exec 出来的子进程）的 linker namespace
+    // 的 permitted_paths 不含 /vendor/lib64，直接解析必然失败：
+    //
+    //   dlopen failed: library "libcdsprpc.so" ... is not accessible
+    //   for the namespace "(default)"
+    //
+    // 这些库**不能打进 APK**：它们是设备专属的，跨机型复用会因 FastRPC
+    // 协议/驱动版本不匹配让 HTP 直接崩，也属于分发厂商私有库。
+    //
+    // 正确做法（旧版同样的思路）：运行时从本机 /vendor|/odm 读出来复制到
+    // 应用私有目录（/data 在 namespace 的 permitted_paths 里），再把该目录
+    // 放进子进程的 LD_LIBRARY_PATH —— 子进程 namespace 的 ld_library_paths
+    // 就是由 LD_LIBRARY_PATH 生成的，因此 DT_NEEDED 能按名字解析到这份副本。
+    // 每个设备用自己的库，天然不会版本错配。
+    QString fastRpcWhy;
+    const QByteArray qnnLibsDir = QnnPrepareFastRpcLib(&fastRpcWhy).toUtf8();
+    if (qnnLibsDir.isEmpty()) {
+        qWarning("sr: 运行时 FastRPC 库不可用（%s），NPU 将回退 GPU/CPU",
+                 qPrintable(fastRpcWhy.isEmpty() ? QStringLiteral("未找到") : fastRpcWhy));
+    } else {
+        qWarning("sr: 运行时 FastRPC 库已就绪 -> %s", qnnLibsDir.constData());
+    }
+
     // 继承父进程环境，只覆盖我们需要的三个键（完全替换会让 linker 丢掉
     // ANDROID_ROOT 之类的基础变量，反而加载不了库）
     QVector<QByteArray> envStore;
@@ -1625,15 +1646,10 @@ bool QnnProcStart(const QString &wantFile, QString *why)
             continue;
         envStore.append(kv);
     }
-    // LD 只给 app 自己的 lib 目录。libcdsprpc.so 已经随 jniLibs 打进
-    // nativeLibraryDir（apk_data_file 允许 exec），不需要再从 filesDir 兜底：
-    // app_data_file 下的 .so 在 Android 10+ 不允许 dlopen（实测只能靠
-    // nativeLibraryDir 或 Java 层 libnativeloader）。也不能把 /vendor/lib64
-    // 整体加进来 —— ORT 的 libc++_shared 会解析到厂商版本，子进程连 ORT 都加载不了。
-    // 把厂商 FastRPC 库复制到 filesDir（在 permitted_paths 的 /data 下），
-    // 再把目录传给 proc —— App 的 namespace 不允许 /vendor/lib64，
-    // 但 filesDir 可以 dlopen（不需要把厂商库打进 APK）。
-    const QByteArray qnnLibsDir = QnnPrepareFastRpcLib(nullptr).toUtf8();
+    // LD 只给 app 自己的 lib 目录 + 运行时缓存的厂商 FastRPC 目录。
+    //
+    // 不要把 /vendor/lib64 整体加进来 —— ORT 的 libc++_shared 会解析到厂商版本，
+    // 子进程连 ORT 都加载不了。只放那三个 FastRPC 库的副本目录是安全的。
     if (!qnnLibsDir.isEmpty()) {
         envStore.append("JM_QNN_LIBS=" + qnnLibsDir);
         envStore.append("LD_LIBRARY_PATH=" + libPath + ":" + qnnLibsDir);
@@ -1785,10 +1801,6 @@ int QnnPickModel(const Spec *spec)
     key = key.toUpper();
     if (g_qp.idByKey.contains(key))
         return g_qp.idByKey.value(key);
-    // 量化模型绝不能用"同倍数兜底"：那会把 float 模型顶上来，界面写着量化、
-    // 实际跑的是另一张图（耗时和精度全对不上）。找不到就是找不到。
-    if (QString::fromUtf8(spec->arch) == QLatin1String("quant"))
-        return -1;
     for (const auto &kv : g_qp.scaleOf) {
         if (kv.second == spec->scale)
             return kv.first;
@@ -2131,20 +2143,12 @@ bool EnsureModel(const QString &want)
         s.err = s.backendNote;
     }
 
-    // QDQ 量化模型（w8a16：uint16 激活 + uint8 权重）是 QNN HTP 的主场：
-    // ORT QNN EP 原生支持这种 QDQ 组合（官方文档的推荐配置就是
-    // activation_type=QUInt16 + weight_type=QUInt8），所以它和 float 模型一样
-    // 先试 NPU。只有 Vulkan 明确不支持（见 SrVk 的 DQL 检查），最后才落 CPU。
-    const bool quantModel = QString::fromUtf8(spec->arch) == QLatin1String("quant");
-    QString qnnFailWhy;   // 非空表示"量化模型本该跑 NPU 但没跑成"，供状态行解释
+    QString qnnFailWhy;   // 非空表示"该跑 NPU 但没跑成"，供状态行解释
 #ifdef Q_OS_ANDROID
     // QNN 独立进程：会话建在子进程里（App 进程建 QNN EP 会挂死在 FastRPC）。
     // 失败就往下走 Vulkan/CPU，原因留在 backendNote。
-    // 显式选 Vulkan 时量化模型也要试 NPU：Vulkan 对 QDQ 图必然失败，
-    // 直接落 CPU 等于把唯一能加速它的硬件让出去。
     const bool wantQnn = prefWanted == QLatin1String("qnn")
-                         || prefWanted == QLatin1String("auto")
-                         || (quantModel && prefWanted == QLatin1String("vulkan"));
+                         || prefWanted == QLatin1String("auto");
     if (wantQnn) {
         QString why;
         // 顺序必须是"先起进程、再查 id"：引擎的模型表要 hello 之后才拿到
@@ -2409,9 +2413,8 @@ bool EnsureModel(const QString &want)
         s.backendNote = QStringLiteral("强制 QNN 但不可用（%1），已回退 CPU")
                             .arg(s.backendNote.isEmpty() ? QStringLiteral("原因未知")
                                                         : s.backendNote);
-    } else if (pref == QLatin1String("auto") && !quantModel && tryVulkan()) {
+    } else if (pref == QLatin1String("auto") && tryVulkan()) {
         // QNN 库/EP 都没有：桌面与有 Vulkan 驱动的 Android 上优先 GPU
-        //（量化模型的 QDQ 图 Vulkan 必然拒绝，跳过这次白跑，直接落 CPU）
         return true;
     }
 
@@ -2422,25 +2425,6 @@ bool EnsureModel(const QString &want)
         s.backend = QStringLiteral("cpu");
         if (s.backendNote.isEmpty() && pref == QLatin1String("auto"))
             s.backendNote = QStringLiteral("未发现 QNN 运行库，使用 CPU");
-    }
-
-    // 量化模型落到 CPU 时把原因写清楚（必须放在 CPU 会话建成之后：中间的
-    // Vulkan 尝试会重写 backendNote）。这是"本该在 NPU 却退回 CPU"的现场，
-    // 状态行能直接看出是库没打进包、机型不支持，还是要换模型。
-    if (quantModel && s.backend != QLatin1String("qnn-htp")) {
-        if (prefWanted == QLatin1String("cpu")) {
-            s.backendNote = QStringLiteral("QDQ 量化模型（按设置强制 CPU 推理）");
-        } else if (qnnFailWhy.isEmpty()) {
-#ifdef Q_OS_ANDROID
-            s.backendNote = QStringLiteral("QDQ 量化模型：NPU 不可用，使用 CPU");
-#else
-            s.backendNote = QStringLiteral("QDQ 量化模型：桌面版无 QNN EP，使用 CPU");
-#endif
-        } else {
-            s.backendNote = QStringLiteral("QDQ 量化模型需 QNN HTP，NPU 不可用（%1），使用 CPU")
-                                .arg(qnnFailWhy);
-        }
-        s.err.clear();   // 上面的 QNN 失败原因已进 backendNote，避免 Status() 误报不可用
     }
 
     if (IsAssetPath(path))
@@ -2599,7 +2583,7 @@ inline int ClampInt(int v, int lo, int hi)
 
 namespace SrEngine {
 
-QVector<ModelInfo> Catalog()
+QVector<ModelInfo> DeclaredModels()
 {
     QVector<ModelInfo> out;
     out.reserve(int(sizeof(kCatalog) / sizeof(kCatalog[0])));
@@ -2612,12 +2596,8 @@ QVector<ModelInfo> Catalog()
         m.denoise = s.denoise;
         m.tile = s.tile;
         m.note = QString::fromUtf8(s.note);
-        const QString path = ResolveFile(m.file);
-        m.installed = !path.isEmpty();
-        m.bytes = m.installed ? PathSize(path) : 0;
         out.push_back(m);
     }
-    // 动态量化模型（只有目录里真实存在才出现，不改变默认 39 个 fp32 的行为）
     DynStorage &d = Dyn();
     for (int i = 0; i < d.count; ++i) {
         const Spec &sp = d.specs[i];
@@ -2629,10 +2609,18 @@ QVector<ModelInfo> Catalog()
         m.denoise = sp.denoise;
         m.tile = sp.tile;
         m.note = QString::fromUtf8(sp.note);
+        out.push_back(m);
+    }
+    return out;
+}
+
+QVector<ModelInfo> Catalog()
+{
+    QVector<ModelInfo> out = DeclaredModels();
+    for (ModelInfo &m : out) {
         const QString path = ResolveFile(m.file);
         m.installed = !path.isEmpty();
         m.bytes = m.installed ? PathSize(path) : 0;
-        out.push_back(m);
     }
     return out;
 }
@@ -2727,10 +2715,9 @@ QString BackendName()
     return s.backend;
 }
 
-QString BackendLabel()
+namespace {
+QString BackendLabelOf(const State &s)
 {
-    State &s = S();
-    QMutexLocker<QRecursiveMutex> lock(&s.mutex);
     if (s.backend == QLatin1String("qnn-htp")) {
         return s.qnnTier >= 3 ? QStringLiteral("QNN HTP（NPU）")
                               : QStringLiteral("QNN HTP（NPU · tier %1）").arg(s.qnnTier);
@@ -2744,6 +2731,54 @@ QString BackendLabel()
     if (s.backend == QLatin1String("vulkan"))
         return QStringLiteral("Vulkan GPU");
     return QStringLiteral("CPU（ONNX Runtime）");
+}
+}  // namespace
+
+QString BackendLabel()
+{
+    State &s = S();
+    QMutexLocker<QRecursiveMutex> lock(&s.mutex);
+    return BackendLabelOf(s);
+}
+
+QString BackendLabelLite()
+{
+    // GUI 文本专用：引擎推理期间锁被长时间持有，这里绝不阻塞 UI。
+    State &s = S();
+    if (!s.mutex.tryLock(0))
+        return QStringLiteral("推理进行中");
+    const QString v = BackendLabelOf(s);
+    s.mutex.unlock();
+    return v;
+}
+
+bool CanAttempt(QString *reason)
+{
+    // 只做文件系统层面的判断：不加载 ORT、不建会话、不编译 Vulkan/OpenVINO。
+    QString why;
+    const QString rt = FindRuntime();
+    if (rt.isEmpty()) {
+        why = QStringLiteral("缺少 onnxruntime.dll（放到程序目录，或设置 JM_ORT_DIR）");
+    } else {
+        const QString name = CurrentModel();
+        const Spec *spec = name.isEmpty() ? nullptr : SpecByName(name);
+        if (!spec) {
+            why = QStringLiteral("没有可用模型");
+        } else if (ResolveFile(spec->file).isEmpty()) {
+            why = QStringLiteral("模型文件不存在：%1").arg(spec->file);
+        }
+    }
+    if (reason)
+        *reason = why;
+    return why.isEmpty();
+}
+
+QString LightStatus()
+{
+    QString why;
+    if (!CanAttempt(&why))
+        return QStringLiteral("不可用：%1").arg(why);
+    return QStringLiteral("%1 · %2 · 待用").arg(CurrentModel(), BackendLabelLite());
 }
 
 QString BackendDetail()
@@ -2942,19 +2977,14 @@ QVector<SrPerfRow> RunPerfProbe(const QVector<int> &vulkanTiles, int iterations,
         if (autoTile > 0 && autoTile != 64)
             tiles << autoTile;
     }
-    // SRMD/QDQ 的图里有固定形状常量，改 tile 会算错（QDQ 还是 uint16 量化图，
-    // Vulkan 的 fp32 管线直接拒绝），GPU 档只说明原因，真正有数据的是 NPU/CPU 档
-    const bool quantModel = QString::fromUtf8(spec->arch) == QLatin1String("quant");
-    const bool tileFixed = QString::fromUtf8(spec->arch) == QLatin1String("srmd")
-                           || quantModel;
+    // SRMD 的图里有固定形状常量，改 tile 会算错；GPU 档只说明原因，真正有数据的是 NPU/CPU 档
+    const bool tileFixed = QString::fromUtf8(spec->arch) == QLatin1String("srmd");
     const int n = qMax(1, iterations);
     for (int t : tiles) {
         SrPerfRow r;
         r.label = QStringLiteral("GPU（tile %1）").arg(t);
         if (tileFixed) {
-            r.note = quantModel
-                         ? QStringLiteral("量化模型（w8a16）只支持 NPU/CPU，Vulkan 不接 QDQ 图")
-                         : QStringLiteral("该模型 tile 固定 192，无法测其它档");
+            r.note = QStringLiteral("该模型 tile 固定 192，无法测其它档");
             rows.append(r);
             continue;
         }
@@ -3684,11 +3714,9 @@ QVector<BenchSample> BenchModel(const QString &modelName, const QVector<QString>
     if (path.isEmpty())
         return out;
 
-    // 量化模型与 SRMD 的图把输入边长写死成 192：调用方给的 tile 只对
-    // Vulkan 那类"任意输入"的模型有意义，这两类必须钳回 192，否则子进程
-    // 按 192 建好的会话会收到 128/160 的张量直接报维度错。
-    const QString benchArch = QString::fromUtf8(spec->arch);
-    const int t = (benchArch == QLatin1String("quant") || benchArch == QLatin1String("srmd"))
+    // SRMD 的图把输入边长写死成 192：调用方给的 tile 只对 Vulkan 那类"任意输入"
+    // 的模型有意义，SRMD 必须钳回 192，否则会话会收到 128/160 的张量报维度错。
+    const int t = (QString::fromUtf8(spec->arch) == QLatin1String("srmd"))
                       ? 192
                       : qBound(64, tile, 512);
     const int elems = 3 * t * t;
@@ -3777,6 +3805,28 @@ QVector<BenchSample> BenchModel(const QString &modelName, const QVector<QString>
         out.push_back(r);
     }
     return out;
+}
+
+void ReleaseForIdle()
+{
+    State &s = S();
+    QMutexLocker<QRecursiveMutex> lock(&s.mutex);
+    // 已经没有任何资源就不要重复动 Vulkan 设备（重建有几十毫秒成本，
+    // 而 OnLeave 可能被频繁触发）。
+    const bool hadAnything = s.session != nullptr || s.vkReady || s.api != nullptr;
+#ifdef Q_OS_ANDROID
+    const bool hadQnn = g_qp.up;
+#else
+    const bool hadQnn = false;
+#endif
+    if (!hadAnything && !hadQnn)
+        return;
+    ReleaseAll();
+    // 设备 shutdown 放在最后：ReleaseAll 里 Vulkan 会话还持有 device 引用。
+    vk::Device::I().Shutdown();
+    s.modelName.clear();
+    s.probed = false;
+    qWarning("sr: 已释放推理资源（离开超分页，回收内存）");
 }
 
 void BenchFinish(const QString &restoreModel, bool resetGpu)

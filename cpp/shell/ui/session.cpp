@@ -1,6 +1,7 @@
 #include "session.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -71,6 +72,31 @@ void Load()
 
         avs = s.value(QStringLiteral("session/avs"), QString()).toString();
         loggedIn = s.value(QStringLiteral("session/loggedIn"), false).toBool();
+        // 上次被服务端标记过失效：凭证留着（可能还能用），但先按未登录启动，
+        // 由外壳在拿到首个鉴权响应后决定"恢复"还是"确认失效"。
+        // 这样既不会把一次 401 变成永久登出，也不会出现"看着像登录但全失败"。
+        const QString expiredReason = s.value(QStringLiteral("session/expiredReason")).toString();
+        const QString expiredAt = s.value(QStringLiteral("session/expiredAt")).toString();
+        if (!expiredReason.isEmpty()) {
+            // 凭证与展示字段都保留进内存：恢复探测成功后侧栏要立刻能显示
+            // 原账号（用户名/称号/等级），不能等下一次 /favorite 才补齐。
+            // loggedIn 仍为 false —— 未确认前不宣称已登录，避免"看着像登录但全失败"。
+            u.avs = avs;
+            u.expiredReason = expiredReason;
+            u.expiredAt = expiredAt;
+            u.uid = s.value(QStringLiteral("session/uid"), qint64(0)).toLongLong();
+            u.name = s.value(QStringLiteral("user/name"), u.name).toString();
+            u.title = s.value(QStringLiteral("user/title"), u.title).toString();
+            u.coins = s.value(QStringLiteral("user/coins"), u.coins).toInt();
+            u.level = s.value(QStringLiteral("user/level"), u.level).toInt();
+            u.favorites = s.value(QStringLiteral("user/favorites"), u.favorites).toInt();
+            u.favoritesMax = s.value(QStringLiteral("user/favoritesMax"), u.favoritesMax).toInt();
+            u.exp = s.value(QStringLiteral("user/exp"), u.exp).toInt();
+            u.nextExp = s.value(QStringLiteral("user/nextExp"), u.nextExp).toInt();
+            qWarning("session: 上次会话被标记失效（%s @%s），凭证已保留待恢复",
+                     qPrintable(expiredReason), qPrintable(expiredAt));
+            loggedIn = false;
+        }
         if (loggedIn && !avs.isEmpty()) {
             u.loggedIn = true;
             u.name = s.value(QStringLiteral("user/name"), u.name).toString();
@@ -91,11 +117,21 @@ void Load()
         // 没有 AVS 的"已登录"不是真实会话：旧版本的点"演示登录"曾把
         // name/coins/level 写进 session.ini，若照单全收，侧栏会把本地假账号
         // 当成登录态。这里丢弃账号字段并回写一次，把残留数据清干净。
-        UserState keep;
-        keep.proxy = u.proxy;
-        keep.proxyImg = u.proxyImg;
-        keep.hideWordList = u.hideWordList;
-        u = keep;
+        //
+        // 注意：上面"标记失效"分支设置的 avs/uid/expiredReason 必须原样保留，
+        // 否则这条清理会把待恢复的凭证一并吞掉（等于又变回旧行为）。
+        // 区分两种"没有有效会话"：
+        //   a) 从没登录过 / 用户主动退出 —— 账号字段确实该清掉（旧演示登录残留）。
+        //   b) 被标记失效但凭证还在 —— 只清 loggedIn，账号展示字段要留着，
+        //      否则恢复成功后侧栏会出现"已登录但用户名空白"的怪状态。
+        const bool hasRetained = !u.avs.isEmpty() && !u.expiredReason.isEmpty();
+        if (!hasRetained) {
+            UserState keep;
+            keep.proxy = u.proxy;
+            keep.proxyImg = u.proxyImg;
+            keep.hideWordList = u.hideWordList;
+            u = keep;
+        }
         if (loggedIn)
             Save();
     }
@@ -126,6 +162,8 @@ void Save()
     s.setValue(QStringLiteral("session/avs"), u.avs);
     s.setValue(QStringLiteral("session/uid"), u.uid);
     s.setValue(QStringLiteral("session/signedToday"), u.signedToday);
+    s.setValue(QStringLiteral("session/expiredReason"), u.expiredReason);
+    s.setValue(QStringLiteral("session/expiredAt"), u.expiredAt);
     s.sync();
     if (s.status() != QSettings::NoError) {
         qWarning("session: 写入失败 status=%d path=%s", int(s.status()), qPrintable(path));
@@ -147,8 +185,62 @@ void Clear()
     keep.proxy = u.proxy;
     keep.proxyImg = u.proxyImg;
     keep.hideWordList = u.hideWordList;
+    // 主动退出登录：失效标记也要一起清掉，否则下次启动会误报"上次已失效"。
+    keep.expiredReason.clear();
+    keep.expiredAt.clear();
     u = keep;
     Save();
+}
+
+void MarkExpired(const QString &reason)
+{
+    const UserState &u = UserSession::User();
+    // 关键：**不删** AVS / uid，只把 loggedIn 置 false 并记一条失效原因。
+    //
+    // 旧行为（直接 Clear()）会在任何一次 401 之后把 session.ini 里的 AVS 一起
+    // 抹掉，于是：升级/换包后只要首个 /favorite 撞上一次 401（节点拦截、服务端
+    // 风控、时钟偏差都可能导致），登录态就永久消失，用户必须重新扫码登录。
+    // 这才是"装新版 APK 后丢登录信息"的真正放大器——包本身没卸载，数据目录也
+    // 还在（实测 firstInstallTime 未变、外部缓存 518 个文件完好），丢的只是
+    // 这份可以原样保留的凭证。
+    //
+    // 现在：保留凭证，标记失效。用户下次启动时若能恢复（服务端接受 Cookie），
+    // 登录态自动回来；服务端确实拒绝时再走一次真正的重新登录。
+    UserState &m = UserSession::Ref();
+    m.loggedIn = false;
+    m.expiredReason = reason;
+    // avs / uid 保持不变
+    const QString path = FilePath();
+    if (path.isEmpty())
+        return;
+    QSettings s(path, QSettings::IniFormat);
+    s.setValue(QStringLiteral("session/loggedIn"), false);
+    s.setValue(QStringLiteral("session/expiredReason"), reason);
+    s.setValue(QStringLiteral("session/expiredAt"),
+               QDateTime::currentDateTime().toString(Qt::ISODate));
+    // 显式把 AVS 与 uid 再写一遍：确保即使内存里被别处清过，磁盘上也仍在
+    if (!m.avs.isEmpty())
+        s.setValue(QStringLiteral("session/avs"), m.avs);
+    if (m.uid > 0)
+        s.setValue(QStringLiteral("session/uid"), m.uid);
+    s.sync();
+    if (s.status() != QSettings::NoError)
+        qWarning("session: MarkExpired 写入失败 status=%d path=%s", int(s.status()),
+                 qPrintable(path));
+    else
+        qWarning("session: 已标记失效（保留 AVS 以便恢复）reason=%s", qPrintable(reason));
+}
+
+void ClearExpiredFlag()
+{
+    const QString path = FilePath();
+    if (path.isEmpty())
+        return;
+    QSettings s(path, QSettings::IniFormat);
+    s.remove(QStringLiteral("session/expiredReason"));
+    s.remove(QStringLiteral("session/expiredAt"));
+    s.sync();
+    UserSession::Ref().expiredReason.clear();
 }
 
 QString Path()

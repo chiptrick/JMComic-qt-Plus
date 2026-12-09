@@ -14,6 +14,7 @@
 //     行单独标「已选」——两者必须能区分，否则点完看到还是"当前使用"会以为没选中。
 #pragma once
 
+#include <QPoint>
 #include <QString>
 #include <QWidget>
 
@@ -34,13 +35,19 @@ public:
 
     // 设置当前模型名；名字为空/不在目录里时显示「未选择模型」占位
     void SetModel(const QString &name);
+    // 浮层打开时取消当前按压，避免触摸序列被本控件长期 grab。
+    void CancelPress();
     QString Model() const { return name_; }
 
 signals:
     void clicked();
 
 protected:
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    bool event(QEvent *event) override;
 
 private:
     void UpdateTexts();
@@ -49,6 +56,9 @@ private:
     ElideLabel *id_ = nullptr;
     QLabel *go_ = nullptr;
     QString name_;
+    QPoint pressPos_;
+    qint64 lastActivateMs_ = 0;
+    bool pressed_ = false;
 };
 
 namespace SrModelSheet {

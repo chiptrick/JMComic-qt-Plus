@@ -59,6 +59,19 @@ struct NetResult
     QString Summary() const;
 };
 
+// 把错误码翻译成"用户能据此行动"的中文提示。
+//
+// 背景：原来的界面只把 errorText 原样贴出来（"TimeOut: timeout"、
+// "ResetErr: closed before response"），用户看到的是英文协议词，既不知道
+// 是自己网络的问题、节点的问题，还是服务端的问题，也不知道下一步能做什么。
+// 真机实测最典型的是「换了节点后章节一直失败」：界面只显示"加载失败"，
+// 用户唯一能做的只有反复重试同一条已经不通的线路。
+//
+// 这里按"责任归属 + 可执行动作"给提示，并用 hasNode 区分是否已启用分流节点，
+// 因为同样一个超时，直连时该建议"检查网络"，走节点时该建议"换节点或改回直连"。
+QString NetHint(const QString &errorCode, bool hasNode);
+
+
 class NodeHttp;
 struct NodeHttpResponse;
 

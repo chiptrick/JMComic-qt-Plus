@@ -354,8 +354,16 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
     if (code)
         *code = -1;
     if (!r.ok) {
+        // 传输层失败（超时 / 连接被重置 / DNS 失败）**不是**会话失效。
+        // 真机上实测过：节点线路抖动时 /favorite 会先 ResetErr 再 TimeOut，
+        // 旧代码只把 !r.ok 记成错误串、code 保持 -1，看着没问题；但一旦某个
+        // 分支把"没拿到明文"当成 401 处理，就会把好好的登录态清掉。
+        // 这里显式把 code 标成 0（"传输失败，与鉴权无关"），让调用方拒绝
+        // 按会话失效来收口。
         if (error)
             *error = r.errorText.isEmpty() ? r.errorCode : r.errorText;
+        if (code)
+            *code = 0;
         return QByteArray();
     }
     if (r.httpError) {
@@ -363,8 +371,10 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
             *error = QStringLiteral("http %1").arg(r.httpStatus);
         // 401 有两种形态：CDN/节点线路直接回 HTTP 401（实测 100B 正文），
         // 源站则回 HTTP 200 + {"code":401}。两种都要能被"会话失效"识别。
-        if (code && r.httpStatus == 401)
-            *code = 401;
+        // 其余 4xx/5xx（含 403/429/5xx 风控页面）**一律不当作会话失效**：
+        // 服务端限流与节点拦截会返回这些状态码，清登录态等于把用户踢下线。
+        if (code)
+            *code = (r.httpStatus == 401) ? 401 : 0;
         return QByteArray();
     }
 
@@ -385,8 +395,10 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
     }
     const QJsonObject obj = doc.object();
     const int envelopeCode = obj.value(QLatin1String("code")).toInt(-1);
+    // 只有 401 才是"会话不可用"。其余非 200（风控、限流、维护页）必须保持
+    // code != 401，否则会在服务端抖动时把用户登录态清掉。
     if (code)
-        *code = envelopeCode;
+        *code = (envelopeCode == 401) ? 401 : 0;
     if (envelopeCode != 200) {
         if (error)
             *error = QStringLiteral("code %1").arg(envelopeCode);

@@ -448,10 +448,19 @@ NodeHttp::NodeHttp(QObject *parent) : QObject(parent) {}
 
 void NodeHttp::Send(const NodeHttpRequest &req, Callback cb)
 {
-    // Q4：节点变了就清掉「该域名不支持 H3」的持久化冷却，给 H3+ECH 组合
+    // Q4：节点**变化**才清掉「该域名不支持 H3」的持久化冷却，给 H3+ECH 组合
     // 一次新机会。EchH3Blocks 已由 ProxyConfig::SetSelectedIp() 清空。
+    //
+    // 首次 Send 只**建立基线**，绝不清缓存：构造函数可能早于
+    // ProxyConfig::Load()（此时 SelectedIp() 还是空串），拿构造时刻的值做基线
+    // 同样会把「冷启动读取 ini 的节点」误判成换节点（真机实测：修复首版仍出现
+    // verdict=2 age=0s + 8.4s H3 超时）。因此这里用 selectedIpKnown_ 显式区分
+    // 「第一次见到节点」与「节点真的变了」。
     const QString selected = ProxyConfig::SelectedIp();
-    if (selected != lastSelectedIp_) {
+    if (!selectedIpKnown_) {
+        selectedIpKnown_ = true;
+        lastSelectedIp_ = selected;
+    } else if (selected != lastSelectedIp_) {
         lastSelectedIp_ = selected;
         ClearH3Denials();
     }
@@ -729,12 +738,21 @@ void NodeHttp::StartQuic(const std::shared_ptr<NodeHttpJob> &job)
     // 只影响业务路径；quicOnly 直连探测不参与模拟，免得污染首页真实请求。
     if (injectEchReject && !job->req.quicOnly && cachedEch.isEmpty())
         qr.echConfigList = QByteArrayLiteral("injected-ech-config");
-    const bool echCombo =
+    bool echCombo =
         !job->req.quicOnly
         && (injectEchReject
             || (ProxyConfig::EchEnabled() && !ProxyConfig::EchOff()
                 && !cachedEch.isEmpty() && EchChannelAvailable()
                 && !ProxyConfig::EchH3Blocked(sni, nodeKey)));
+    // 在途去重：抑制集合只在失败回调里写，并发的第一批请求会几乎同刻进入这里，
+    // 集合还空着 → 每条都各开一条 QUIC、各等满 8s。这里让"先到的那一条"真正
+    // 探测，其余直接按 TCP+ECH 处理（放弃本次 H3，而不是排队等 8s）。
+    // 注入模式（ech-reject）不做去重：验收要求每次都走到注入点。
+    if (echCombo && !injectEchReject && !ProxyConfig::EchH3ProbeBegin(sni, nodeKey)) {
+        echCombo = false;
+        Log(QStringLiteral("node-http h3+ech probe already in flight for %1 (%2), use tcp+ech")
+                    .arg(sni, nodeKey.isEmpty() ? QStringLiteral("direct") : nodeKey));
+    }
     if (echCombo && qr.echConfigList.isEmpty())
         qr.echConfigList = cachedEch;
     const QByteArray echForTcp = cachedEch;   // 回退时带同一份真实配置
@@ -759,9 +777,16 @@ void NodeHttp::StartQuic(const std::shared_ptr<NodeHttpJob> &job)
     }
 
     const int redirects = job->redirects;
+    // 只有真正"抢到"这条组合探测的请求才持有在途标记；被去重掉的请求
+    // （probeOwned=false）绝不能调 End，否则会把别人正在跑的租约提前释放。
+    const bool probeOwned = echCombo;
     auto onQuic = [this, job, client, redirects, sni, nodeKey, echCombo,
-                   echForTcp](const quic::Response &r) {
+                   echForTcp, probeOwned](const quic::Response &r) {
         client->deleteLater();
+        // 探测结束（无论成败）都立刻释放在途标记：失败路径会另外写抑制集合，
+        // 成功路径则让后续请求可以继续用 H3，不会被"探测中"永久挡住。
+        if (probeOwned)
+            ProxyConfig::EchH3ProbeEnd(sni, nodeKey);
         if (job->finished)
             return;
 

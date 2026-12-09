@@ -36,7 +36,7 @@ QColor Blend(const QColor &a, const QColor &b, qreal t)
 
 // 字体完全交给 AppFont（app_font.h）：
 //   跟随系统时 = SystemParametersInfo 读到的 lfMessageFont，并在系统字体变更时自动重设；
-//   自定义时   = 用户选的家族 + 字重/字宽/字号（可变字体走 wght/wdth 轴）。
+//   自定义时   = 用户选的家族 + 字重/字号（可变字体走 wght 轴）。
 // 主题这一层只负责"按当前字号缩放 qss 里的 px"，不再自己挑字体。
 
 }  // namespace
@@ -622,7 +622,7 @@ QProgressBar#RowProgress {
 }
 QProgressBar#RowProgress::chunk { background: @accent; border-radius: @radius; }
 
-/* 滑块（设置页的字重/字宽/字号）。直角风格：轨道与手柄都是矩形，无圆角。 */
+/* 滑块（设置页的字重/字号）。直角风格：轨道与手柄都是矩形，无圆角。 */
 QSlider { min-height: 26px; background: transparent; }
 QSlider::groove:horizontal { height: 4px; background: @border; }
 QSlider::sub-page:horizontal { background: @accent; }
@@ -852,12 +852,11 @@ QWidget#SrSheetFoot { background-color: @bgAlt; border-top: 1px solid @border; }
    第 2 行状态 10px 等宽 + 2px 进度条。基座把 QPushButton 钉在 34px，
    这三个按钮必须用属性选择器解锁高度。 */
 QWidget#SrSheetCard QPushButton[benchBtn="true"] {
-    /* 对象名不再是 #Ghost，必须把中性态写全，否则会落回基座的橙色描边按钮 */
+    /* 对象名不再是 #Ghost，必须把中性态写全，否则会落回基座的橙色描边按钮。
+       四个按钮 + 0/39 状态强制同一行，所以收紧内边距与字号。 */
     background: transparent; color: @textDim; border: 1px solid @border;
-    height: 18px; min-height: 18px; max-height: 18px;
-    /* 11px + 左右 10px：340dp 下三个按钮合计约 291dp，稳放进 314dp；
-       12px 时实测刚好溢出 8dp，"仅"字会被裁掉 */
-    padding: 5px 10px; font-size: 11px; border-radius: @radius;
+    height: 20px; min-height: 20px; max-height: 20px;
+    padding: 4px 2px; font-size: 10px; border-radius: @radius;
 }
 QWidget#SrSheetCard QPushButton[benchBtn="true"]:hover {
     border-color: @textFaint; color: @text;
@@ -882,9 +881,18 @@ QWidget#SrBenchResume { background-color: @bgAlt; border: 1px solid @accent; }
 QLabel#SrBenchResumeText { color: @text; font-size: 11px; }
 QLabel#SrSheetSelKey { color: @textFaint; font-size: 10px; }
 QLabel#SrSheetSelVal { color: @accent; font-size: 10px; }
+QLabel#SrSheetHint { color: @textFaint; font-size: 11px; }
+QLabel#SrSheetHint[error="true"] { color: @danger; }
+QWidget#SrSheetCard QPushButton#Ghost:disabled,
+QWidget#SrSheetCard QPushButton#Primary:disabled {
+    background-color: @surface; color: @textFaint; border: 1px solid @border;
+}
 QWidget#SrSheetCard QPushButton#Ghost,
 QWidget#SrSheetCard QPushButton#Primary {
-    height: 22px; min-height: 22px; max-height: 22px;
+    /* 22 + 上下 padding 7×2 + 边框 2 = 38dp，低于移动端 44dp 触控下限；
+       改成 34 + 14 + 2 = 50dp。hitGrow=false 的按钮不受 PolishHitTargets 影响，
+       必须在这里把实际高度做够。 */
+    height: 34px; min-height: 34px; max-height: 34px;
     padding: 7px 14px; font-size: 13px;
 }
 

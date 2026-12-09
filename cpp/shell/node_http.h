@@ -103,5 +103,8 @@ private:
     void StartQuic(const std::shared_ptr<NodeHttpJob> &job);
 
     // Q4：换节点检测（Send 是顶层入口，内部递归走 Start 不重复检查）
+    // selectedIpKnown_ 区分「第一次见到节点」（只建基线）与「节点真的变了」
+    // （才清 alt-svc Denied）。缺了这一位，冷启动首次 Send 必然误判成换节点。
     QString lastSelectedIp_;
+    bool selectedIpKnown_ = false;
 };

@@ -239,6 +239,55 @@ void InstallScrollGestures(QWidget *root)
     }
 }
 
+namespace {
+QList<QAbstractScrollArea *> ScrollAreasOf(QWidget *root)
+{
+    QList<QAbstractScrollArea *> areas;
+    if (!root)
+        return areas;
+    areas = root->findChildren<QAbstractScrollArea *>();
+    if (auto *self = qobject_cast<QAbstractScrollArea *>(root)) {
+        if (!areas.contains(self))
+            areas.prepend(self);
+    }
+    return areas;
+}
+}  // namespace
+
+void SuspendScrollGestures(QWidget *root)
+{
+    if (!root || !g_touchMode)
+        return;
+    const bool physical = DeviceHasTouchScreen();
+    const int kind = physical ? 1 : 2;
+    for (QAbstractScrollArea *area : ScrollAreasOf(root)) {
+        // 先无条件停掉正在进行的惯性滚动；没有 jmScroller 的后建表格
+        // 也可能正处于 QScroller 拖动中，不能因为没属性就跳过 stop()。
+        if (QScroller *sc = QScroller::scroller(area))
+            sc->stop();
+        if (!area->property("jmScroller").toBool())
+            continue;
+        if (area->property("jmScrollerSuspend").toInt() != 0)
+            continue;
+        QScroller::ungrabGesture(area);
+        area->setProperty("jmScrollerSuspend", kind);
+    }
+}
+
+void ResumeScrollGestures(QWidget *root)
+{
+    if (!root || !g_touchMode)
+        return;
+    for (QAbstractScrollArea *area : ScrollAreasOf(root)) {
+        const int kind = area->property("jmScrollerSuspend").toInt();
+        if (kind == 0)
+            continue;
+        area->setProperty("jmScrollerSuspend", QVariant());
+        QScroller::grabGesture(area, kind == 1 ? QScroller::TouchGesture
+                                               : QScroller::LeftMouseButtonGesture);
+    }
+}
+
 int PolishHitTargets(QWidget *root)
 {
     if (!root || !g_touchMode)
@@ -1291,9 +1340,10 @@ private:
         // 本次手势期间任何滚动区发生过位移（含惯性、含 QScroller 拖出来的），
         // 都说明手指在"滑"而不是"点"。比滚动条指纹更可靠：滑出去再滑回原位时
         // 首末指纹相同，但这一条仍然是真。
-        const bool scrolled = gs.pressMs > 0 && lastScrollMs_ >= gs.pressMs;
+        const bool allowAfterScroll = HasAncestorFlag(gs.pressWidget, "tapGuardAllowAfterScroll");
+        const bool scrolled = !allowAfterScroll && gs.pressMs > 0 && lastScrollMs_ >= gs.pressMs;
         // 惯性滚动尚未收尾时的点击一律不算数（"想停滚动"不该点进某一项）
-        const bool quiet = lastScrollMs_ > 0
+        const bool quiet = !allowAfterScroll && lastScrollMs_ > 0
                            && (now - lastScrollMs_) < Touch::kTapIgnoreAfterScrollMs;
         // 长按 + 缓慢漂移同样不是点击
         const bool holdDrift = (now - gs.pressMs) > Touch::kTapHoldDriftMs
@@ -1386,6 +1436,17 @@ private:
         // currentAction），立即解冻会让同轮的漏网事件直达菜单。
         QTimer::singleShot(250, this, [this] { ThawAll(); });
         return true;
+    }
+
+    // 目标控件显式声明"滚动刚结束也允许这次点击"（例如模型选择入口：
+    // 用户滚完页面马上点它，入口必须一次就开，不能要求点两下）。
+    static bool HasAncestorFlag(QWidget *w, const char *name)
+    {
+        for (QWidget *p = w; p; p = p->parentWidget()) {
+            if (p->property(name).toBool())
+                return true;
+        }
+        return false;
     }
 
     // 从 w 往上找滚动区，看它的 QScroller 是否正在拖（Dragging/Scrolling）。

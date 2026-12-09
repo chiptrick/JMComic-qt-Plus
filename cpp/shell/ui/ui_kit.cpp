@@ -338,8 +338,10 @@ QSize FlowLayout::minimumSize() const
 
 int FlowLayout::DoLayout(const QRect &rect, bool testOnly) const
 {
-    int x = rect.x();
-    int y = rect.y();
+    // 首行也必须从 contentsMargins 内开始；否则有左边距的流式布局
+    // （模型浮层的筛选 chip）会比同列普通布局靠左，视觉上缩进不一致。
+    int x = rect.x() + contentsMargins().left();
+    int y = rect.y() + contentsMargins().top();
     int lineHeight = 0;
     const QRect eff = rect.adjusted(contentsMargins().left(), contentsMargins().top(),
                                     -contentsMargins().right(), -contentsMargins().bottom());
@@ -736,6 +738,7 @@ SectionHeader::SectionHeader(const QString &title, const QString &hint,
     auto *t = new QLabel(title, this);
     t->setObjectName(QStringLiteral("SectionTitle"));
     t->setWordWrap(true);
+    t->setMinimumWidth(0);
     lay->addWidget(t, 0);
 
     if (!hint.isEmpty()) {
@@ -785,6 +788,8 @@ SettingRow::SettingRow(const QString &title, const QString &desc,
     auto *t = new QLabel(title, this);
     t->setObjectName(QStringLiteral("SettingTitle"));
     t->setWordWrap(true);
+    // 标题也要能被压缩：字重 900 + 12pt 时 4~6 字标题的最小宽会把整行顶出屏幕
+    t->setMinimumWidth(0);
     texts->addWidget(t);
     if (!desc.isEmpty()) {
         auto *d = new QLabel(desc, this);

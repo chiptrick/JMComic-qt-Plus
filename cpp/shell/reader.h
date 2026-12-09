@@ -175,16 +175,28 @@ public:
 
     // ---- 回归入口（合成手势，走与真实事件相同的状态机）----
     void SimulateTap(qreal fx, qreal fy);
+    // 双击放大/还原（真实双击与回归入口共用同一条路径）。
+    // 100% -> 250%，已放大则回到 100%。normalizeTap=false 时不再重置双击锚点。
+    void ToggleZoomAt(const QPointF &localViewportPos);
+    // 回归入口：在指定归一化位置做一次双击（等价两次快速点按）。
+    void SimulateDoubleTap(qreal fx, qreal fy);
     void SimulateSwipe(int dx, int dy, int steps = 8);
     void SimulatePinch(qreal ratio);
     // 走真实 QTouchEvent 投递路径（TouchMerge/TouchSync/TouchSingleMove）
     void RunTouchEventSelfTest();
+    // 回归：在进程内连续模拟快速翻页/缩放（不依赖真实输入注入），统计每步耗时与停顿。
+    void RunStressSelfTest(int steps);
     void RunParitySelfTest();
     // 渐进加载自检（不依赖网络）：用本地目录扮演"第 1 页先到、后面页陆续到、末尾缺页"
     void RunProgressiveSelfTest(const QString &dir);
 
     int PageCount() const { return files_.size(); }
     int CurrentPage() const { return current_ >= 0 ? current_ + 1 : 0; }
+
+private:
+    // 双击判定状态：上一次点按的时间与位置（视口坐标）。跨点按保留。
+    qint64 lastTapMs_ = 0;
+    QPointF lastTapPos_{-1, -1};
 
 signals:
     void PageChanged(int current, int total, const QString &path);
@@ -285,6 +297,12 @@ private:
     QHash<int, QImage> cache_;
     QList<int> cacheOrder_;     // MRU 在前
     qint64 cacheBytes_ = 0;
+    // 显示用缩放缓存：大图每帧在 paint 里做 SmoothTransformation 会把 UI 线程钉住
+    // （96MP 图实测单帧数百 ms）。这里按"页 + 目标像素尺寸"缓存一份预缩放 QPixmap，
+    // 只在尺寸变化/图像更新（解码、超分、换章）时重建。
+    struct DisplayPix { QPixmap pix; QSize size; };
+    QHash<int, DisplayPix> displayCache_;
+    const QPixmap *DisplayPixmapFor(int index, const QImage &img, const QSize &want);
     QHash<int, bool> animFlags_;
 
     QLabel *gifLabel_[2] = {nullptr, nullptr};
