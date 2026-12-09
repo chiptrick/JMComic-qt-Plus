@@ -1,0 +1,96 @@
+// 下拉。旧层的下拉把「索引」落盘而不是数值，配置里看不到真实值；
+// 这里由调用方传 model（[{label, value}]）并对外暴露 value，落盘由调用方决定。
+import QtQuick
+import QtQuick.Controls
+import JmUi
+
+ComboBox {
+    id: control
+
+    // [{label: "10 秒", value: 10}]
+    property var options: []
+    property var value: null
+
+    signal valueChanged(var value)
+
+    implicitHeight: Theme.touchMin
+    font.pixelSize: Theme.fontBody
+    font.family: Theme.fontFamily
+    focusPolicy: Qt.StrongFocus
+
+    textRole: "label"
+    valueRole: "value"
+    model: control.options
+
+    onActivated: function(index) {
+        var v = control.options[index] ? control.options[index].value : null
+        control.value = v
+        control.valueChanged(v)
+    }
+
+    Component.onCompleted: {
+        for (var i = 0; i < options.length; ++i) {
+            if (options[i].value === value) {
+                currentIndex = i
+                break
+            }
+        }
+    }
+
+    background: Rectangle {
+        radius: Theme.radiusMd
+        color: control.enabled ? Theme.surface : Theme.surfaceAlt
+        border.width: 1
+        border.color: control.activeFocus ? Theme.accent : Theme.divider
+    }
+
+    contentItem: AppText {
+        leftPadding: Theme.spaceMd
+        rightPadding: Theme.spaceXl
+        text: control.displayText
+        color: control.enabled ? Theme.text : Theme.textFaint
+    }
+
+    indicator: AppIcon {
+        name: "chevronRight"
+        size: Theme.fontBody
+        color: Theme.textDim
+        rotation: 90
+        x: control.width - width - Theme.spaceMd
+        y: (control.height - height) / 2
+    }
+
+    delegate: ItemDelegate {
+        width: control.width
+        height: Theme.touchMin
+        highlighted: control.highlightedIndex === index
+        contentItem: AppText {
+            text: modelData.label
+            color: highlighted ? Theme.accent : Theme.text
+        }
+        background: Rectangle {
+            color: highlighted ? Theme.surfaceHover : "transparent"
+        }
+    }
+
+    popup: Popup {
+        y: control.height + 2
+        width: control.width
+        implicitHeight: Math.min(contentItem.implicitHeight + 8, 320)
+        padding: 4
+
+        contentItem: ListView {
+            clip: true
+            implicitHeight: contentHeight
+            model: control.popup.visible ? control.delegateModel : null
+            currentIndex: control.highlightedIndex
+        }
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+    }
+}

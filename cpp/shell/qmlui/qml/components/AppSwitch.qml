@@ -1,0 +1,49 @@
+// 开关。旧层的开关命中区 44x24 太窄（用户反馈「开关与文字同一高度」且误触）。
+// 这里命中区固定 44x44，轨道视觉尺寸独立于命中区。
+import QtQuick
+import QtQuick.Controls
+import JmUi
+
+Switch {
+    id: control
+
+    implicitWidth: Theme.touchMin
+    implicitHeight: Theme.touchMin
+    focusPolicy: Qt.StrongFocus
+    hoverEnabled: true
+
+    indicator: Rectangle {
+        implicitWidth: 44
+        implicitHeight: 24
+        x: (control.width - width) / 2
+        y: (control.height - height) / 2
+        radius: height / 2
+        color: control.checked ? Theme.accent : Theme.dividerStrong
+        opacity: control.enabled ? 1 : 0.5
+
+        Rectangle {
+            width: 18
+            height: 18
+            radius: height / 2
+            y: (parent.height - height) / 2
+            x: control.checked ? parent.width - width - 3 : 3
+            color: Theme.surface
+
+            Behavior on x {
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -4
+            radius: height / 2
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.accent
+            visible: control.visualFocus
+        }
+    }
+
+    contentItem: Item {}
+}

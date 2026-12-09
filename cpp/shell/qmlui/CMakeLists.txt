@@ -107,30 +107,21 @@ jm_collect_qml(JM_QML_ROOT "qml")
 jm_collect_qml(JM_QML_COMPONENTS "qml/components")
 jm_collect_qml(JM_QML_PAGES "qml/pages")
 
-# Nav 是单例：页面跳转意图必须全局唯一。
-if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/qml/Nav.qml")
-    set_source_files_properties(qml/Nav.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-endif()
+# 单例：Nav（跳转意图）与 Toasts（消息队列）必须全局唯一。
+foreach(_singleton qml/Nav.qml qml/Toasts.qml)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_singleton}")
+        set_source_files_properties(${_singleton} PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+    endif()
+endforeach()
 
+# 全部 QML 放在同一个模块 JmUi 里：一个 target 只能有一个 qmltypes，
+# 拆成多个模块会撞 "already has a qmltypes file set"。
+# 组件 / 页面按目录组织，类型名全局唯一即可。
 qt_add_qml_module(jmcomic_qml
     URI JmUi
     VERSION 1.0
-    QML_FILES ${JM_QML_ROOT}
+    QML_FILES ${JM_QML_ROOT} ${JM_QML_COMPONENTS} ${JM_QML_PAGES}
 )
-if (JM_QML_COMPONENTS)
-    qt_add_qml_module(jmcomic_qml
-        URI JmUi.Components
-        VERSION 1.0
-        QML_FILES ${JM_QML_COMPONENTS}
-    )
-endif()
-if (JM_QML_PAGES)
-    qt_add_qml_module(jmcomic_qml
-        URI JmUi.Pages
-        VERSION 1.0
-        QML_FILES ${JM_QML_PAGES}
-    )
-endif()
 
 target_include_directories(jmcomic_qml PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
