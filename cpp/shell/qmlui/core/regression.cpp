@@ -218,46 +218,84 @@ void Regression::finish()
 }
 
 // ---------------------------------------------------------------------------
-// 右溢出检查：遍历页面项树，任何可见项的右边界都不得超过页面宽度。
+// 越界检查：遍历页面项树，检查左 / 右 / 下三条边界。
 //
-// 这条断言对应的真实缺陷：在 Column/Row 上写 padding 的同时让子项用
-// width: parent.width，会让子项从左 padding 起排却仍占满全宽，整块卡片
+// 对应的真实缺陷：在 Column/Row 上写 padding 的同时让子项用
+// width: parent.width，子项会从左 padding 起排却仍占满全宽，整块卡片
 // 冲出屏幕右侧（人工看截图才发现的，门禁当时没覆盖）。
-QStringList Regression::overflowOf(QQuickItem *root, int maxDepth) const
+//
+// 跳过规则：
+//   * ListView / GridView：自己排版并裁剪，整棵子树跳过；
+//   * 横向 Flickable（含可双轴滚动）：横向滚动是本职，整棵子树跳过；
+//   * 纵向滚动容器内：只跳过**下边界**检查——内容比页面高是正常的，
+//     但左右越界仍然是缺陷。
+QVariantMap Regression::boundsViolations(QQuickItem *root, int maxDepth) const
 {
-    QStringList out;
+    QStringList leftOver, rightOver, bottomOver;
     if (!root)
-        return out;
+        return {};
 
-    std::function<void(QQuickItem *, int)> walk = [&](QQuickItem *it, int depth) {
-        if (!it || depth > maxDepth || !it->isVisible())
-            return;
+    std::function<void(QQuickItem *, int, bool)> walk =
+        [&](QQuickItem *it, int depth, bool insideVerticalScroller) {
+            if (!it || depth > maxDepth || !it->isVisible())
+                return;
 
-        if (it->width() > 0) {
-            const qreal right = it->mapToItem(root, QPointF(it->width(), 0)).x();
-            if (right > root->width() + 1.0) {
-                out << QStringLiteral("%1[%2] right=%3 > page=%4")
-                           .arg(QString::fromLatin1(it->metaObject()->className()),
-                                it->objectName().isEmpty() ? QStringLiteral("-") : it->objectName())
-                           .arg(right, 0, 'f', 1)
-                           .arg(root->width(), 0, 'f', 1);
+            const QByteArray cls = it->metaObject()->className();
+            // 自己排版并裁剪的视图：整棵子树跳过
+            if (cls.startsWith("QQuickListView") || cls.startsWith("QQuickGridView"))
+                return;
+
+            // 显式豁免（例如 Skeleton 的微光条会故意从左侧移入）
+            if (it->property("regressIgnore").toBool())
+                return;
+
+            const bool isFlick = cls.startsWith("QQuickFlickable");
+            // Flickable.AutoFlickDirection=0, Horizontal=1, Vertical=2, Both=3
+            const int dir = isFlick ? it->property("flickableDirection").toInt() : 0;
+            if (isFlick && (dir == 1 || dir == 3))
+                return;   // 能横向滚动：内容越界是设计
+            // Auto（0）在我们的页面里都是纵向滚动（contentWidth == width），
+            // 内容比页面高是正常的；左右检查不受影响，仍然会查。
+            const bool verticalScroll =
+                insideVerticalScroller || (isFlick && (dir == 0 || dir == 2));
+
+            const QPointF topLeft = it->mapToItem(root, QPointF(0, 0));
+            const QPointF bottomRight =
+                it->mapToItem(root, QPointF(it->width(), it->height()));
+
+            const QString who = QStringLiteral("%1[%2]")
+                                    .arg(QString::fromLatin1(cls),
+                                         it->objectName().isEmpty() ? QStringLiteral("-")
+                                                                    : it->objectName());
+
+            if (it->width() > 0) {
+                if (topLeft.x() < -1.0)
+                    leftOver << QStringLiteral("%1 left=%2 < 0")
+                                    .arg(who)
+                                    .arg(topLeft.x(), 0, 'f', 1);
+                if (bottomRight.x() > root->width() + 1.0)
+                    rightOver << QStringLiteral("%1 right=%2 > page=%3")
+                                     .arg(who)
+                                     .arg(bottomRight.x(), 0, 'f', 1)
+                                     .arg(root->width(), 0, 'f', 1);
             }
-        }
+            if (it->height() > 0 && !verticalScroll
+                && bottomRight.y() > root->height() + 1.0)
+                bottomOver << QStringLiteral("%1 bottom=%2 > page=%3")
+                                  .arg(who)
+                                  .arg(bottomRight.y(), 0, 'f', 1)
+                                  .arg(root->height(), 0, 'f', 1);
 
-        const QByteArray cls = it->metaObject()->className();
-        // 自己排版并裁剪的视图：内容本来就会超出视口
-        if (cls.startsWith("QQuickListView") || cls.startsWith("QQuickGridView"))
-            return;
-        // 横向 Flickable：横向滚动是它的本职
-        if (cls.startsWith("QQuickFlickable")
-            && it->property("flickableDirection").toInt() == 1)
-            return;
+            const auto kids = it->childItems();
+            for (QQuickItem *k : kids)
+                walk(k, depth + 1, verticalScroll);
+        };
 
-        const auto kids = it->childItems();
-        for (QQuickItem *k : kids)
-            walk(k, depth + 1);
-    };
+    walk(root, 0, false);
 
-    walk(root, 0);
+    QVariantMap out;
+    out.insert(QStringLiteral("left"), leftOver);
+    out.insert(QStringLiteral("right"), rightOver);
+    out.insert(QStringLiteral("bottom"), bottomOver);
     return out;
 }

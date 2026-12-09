@@ -155,13 +155,22 @@ Item {
                               "页面 " + id + " 实例化无 QML 错误",
                               "无 QML 错误", warn)
 
-                // 右溢出：任何可见项的右边界都不得超过页面宽度
+                // 越界：左/右/下三条边界分别断言（下边界跳过纵向滚动容器）
                 var item = host.currentPageItem()
-                var over = item ? Regress.overflowOf(item, 24) : []
-                Regress.check(over.length === 0,
+                var b = item ? Regress.boundsViolations(item, 24)
+                             : ({ left: [], right: [], bottom: [] })
+                Regress.check(b.right.length === 0,
                               "页面 " + id + " 无右溢出",
                               "无超出页面右边界的项",
-                              over.length === 0 ? "无" : over.join("; "))
+                              b.right.length === 0 ? "无" : b.right.join("; "))
+                Regress.check(b.left.length === 0,
+                              "页面 " + id + " 无左溢出",
+                              "无左边界小于 0 的项",
+                              b.left.length === 0 ? "无" : b.left.join("; "))
+                Regress.check(b.bottom.length === 0,
+                              "页面 " + id + " 无下溢出",
+                              "无超出页面下边界的项（纵向滚动容器除外）",
+                              b.bottom.length === 0 ? "无" : b.bottom.join("; "))
             }
         }
     }

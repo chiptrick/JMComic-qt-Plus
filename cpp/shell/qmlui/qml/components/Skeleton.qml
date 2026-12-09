@@ -11,7 +11,9 @@ Rectangle {
     radius: Theme.radiusSm
     clip: true
 
+    // 微光条按设计从左侧移入，越界检查对它豁免
     Rectangle {
+        property bool regressIgnore: true
         width: parent.width * 0.6
         height: parent.height
         gradient: Gradient {
