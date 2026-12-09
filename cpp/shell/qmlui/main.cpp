@@ -14,14 +14,20 @@
 #include "cover_provider.h"
 #include "core/appcontext.h"
 #include "core/theme.h"
+#include "core/vm_about.h"
 #include "core/vm_app.h"
+#include "core/vm_category.h"
+#include "core/vm_comments.h"
 #include "core/vm_comicactions.h"
 #include "core/vm_detail.h"
 #include "core/vm_downloads.h"
 #include "core/vm_library.h"
+#include "core/vm_nas.h"
+#include "core/vm_proxy.h"
 #include "core/vm_home.h"
 #include "core/vm_reader.h"
 #include "core/vm_search.h"
+#include "core/vm_sr.h"
 #include "core/vm_settings.h"
 #include "data_migrator.h"
 #include "proxy_config.h"
@@ -43,6 +49,12 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Downloads", &DownloadsVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Library", &LibraryVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Settings", &SettingsVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Proxy", &ProxyVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Sr", &SrVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Category", &CategoryVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Comments", &CommentsVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "Nas", &NasVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "About", &AboutVm::I());
 }
 
 }  // namespace

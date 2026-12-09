@@ -11,6 +11,10 @@ Item {
     property string pageTitle: qsTr("搜索")
 
     Component.onCompleted: {
+        if (params && params.keyword) {
+            field.text = params.keyword
+            Search.search(params.keyword)
+        }
         if (params && params.autoFocus)
             field.forceActiveFocus()
     }

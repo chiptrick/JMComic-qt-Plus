@@ -107,6 +107,18 @@ set(JM_QMLUI_SOURCES
     core/vm_library.cpp
     core/vm_settings.h
     core/vm_settings.cpp
+    core/vm_proxy.h
+    core/vm_proxy.cpp
+    core/vm_sr.h
+    core/vm_sr.cpp
+    core/vm_category.h
+    core/vm_category.cpp
+    core/vm_comments.h
+    core/vm_comments.cpp
+    core/vm_nas.h
+    core/vm_nas.cpp
+    core/vm_about.h
+    core/vm_about.cpp
     core/vm_reader.h
     core/vm_reader.cpp
 )

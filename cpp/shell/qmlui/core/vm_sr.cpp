@@ -1,0 +1,215 @@
+#include "vm_sr.h"
+
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
+
+#include "sr_engine.h"
+#include "sr_plugin.h"
+
+namespace {
+
+// 后端偏好取值（与 SrEngine::BackendPref 的规范化值一致）
+QVariantList BackendOptions()
+{
+    return {
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("自动")},
+                    {QStringLiteral("value"), QStringLiteral("auto")}},
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("CPU（ONNX Runtime）")},
+                    {QStringLiteral("value"), QStringLiteral("cpu")}},
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("QNN（NPU）")},
+                    {QStringLiteral("value"), QStringLiteral("qnn")}},
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("Vulkan（GPU）")},
+                    {QStringLiteral("value"), QStringLiteral("vulkan")}},
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("OpenVINO NPU")},
+                    {QStringLiteral("value"), QStringLiteral("ov-npu")}},
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("OpenVINO XPU")},
+                    {QStringLiteral("value"), QStringLiteral("xpu")}},
+    };
+}
+
+}  // namespace
+
+SrVm &SrVm::I()
+{
+    static SrVm vm;
+    return vm;
+}
+
+SrVm::SrVm()
+{
+    backends_ = BackendOptions();
+    Rebuild();
+}
+
+void SrVm::Rebuild()
+{
+    models_.clear();
+    const QVector<SrEngine::ModelInfo> cat = SrEngine::Catalog();
+    for (const SrEngine::ModelInfo &m : cat) {
+        models_.append(QVariantMap{
+            {QStringLiteral("name"), m.name},
+            {QStringLiteral("file"), m.file},
+            {QStringLiteral("arch"), m.arch},
+            {QStringLiteral("scale"), m.scale},
+            {QStringLiteral("denoise"), m.denoise},
+            {QStringLiteral("tile"), m.tile},
+            {QStringLiteral("note"), m.note},
+            {QStringLiteral("installed"), m.installed},
+        });
+    }
+
+    packages_.clear();
+    const QHash<QString, SrPlugin::StatusEntry> snap = SrPlugin::StatusSnapshot();
+    const QVector<SrPlugin::Package> pkgs = SrPlugin::Catalog(cat);
+    for (const SrPlugin::Package &p : pkgs) {
+        const auto it = snap.constFind(p.file);
+        const QString state = it != snap.constEnd() && it->state != QLatin1String("idle")
+                                  ? it->state
+                                  : (p.installed ? QStringLiteral("installed")
+                                                 : QStringLiteral("not_installed"));
+        const int progress = it != snap.constEnd() ? it->progress : -1;
+        packages_.append(QVariantMap{
+            {QStringLiteral("file"), p.file},
+            {QStringLiteral("name"), p.name},
+            {QStringLiteral("arch"), p.arch},
+            {QStringLiteral("scale"), p.scale},
+            {QStringLiteral("denoise"), p.denoise},
+            {QStringLiteral("sha256"), p.sha256},
+            {QStringLiteral("installed"), p.installed},
+            {QStringLiteral("inPluginDir"), p.inPluginDir},
+            {QStringLiteral("state"), state},
+            {QStringLiteral("progress"), progress},
+            {QStringLiteral("error"), p.error},
+        });
+    }
+
+    currentModel_ = SrEngine::CurrentModel();
+    backendPref_ = SrEngine::BackendPref();
+    backendName_ = SrEngine::BackendName();
+    backendLabel_ = SrEngine::BackendLabel();
+    backendDetail_ = SrEngine::BackendDetail();
+    tilePref_ = SrEngine::TilePreference();
+    tileForModel_ = SrEngine::TileForCurrentModel();
+    // LightStatus 是轻量接口；Available()/Status() 会同步建会话（可能卡数秒），不用。
+    status_ = SrEngine::LightStatus();
+    anyActive_ = SrPlugin::AnyActive();
+
+    emit changed();
+}
+
+void SrVm::refresh()
+{
+    Rebuild();
+}
+
+bool SrVm::selectModel(const QString &name)
+{
+    if (!SrEngine::SetModel(name)) {
+        emit toast(QStringLiteral("模型不可用：%1").arg(name), QStringLiteral("danger"));
+        return false;
+    }
+    Rebuild();
+    emit toast(QStringLiteral("已切换模型：%1").arg(name), QStringLiteral("success"));
+    return true;
+}
+
+bool SrVm::setBackend(const QString &pref)
+{
+    if (!SrEngine::SetBackendPreference(pref, true)) {
+        emit toast(QStringLiteral("后端不可用：%1").arg(pref), QStringLiteral("danger"));
+        return false;
+    }
+    Rebuild();
+    return true;
+}
+
+bool SrVm::setTile(int tile)
+{
+    if (!SrEngine::SetTilePreference(tile)) {
+        emit toast(QStringLiteral("Tile 设置未生效"), QStringLiteral("danger"));
+        return false;
+    }
+    Rebuild();
+    return true;
+}
+
+void SrVm::installPackage(const QString &fileOrName)
+{
+    if (busy_)
+        return;
+    busy_ = true;
+    emit stateChanged();
+
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, fileOrName] {
+        const bool ok = watcher->result();
+        watcher->deleteLater();
+        busy_ = false;
+        Rebuild();
+        emit stateChanged();
+        emit toast(ok ? QStringLiteral("模型包已安装：%1").arg(fileOrName)
+                      : QStringLiteral("安装失败：%1").arg(fileOrName),
+                   ok ? QStringLiteral("success") : QStringLiteral("danger"));
+    });
+
+    // 进度回调在 worker 线程里触发，用 queued 调用回主线程刷新界面
+    watcher->setFuture(QtConcurrent::run([this, fileOrName] {
+        QString err;
+        return SrPlugin::Install(
+            fileOrName,
+            [this](qint64 done, qint64 total) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, done, total] {
+                        Q_UNUSED(done)
+                        Q_UNUSED(total)
+                        // 进度细节由 poll() 读 StatusSnapshot 呈现，这里只触发一次刷新
+                        emit stateChanged();
+                    },
+                    Qt::QueuedConnection);
+            },
+            [] { return false; }, &err);
+    }));
+}
+
+void SrVm::uninstallPackage(const QString &fileOrName, bool alsoBundled)
+{
+    if (busy_)
+        return;
+    busy_ = true;
+    emit stateChanged();
+
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, fileOrName] {
+        const bool ok = watcher->result();
+        watcher->deleteLater();
+        busy_ = false;
+        Rebuild();
+        emit stateChanged();
+        emit toast(ok ? QStringLiteral("已卸载：%1").arg(fileOrName)
+                      : QStringLiteral("卸载失败：%1").arg(fileOrName),
+                   ok ? QStringLiteral("text") : QStringLiteral("danger"));
+    });
+    watcher->setFuture(QtConcurrent::run([fileOrName, alsoBundled] {
+        QString err;
+        return SrPlugin::Uninstall(fileOrName, alsoBundled, &err);
+    }));
+}
+
+void SrVm::refreshManifest()
+{
+    QString err;
+    const bool ok = SrPlugin::RefreshManifest(&err);
+    Rebuild();
+    emit toast(ok ? QStringLiteral("模型清单已刷新")
+                  : QStringLiteral("清单刷新失败：%1").arg(err),
+               ok ? QStringLiteral("success") : QStringLiteral("danger"));
+}
+
+void SrVm::poll()
+{
+    if (!SrPlugin::AnyActive() && !anyActive_)
+        return;
+    Rebuild();
+    emit stateChanged();
+}
