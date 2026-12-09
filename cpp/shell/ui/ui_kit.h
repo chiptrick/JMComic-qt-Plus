@@ -39,10 +39,8 @@ QIcon Icon(Name n, int px, const QColor &color);
 }  // namespace Glyph
 
 // ---------------------------------------------------------------- 占位封面
-namespace CoverArt {
-// 无网络时的封面：按标题哈希生成稳定配色的渐变块 + 首字，避免出现一排灰块。
-QPixmap Render(const QString &title, const QSize &size, int seed);
-}  // namespace CoverArt
+// 实现已抽到 cover_art.h（内核侧）：CoverCache 也要用它，而内核不能依赖本页。
+#include "cover_art.h"
 
 // ---------------------------------------------------------------- 卡片绘制
 // 卡片在"独立控件"和"QListView delegate"两种场景下必须长得一模一样，

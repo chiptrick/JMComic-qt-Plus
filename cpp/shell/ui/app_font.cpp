@@ -4,7 +4,7 @@
 #include "data_migrator.h"
 
 #include <QAbstractNativeEventFilter>
-#include <QApplication>
+#include <QGuiApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QFontDatabase>
@@ -434,7 +434,8 @@ void AppFont::ApplyNow()
         return;   // 没有任何变化：不重刷界面，也不发信号
     }
     // QFont 变化会触发 ApplicationFontChange，各控件自行重排；这里只负责"设进去"。
-    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance()))
+    // 用 QGuiApplication 而不是 QApplication：新页面层不链接 Widgets。
+    if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
         app->setFont(font);
     applied_ = font;
     appliedKey_ = sig;

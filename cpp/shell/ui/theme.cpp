@@ -1,6 +1,7 @@
 #include "theme.h"
 
 #include "app_font.h"
+#include "cover_provider.h"
 
 #include <QApplication>
 #include <QDir>
@@ -300,6 +301,9 @@ void UiTheme::Apply(const QString &name)
         lastScale_ = UiStyle::FontScale();
         lastWeightRatio_ = weightRatio;
     }
+    // 封面占位色跟随主题：CoverProvider 不再自己读主题（内核不能依赖页面层），
+    // 由这里在主线程注入。
+    CoverProvider::I().SetPlaceholderColor(t_.surface);
     emit Changed();
 }
 

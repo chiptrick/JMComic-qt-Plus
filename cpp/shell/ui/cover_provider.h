@@ -36,6 +36,10 @@ public:
     // 主线程接口：让 QML 显示前先把图拉进 LRU（SetComics 后批量调用）
     void Prime(const QString &key, const QString &title, const QString &url, int w, int h);
 
+    // 占位底色由宿主在主线程注入：内核不再依赖页面层的主题对象
+    //（Request 在 QML 加载线程跑，渲染线程不读主题）。
+    void SetPlaceholderColor(const QColor &c);
+
 private:
     explicit CoverProvider();
 

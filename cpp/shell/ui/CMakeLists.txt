@@ -65,6 +65,8 @@ qt_add_executable(jmcomic_ui
     ui_prefs.cpp
     search_history.cpp
     cover_cache.cpp
+    cover_art.cpp
+    cover_art.h
     cover_provider.cpp
     comic_view.cpp
     ui_pages_extra.cpp

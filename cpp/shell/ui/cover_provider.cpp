@@ -6,7 +6,6 @@
 
 #include "cover_cache.h"
 #include "models.h"
-#include "theme.h"
 
 namespace {
 
@@ -48,11 +47,18 @@ CoverProvider &CoverProvider::I()
 
 CoverProvider::CoverProvider()
 {
-    // 占位底色在主线程快照一次（Request 在 QML 加载线程跑，不能读 UiTheme）
-    placeholder_ = UiTheme::I().Tokens().surface;
+    // 占位底色由宿主注入（见 SetPlaceholderColor）；默认取深色 surface，
+    // 保证宿主忘了设置时也不会出现纯黑/纯白闪烁。
+    placeholder_ = QColor(0x31, 0x36, 0x3B);
     // 网络封面到货（CoverCache::Insert 后 emit Loaded，主线程）→ 转进 LRU
     connect(&CoverCache::I(), &CoverCache::Loaded,
             this, &CoverProvider::OnNetworkLoaded);
+}
+
+void CoverProvider::SetPlaceholderColor(const QColor &c)
+{
+    QMutexLocker lock(&mutex_);
+    placeholder_ = c;
 }
 
 QQuickImageProvider *CoverProvider::MakeShell()

@@ -1,0 +1,168 @@
+// 设计令牌：新页面层唯一的视觉来源。
+//
+// 旧页面层是「C++ UiTokens + 基座 QSS 字面量 + 642 行 C++ 覆盖层 + 26 处内联
+// setStyleSheet」四层并存，同一个主色在 qss 里出现 24 次，改一处要同步多处；
+// 自绘控件里还写死了只对深色成立的颜色（浅色主题下描边直接不可见）。
+// 这里把颜色 / 间距 / 圆角 / 字号 / 动效时长收敛成一个 QObject 单例，QML 只读它，
+// 不允许任何组件自带颜色字面量。
+#pragma once
+
+#include <QColor>
+#include <QObject>
+#include <QString>
+
+class Theme : public QObject
+{
+    Q_OBJECT
+
+    // 模式与强调色（写盘到 ui.ini [ui]，与旧层的 "theme" 键兼容）
+    Q_PROPERTY(QString mode READ mode WRITE setMode NOTIFY changed)
+    Q_PROPERTY(bool dark READ dark NOTIFY changed)
+    Q_PROPERTY(QString accentName READ accentName WRITE setAccentName NOTIFY changed)
+    Q_PROPERTY(QString themeName READ themeName NOTIFY changed)
+    Q_PROPERTY(qreal fontScale READ fontScale WRITE setFontScale NOTIFY changed)
+    Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
+
+    // 颜色
+    Q_PROPERTY(QColor bg READ bg NOTIFY changed)
+    Q_PROPERTY(QColor bgAlt READ bgAlt NOTIFY changed)
+    Q_PROPERTY(QColor surface READ surface NOTIFY changed)
+    Q_PROPERTY(QColor surfaceAlt READ surfaceAlt NOTIFY changed)
+    Q_PROPERTY(QColor surfaceHover READ surfaceHover NOTIFY changed)
+    Q_PROPERTY(QColor overlay READ overlay NOTIFY changed)
+    Q_PROPERTY(QColor text READ text NOTIFY changed)
+    Q_PROPERTY(QColor textDim READ textDim NOTIFY changed)
+    Q_PROPERTY(QColor textFaint READ textFaint NOTIFY changed)
+    Q_PROPERTY(QColor onAccent READ onAccent NOTIFY changed)
+    Q_PROPERTY(QColor divider READ divider NOTIFY changed)
+    Q_PROPERTY(QColor dividerStrong READ dividerStrong NOTIFY changed)
+    Q_PROPERTY(QColor accent READ accent NOTIFY changed)
+    Q_PROPERTY(QColor accentHover READ accentHover NOTIFY changed)
+    Q_PROPERTY(QColor accentSoft READ accentSoft NOTIFY changed)
+    Q_PROPERTY(QColor danger READ danger NOTIFY changed)
+    Q_PROPERTY(QColor dangerSoft READ dangerSoft NOTIFY changed)
+    Q_PROPERTY(QColor success READ success NOTIFY changed)
+    Q_PROPERTY(QColor warning READ warning NOTIFY changed)
+    Q_PROPERTY(QColor info READ info NOTIFY changed)
+    Q_PROPERTY(QColor scrim READ scrim NOTIFY changed)
+    Q_PROPERTY(QColor shadow READ shadow NOTIFY changed)
+
+    // 间距（4 的倍数）
+    Q_PROPERTY(int spaceXs READ spaceXs CONSTANT)
+    Q_PROPERTY(int spaceSm READ spaceSm CONSTANT)
+    Q_PROPERTY(int spaceMd READ spaceMd CONSTANT)
+    Q_PROPERTY(int spaceLg READ spaceLg CONSTANT)
+    Q_PROPERTY(int spaceXl READ spaceXl CONSTANT)
+    Q_PROPERTY(int spaceXxl READ spaceXxl CONSTANT)
+
+    // 圆角
+    Q_PROPERTY(int radiusSm READ radiusSm CONSTANT)
+    Q_PROPERTY(int radiusMd READ radiusMd CONSTANT)
+    Q_PROPERTY(int radiusLg READ radiusLg CONSTANT)
+
+    // 字号（已乘 fontScale）
+    Q_PROPERTY(int fontCaption READ fontCaption NOTIFY changed)
+    Q_PROPERTY(int fontBody READ fontBody NOTIFY changed)
+    Q_PROPERTY(int fontSubtitle READ fontSubtitle NOTIFY changed)
+    Q_PROPERTY(int fontTitle READ fontTitle NOTIFY changed)
+    Q_PROPERTY(int fontDisplay READ fontDisplay NOTIFY changed)
+
+    // 动效时长（对齐 ui/motion.*：120 / 180 / 240）
+    Q_PROPERTY(int durationFast READ durationFast CONSTANT)
+    Q_PROPERTY(int durationBase READ durationBase CONSTANT)
+    Q_PROPERTY(int durationSlow READ durationSlow CONSTANT)
+
+    // 触控命中区下限（dp）：旧层 PolishHitTargets 强制 44dp，新层统一遵守
+    Q_PROPERTY(int touchMin READ touchMin CONSTANT)
+
+public:
+    static Theme &I();
+
+    // 读盘 + 跟随系统深浅色 + 跟随 AppFont；必须在 QML 引擎加载前调用
+    void Init();
+
+    QString mode() const { return mode_; }
+    bool dark() const { return dark_; }
+    QString accentName() const { return accentName_; }
+    QString themeName() const;
+    qreal fontScale() const { return fontScale_; }
+    QString fontFamily() const { return fontFamily_; }
+
+    void setMode(const QString &mode);
+    void setAccentName(const QString &name);
+    void setFontScale(qreal scale);
+
+    // 旧层兼容：接受 "dark_orange" / "light_teal" 这类名字
+    Q_INVOKABLE void applyThemeName(const QString &name);
+    // 供 QML 做透明度派生，避免组件里自己写 rgba 字面量
+    Q_INVOKABLE QColor withAlpha(const QColor &c, qreal alpha) const;
+
+    QColor bg() const { return bg_; }
+    QColor bgAlt() const { return bgAlt_; }
+    QColor surface() const { return surface_; }
+    QColor surfaceAlt() const { return surfaceAlt_; }
+    QColor surfaceHover() const { return surfaceHover_; }
+    QColor overlay() const { return overlay_; }
+    QColor text() const { return text_; }
+    QColor textDim() const { return textDim_; }
+    QColor textFaint() const { return textFaint_; }
+    QColor onAccent() const { return onAccent_; }
+    QColor divider() const { return divider_; }
+    QColor dividerStrong() const { return dividerStrong_; }
+    QColor accent() const { return accent_; }
+    QColor accentHover() const { return accentHover_; }
+    QColor accentSoft() const { return accentSoft_; }
+    QColor danger() const { return danger_; }
+    QColor dangerSoft() const { return dangerSoft_; }
+    QColor success() const { return success_; }
+    QColor warning() const { return warning_; }
+    QColor info() const { return info_; }
+    QColor scrim() const { return scrim_; }
+    QColor shadow() const { return shadow_; }
+
+    int spaceXs() const { return 4; }
+    int spaceSm() const { return 8; }
+    int spaceMd() const { return 12; }
+    int spaceLg() const { return 16; }
+    int spaceXl() const { return 24; }
+    int spaceXxl() const { return 32; }
+
+    int radiusSm() const { return 4; }
+    int radiusMd() const { return 8; }
+    int radiusLg() const { return 12; }
+
+    int fontCaption() const { return scaled(12); }
+    int fontBody() const { return scaled(14); }
+    int fontSubtitle() const { return scaled(16); }
+    int fontTitle() const { return scaled(20); }
+    int fontDisplay() const { return scaled(24); }
+
+    int durationFast() const { return 120; }
+    int durationBase() const { return 180; }
+    int durationSlow() const { return 240; }
+
+    int touchMin() const { return 44; }
+
+signals:
+    void changed();
+
+private:
+    Theme() = default;
+    void Rebuild();
+    void Persist() const;
+    int scaled(int px) const;
+    void SyncSystemScheme();
+
+    QString mode_ = QStringLiteral("system");
+    QString accentName_ = QStringLiteral("orange");
+    bool dark_ = true;
+    qreal fontScale_ = 1.0;
+    QString fontFamily_;
+
+    QColor bg_, bgAlt_, surface_, surfaceAlt_, surfaceHover_, overlay_;
+    QColor text_, textDim_, textFaint_, onAccent_;
+    QColor divider_, dividerStrong_;
+    QColor accent_, accentHover_, accentSoft_;
+    QColor danger_, dangerSoft_, success_, warning_, info_;
+    QColor scrim_, shadow_;
+};

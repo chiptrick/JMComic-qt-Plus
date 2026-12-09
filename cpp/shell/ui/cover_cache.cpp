@@ -21,8 +21,8 @@
 
 #include "../jm_webp.h"
 #include "cache_path.h"
+#include "cover_art.h"
 #include "proxy_config.h"
-#include "ui_kit.h"
 
 CoverCache &CoverCache::I()
 {
