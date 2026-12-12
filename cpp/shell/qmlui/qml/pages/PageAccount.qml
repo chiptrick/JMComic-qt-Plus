@@ -71,7 +71,12 @@ Item {
         // ------------------------------------------------------ 未登录
         AppCard {
             width: parent.width
-            visible: !App.loggedIn
+            opacity: !App.loggedIn ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             height: loginCol.implicitHeight + Theme.spaceLg * 2
 
             Column {

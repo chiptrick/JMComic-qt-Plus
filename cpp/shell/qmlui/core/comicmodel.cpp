@@ -108,6 +108,23 @@ QHash<int, QByteArray> ComicListModel::roleNames() const
 
 void ComicListModel::setComics(const QVector<Comic> &comics)
 {
+    // 同数量优先原地 dataChanged：刷新/切分类时委托不重建，入场动效不被打断。
+    if (items_.size() == comics.size() && !items_.isEmpty()) {
+        items_ = comics;
+        emit dataChanged(index(0), index(items_.size() - 1));
+        return;
+    }
+    if (items_.isEmpty() && !comics.isEmpty()) {
+        beginInsertRows(QModelIndex(), 0, comics.size() - 1);
+        items_ = comics;
+        endInsertRows();
+        emit countChanged();
+        return;
+    }
+    if (comics.isEmpty()) {
+        clear();
+        return;
+    }
     beginResetModel();
     items_ = comics;
     endResetModel();
@@ -128,9 +145,9 @@ void ComicListModel::clear()
 {
     if (items_.isEmpty())
         return;
-    beginResetModel();
+    beginRemoveRows(QModelIndex(), 0, items_.size() - 1);
     items_.clear();
-    endResetModel();
+    endRemoveRows();
     emit countChanged();
 }
 

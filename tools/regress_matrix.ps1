@@ -47,16 +47,25 @@ $runs += [pscustomobject]@{
     Extra = @()
     Env = @{ JM_REDUCED_MOTION = "1" }
 }
+$runs += [pscustomobject]@{
+    Label = "1280x800 JM_LOW_PERF=1"
+    Size = "1280x800"
+    Extra = @()
+    Env = @{ JM_LOW_PERF = "1" }
+}
 
 $bad = @()
 foreach ($r in $runs) {
     Write-Host "== --regress --size $($r.Size) $($r.Label) =="
-    $hadReduced = Test-Path Env:JM_REDUCED_MOTION
-    $oldReduced = $env:JM_REDUCED_MOTION
-    if ($r.Env.ContainsKey("JM_REDUCED_MOTION")) {
-        $env:JM_REDUCED_MOTION = $r.Env["JM_REDUCED_MOTION"]
-    } else {
-        Remove-Item Env:JM_REDUCED_MOTION -ErrorAction SilentlyContinue
+    $envNames = @("JM_REDUCED_MOTION", "JM_LOW_PERF")
+    $saved = @{}
+    foreach ($n in $envNames) {
+        $saved[$n] = [System.Environment]::GetEnvironmentVariable($n, "Process")
+        if ($r.Env.ContainsKey($n)) {
+            [System.Environment]::SetEnvironmentVariable($n, $r.Env[$n], "Process")
+        } else {
+            [System.Environment]::SetEnvironmentVariable($n, $null, "Process")
+        }
     }
     try {
         $runArgs = @("--regress", "--size", $r.Size) + $r.Extra
@@ -64,10 +73,8 @@ foreach ($r in $runs) {
                            -WorkingDirectory $repo -NoNewWindow -PassThru -Wait
         if ($p.ExitCode -ne 0) { $bad += "$($r.Label) (exit=$($p.ExitCode))" }
     } finally {
-        if ($hadReduced) {
-            $env:JM_REDUCED_MOTION = $oldReduced
-        } else {
-            Remove-Item Env:JM_REDUCED_MOTION -ErrorAction SilentlyContinue
+        foreach ($n in $envNames) {
+            [System.Environment]::SetEnvironmentVariable($n, $saved[$n], "Process")
         }
     }
 }
@@ -75,5 +82,5 @@ if ($bad.Count -gt 0) {
     Write-Host "FAIL: $($bad -join ', ')" -ForegroundColor Red
     exit 1
 }
-Write-Host "OK: $($runs.Count) 次回归（6 视口 + --no-anim + 减少动效）全部 exit 0" -ForegroundColor Green
+Write-Host "OK: $($runs.Count) 次回归（6 视口 + --no-anim + 减少动效 + 低性能档）全部 exit 0" -ForegroundColor Green
 exit 0

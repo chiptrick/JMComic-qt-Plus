@@ -17,6 +17,8 @@ QtObject {
     property string currentPage: ""
     property var currentParams: ({})
     property int depth: 0
+    // StackView 是否正在过渡：AppShell 维护，页面/回归可据此避免连点。
+    property bool busy: false
     // 顶层页签 id，用于高亮侧栏/底栏
     property string activeTab: "home"
 

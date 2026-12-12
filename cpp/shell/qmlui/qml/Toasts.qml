@@ -1,40 +1,62 @@
 // Toast 管理（单例）：全应用唯一的一条消息通道。
 //
-// 旧层 Toast 是单例式「新 Toast 顶掉旧的」，且没有关闭按钮、没有撤销、没有操作按钮。
-// 这里支持队列、主动关闭与一个可选操作按钮（用于「撤销」）。
+// 用 ListModel 按 id 增量 append/remove：已有 Toast 的 delegate 与计时器不会
+// 因为新增/关闭一条而被整体重建，剩余停留时间保持不变。
 pragma Singleton
 import QtQuick
-import JmUi
 
 QtObject {
     id: root
 
-    property var items: []
+    property ListModel model: ListModel {}
+    // 操作回调不能塞进 ListModel（QVariant 不保存 JS 函数），按 id 单独存。
+    property var actions: ({})
 
-    signal changed
+    readonly property ListModel list: model
 
     function show(text, opts) {
         var o = opts || {}
-        var item = {
-            id: Date.now() + Math.floor(Math.random() * 1000),
+        var id = Date.now() + Math.floor(Math.random() * 1000)
+        if (o.onAction)
+            root.actions[id] = o.onAction
+        model.append({
+            id: id,
             text: text,
             tone: o.tone || "text",          // text | danger | success
             actionText: o.actionText || "",
-            onAction: o.onAction || null,
             duration: o.duration !== undefined ? o.duration : 3200
+        })
+        return id
+    }
+
+    function has(id) {
+        for (var i = 0; i < model.count; ++i) {
+            if (String(model.get(i).id) === String(id))
+                return true
         }
-        root.items = root.items.concat([item])
-        root.changed()
-        return item.id
+        return false
     }
 
     function dismiss(id) {
-        root.items = root.items.filter(function(i) { return i.id !== id })
-        root.changed()
+        for (var i = 0; i < model.count; ++i) {
+            if (String(model.get(i).id) === String(id)) {
+                model.remove(i)
+                break
+            }
+        }
+        if (root.actions[id] !== undefined)
+            delete root.actions[id]
     }
 
     function clear() {
-        root.items = []
-        root.changed()
+        while (model.count > 0)
+            model.remove(0)
+        root.actions = ({})
+    }
+
+    function invokeAction(id) {
+        var fn = root.actions[id]
+        if (typeof fn === "function")
+            fn()
     }
 }

@@ -226,3 +226,8 @@ cpp/shell/qmlui/dist/
 tests/android/_artifacts/
 
 tests/desktop/_artifacts/
+
+# ---- 本机测试产物（截图 / 日志 / 生成测试数据），不入库 ----
+logs/
+tools/e2e/testdata/
+waifu2x_cunet_up2x_denoise3.onnx/

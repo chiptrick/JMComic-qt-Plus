@@ -268,14 +268,22 @@ Item {
                         height: 6
                         radius: 3
                         color: Theme.dividerStrong
-                        visible: BatchSr.totalCount > 0
-
+                        opacity: BatchSr.totalCount > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         Rectangle {
                             width: parent.width * (BatchSr.doneCount + BatchSr.failedCount)
                                    / Math.max(1, BatchSr.totalCount)
                             height: parent.height
                             radius: parent.radius
                             color: BatchSr.failedCount > 0 ? Theme.warning : Theme.accent
+                            Behavior on width {
+                                enabled: Theme.motionEnabled
+                                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                            }
                         }
                     }
 
@@ -349,7 +357,12 @@ Item {
 
             EmptyState {
                 width: parent.width
-                visible: BatchSr.totalCount === 0
+                opacity: BatchSr.totalCount === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 iconName: "folder"
                 title: qsTr("还没有图片")
                 description: qsTr("选一个本地目录，这里会按文件名列出里面的图片。")
@@ -358,8 +371,12 @@ Item {
             AppCard {
                 width: parent.width
                 height: Math.min(itemList.contentHeight, 420) + Theme.spaceLg * 2
-                visible: BatchSr.totalCount > 0
-
+                opacity: BatchSr.totalCount > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 ListView {
                     id: itemList
                     anchors.fill: parent
@@ -397,6 +414,12 @@ Item {
                         }
                     }
                 }
+                AppScrollBar {
+                    anchors.fill: itemList
+                    target: itemList
+                    horizontal: false
+                }
+
             }
         }
     }

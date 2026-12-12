@@ -16,8 +16,10 @@ ComicActions::ComicActions()
     if (!api)
         return;
 
-    connect(api, &JmApi::FavoriteAddReady, this, [this](bool ok, const QString &err) {
-        pending_.clear();
+    connect(api, &JmApi::FavoriteAddReady, this,
+            [this](bool ok, const QString &albumId, const QString &err) {
+        // 只释放本作品：并发收藏另一本时不能被一次响应整体放行。
+        pending_.remove(albumId);
         if (ok) {
             emit toast(QStringLiteral("已加入收藏"), QStringLiteral("success"));
             // 收藏数会变：刷新一次列表校准

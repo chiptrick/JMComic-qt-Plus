@@ -9,6 +9,7 @@
 #include "models.h"
 
 class ComicListModel;
+class QTimer;
 
 class HomeVm : public QObject
 {
@@ -31,6 +32,8 @@ public:
     Q_INVOKABLE void load();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void loadMoreLatest();
+    // 测试支撑：直接触发 15s 超时收口，不真的等。
+    Q_INVOKABLE void simulateTimeoutForTest() { OnTimeout(); }
     // QML 侧把卡片显示宽度告诉模型，封面按实际尺寸请求（provider 不再缩放）
     Q_INVOKABLE void setCoverWidth(int w);
 
@@ -42,6 +45,7 @@ private:
     HomeVm();
     void Wire();
     void Rebuild();
+    void OnTimeout();
     ComicListModel *latestModel() const { return latestModel_; }
 
     QVariantList sections_;
@@ -60,4 +64,5 @@ private:
     int latestPage_ = 0;
     bool latestHasMore_ = true;
     int coverW_ = 160;
+    QTimer *timeout_ = nullptr;
 };

@@ -60,8 +60,12 @@ Item {
     // ---------------------------------------------------------------- 内容
     Item {
         anchors.fill: parent
-        visible: Reader.pages.length > 0 || Reader.loading
-
+        opacity: Reader.pages.length > 0 || Reader.loading ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         // 滚动模式（0/4/5/7/8）
         ListView {
             id: scrollView
@@ -88,6 +92,12 @@ Item {
             }
             onCurrentIndexChanged: page.current = currentIndex
         }
+        AppScrollBar {
+            anchors.fill: scrollView
+            target: scrollView
+            horizontal: page.horizontalScroll
+        }
+
 
         // 翻页模式（1/2/3/6）：一次手势一页
         Pager {
@@ -166,6 +176,7 @@ Item {
         color: Theme.overlay
         opacity: page.chrome ? 1 : 0
         visible: opacity > 0
+        enabled: page.chrome
         Behavior on opacity {
             enabled: Theme.motionEnabled
             NumberAnimation { duration: Theme.durationFast }
@@ -195,7 +206,7 @@ Item {
             spacing: Theme.spaceXs
 
             AppBusy {
-                on: Reader.srBusy
+                running: Reader.srBusy
                 size: Theme.fontBody + 4
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -223,6 +234,7 @@ Item {
         color: Theme.overlay
         opacity: page.chrome ? 1 : 0
         visible: opacity > 0
+        enabled: page.chrome
         Behavior on opacity {
             enabled: Theme.motionEnabled
             NumberAnimation { duration: Theme.durationFast }
@@ -262,10 +274,16 @@ Item {
 
     // ---------------------------------------------------------------- 菜单
     Menu {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
         id: readerMenu
         onAboutToShow: Reader.refreshSr()
 
         Menu {
+
+            enter: AppPopupEnter {}
+
+            exit: AppPopupExit {}
             title: qsTr("阅读模式")
             Repeater {
                 model: [
@@ -291,6 +309,8 @@ Item {
 
         // 超分（旧层是菜单里的「本张超分 / 自动超分」两个入口）
         Menu {
+            enter: AppPopupEnter {}
+            exit: AppPopupExit {}
             title: qsTr("超分")
 
             MenuItem {
@@ -346,14 +366,25 @@ Item {
     // ---------------------------------------------------------------- 状态
     Item {
         anchors.fill: parent
-        visible: Reader.loading && Reader.pages.length === 0
-
+        opacity: Reader.loading && Reader.pages.length === 0 ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
+        SkeletonList {
+            anchors.fill: parent
+            anchors.margins: Theme.spaceMd
+            count: 3
+            rowHeight: Theme.touchMin * 2
+        }
         Column {
             anchors.centerIn: parent
             spacing: Theme.spaceMd
 
             AppBusy {
-                on: true
+                running: page.visible && Reader.loading && Reader.pages.length === 0
+                announceChanges: true
                 anchors.horizontalCenter: parent.horizontalCenter
             }
             AppText {
@@ -367,7 +398,12 @@ Item {
     EmptyState {
         anchors.centerIn: parent
         width: parent.width
-        visible: !Reader.loading && Reader.error !== ""
+        opacity: !Reader.loading && Reader.error !== "" ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         iconName: "info"
         title: qsTr("章节加载失败")
         description: Reader.error

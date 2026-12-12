@@ -42,8 +42,12 @@ Item {
             Column {
                 width: parent.width
                 spacing: Theme.spaceMd
-                visible: !Nas.browsing
-
+                opacity: !Nas.browsing ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 AppCard {
                     width: parent.width
                     height: note.implicitHeight + Theme.spaceLg * 2
@@ -68,7 +72,12 @@ Item {
 
                 EmptyState {
                     width: parent.width
-                    visible: Nas.nodes.length === 0
+                    opacity: Nas.nodes.length === 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     iconName: "server"
                     title: qsTr("还没有节点")
                     description: qsTr("点「新增」添加本地目录或网络存储节点。")
@@ -78,7 +87,12 @@ Item {
                     id: nodeList
                     width: parent.width
                     height: Math.min(contentHeight, 420)
-                    visible: Nas.nodes.length > 0
+                    opacity: Nas.nodes.length > 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     model: Nas.nodes
                     clip: true
                     spacing: Theme.spaceXs
@@ -119,14 +133,24 @@ Item {
                         }
                     }
                 }
+                AppScrollBar {
+                    anchors.fill: nodeList
+                    target: nodeList
+                    horizontal: false
+                }
+
             }
 
             // -------------------------------------------------- WebDAV 浏览
             Column {
                 width: parent.width
                 spacing: Theme.spaceMd
-                visible: Nas.browsing
-
+                opacity: Nas.browsing ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 Row {
                     width: parent.width
                     spacing: Theme.spaceSm
@@ -179,14 +203,24 @@ Item {
 
                 AppText {
                     width: parent.width
-                    visible: Nas.listing
+                    opacity: Nas.listing ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     text: qsTr("正在读取目录…")
                     tone: "dim"
                 }
 
                 EmptyState {
                     width: parent.width
-                    visible: !Nas.listing && Nas.listError !== ""
+                    opacity: !Nas.listing && Nas.listError !== "" ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     iconName: "info"
                     tone: "danger"
                     title: qsTr("读取目录失败")
@@ -197,7 +231,12 @@ Item {
 
                 EmptyState {
                     width: parent.width
-                    visible: !Nas.listing && Nas.listError === "" && Nas.entries.length === 0
+                    opacity: !Nas.listing && Nas.listError === "" && Nas.entries.length === 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     iconName: "folder"
                     title: qsTr("这个目录是空的")
                 }
@@ -206,7 +245,12 @@ Item {
                     id: entryList
                     width: parent.width
                     height: Math.min(contentHeight, 480)
-                    visible: Nas.entries.length > 0
+                    opacity: Nas.entries.length > 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     model: Nas.entries
                     clip: true
                     spacing: Theme.spaceXs
@@ -235,6 +279,12 @@ Item {
                         }
                     }
                 }
+                AppScrollBar {
+                    anchors.fill: entryList
+                    target: entryList
+                    horizontal: false
+                }
+
 
                 // 下载进度：可取消、失败可重试。
                 AppCard {
@@ -262,6 +312,12 @@ Item {
                             from: 0
                             to: 100
                             value: Nas.transferPercent
+                            Behavior on value {
+                                enabled: Theme.motionEnabled
+                                NumberAnimation { duration: Theme.durationFast }
+                            }
+                            Accessible.role: Accessible.ProgressBar
+                            Accessible.name: qsTr("NAS 传输进度 %1%").arg(Math.round(Nas.transferPercent))
                             background: Rectangle {
                                 implicitHeight: 6
                                 radius: Theme.radiusSm
@@ -339,6 +395,10 @@ Item {
     }
 
     Dialog {
+
+        enter: AppPopupEnter {}
+
+        exit: AppPopupExit {}
         id: addDialog
         modal: true
         anchors.centerIn: Overlay.overlay

@@ -19,6 +19,45 @@ ApplicationWindow {
         anchors.fill: parent
     }
 
+    // V-04：主题/强调色/系统深浅切换时，先用新主题的底色盖住整棵树，再淡出。
+    // 避免整树瞬时重排出现「半新半旧」的闪烁。
+    Rectangle {
+        id: themeVeil
+        anchors.fill: parent
+        z: 1000
+        color: Theme.bg
+        opacity: 0
+        visible: opacity > 0
+        Accessible.ignored: true
+    }
+
+    NumberAnimation {
+        id: themeVeilFade
+        target: themeVeil
+        property: "opacity"
+        from: 1
+        to: 0
+        duration: Theme.durationBase
+        easing.type: Easing.OutCubic
+    }
+
+    property string lastThemeName: Theme.themeName
+
+    Connections {
+        target: Theme
+        function onChanged() {
+            if (Theme.themeName === root.lastThemeName)
+                return
+            root.lastThemeName = Theme.themeName
+            if (!Theme.motionEnabled)
+                return
+            themeVeil.opacity = 1
+            themeVeilFade.restart()
+        }
+    }
+
+    Component.onCompleted: lastThemeName = Theme.themeName
+
     // ------------------------------------------------------------ 回归入口
     // 由 main.cpp 通过 QMetaObject::invokeMethod 调用（--page / --smoke / --shot）。
     function openPage(page) {
@@ -31,6 +70,10 @@ ApplicationWindow {
 
     function currentPageItem() {
         return shell.currentPageItem()
+    }
+
+    function themeVeilOpacity() {
+        return themeVeil.opacity
     }
 
     // 逐页导航一遍并可选截图：任何页面的 QML 错误都会出现在 stderr，

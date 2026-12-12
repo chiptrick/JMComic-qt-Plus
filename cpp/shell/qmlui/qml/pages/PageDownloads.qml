@@ -35,8 +35,12 @@ Item {
 
         Row {
             spacing: Theme.spaceSm
-            visible: Downloads.totalCount > 0
-
+            opacity: Downloads.totalCount > 0 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             AppButton {
                 text: Downloads.anyActive ? qsTr("全部暂停") : qsTr("全部继续")
                 variant: "secondary"
@@ -46,7 +50,12 @@ Item {
             AppButton {
                 text: qsTr("删除所选（%1）").arg(page.selectedCount)
                 variant: "danger"
-                visible: page.selecting
+                opacity: page.selecting ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                }
                 enabled: page.selectedCount > 0
                 onClicked: removeConfirm.open()
             }
@@ -54,16 +63,27 @@ Item {
 
         EmptyState {
             width: parent.width
-            visible: Downloads.totalCount === 0
+            opacity: Downloads.totalCount === 0 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             iconName: "download"
             title: qsTr("下载队列是空的")
             description: qsTr("在作品详情页点「下载」加入任务。")
         }
 
         ListView {
+            id: downloadList
             width: parent.width
             height: parent.height - y
-            visible: Downloads.totalCount > 0
+            opacity: Downloads.totalCount > 0 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             model: Downloads.tasks
             clip: true
             spacing: Theme.spaceXs
@@ -112,6 +132,10 @@ Item {
                             height: parent.height
                             radius: parent.radius
                             color: modelData.state === 5 ? Theme.danger : Theme.accent
+                            Behavior on width {
+                                enabled: Theme.motionEnabled
+                                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                            }
                         }
                     }
 
@@ -185,6 +209,15 @@ Item {
                 }
             }
         }
+    }
+
+    AppScrollBar {
+        target: downloadList
+        x: downloadList.mapToItem(page, 0, 0).x
+        y: downloadList.mapToItem(page, 0, 0).y
+        width: downloadList.width
+        height: downloadList.height
+        z: 50
     }
 
     ConfirmDialog {

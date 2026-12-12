@@ -180,9 +180,14 @@ Item {
         anim.restart()
     }
 
-    function _resync() {
-        if (pager._phase !== 0)
+    function _resync(force) {
+        if (pager._phase !== 0 && force !== true)
             return
+        if (force === true) {
+            // 拖动/换页中窗口尺寸变化：立即结束手势并落位，避免半页错位。
+            pager._phase = 0
+            grabber.enabled = false
+        }
         anim.stop()
         pager._offset = pager._xFor(pager.currentIndex)
     }
@@ -279,6 +284,6 @@ Item {
     }
 
     onCountChanged: pager._resync()
-    onWidthChanged: pager._resync()
+    onWidthChanged: pager._resync(true)
     onRtlChanged: pager._resync()
 }

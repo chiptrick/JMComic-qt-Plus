@@ -29,7 +29,18 @@ void DetailVm::Wire()
     if (!api)
         return;
 
-    connect(api, &JmApi::AlbumReady, this, [this](bool ok, const JmAlbum &album, const QString &err) {
+    connect(api, &JmApi::AlbumReady, this,
+            [this](bool ok, const JmAlbum &album, const QString &err) {
+        HandleAlbumReady(ok, album, err);
+    });
+}
+
+void DetailVm::HandleAlbumReady(bool ok, const JmAlbum &album, const QString &err)
+{
+        // 快速切作品时，旧请求的错误/成功都可能晚到；album.id 由内核回填，
+        // 不匹配当前目标就整条丢弃。
+        if (album.id != albumId_)
+            return;
         loading_ = false;
         if (!ok) {
             error_ = err;
@@ -67,7 +78,21 @@ void DetailVm::Wire()
 
         emit changed();
         emit stateChanged();
-    });
+}
+
+void DetailVm::simulateAlbumReadyForTest(const QString &albumId, const QString &title)
+{
+    JmAlbum album;
+    album.id = albumId;
+    album.name = title;
+    HandleAlbumReady(true, album, QString());
+}
+
+void DetailVm::simulateAlbumFailedForTest(const QString &albumId, const QString &err)
+{
+    JmAlbum album;
+    album.id = albumId;
+    HandleAlbumReady(false, album, err);
 }
 
 void DetailVm::open(const QString &albumId)

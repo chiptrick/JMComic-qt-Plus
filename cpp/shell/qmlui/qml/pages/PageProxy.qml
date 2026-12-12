@@ -107,8 +107,12 @@ Item {
             AppCard {
                 width: parent.width
                 height: Math.min(nodeList.contentHeight, 360) + Theme.spaceLg * 2
-                visible: Proxy.nodes.length > 0
-
+                opacity: Proxy.nodes.length > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 ListView {
                     id: nodeList
                     anchors.fill: parent
@@ -135,7 +139,12 @@ Item {
 
             EmptyState {
                 width: parent.width
-                visible: Proxy.nodes.length === 0
+                opacity: Proxy.nodes.length === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 iconName: "server"
                 title: qsTr("还没有节点数据")
                 description: qsTr("点「节点测速」获取并排序可用节点。")

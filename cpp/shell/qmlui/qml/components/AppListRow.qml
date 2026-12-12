@@ -22,9 +22,13 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: mouse.containsPress ? Theme.surfaceHover : "transparent"
+        color: mouse.containsMouse || mouse.containsPress ? Theme.surfaceHover : "transparent"
         radius: Theme.radiusMd
         visible: root.clickable
+        Behavior on color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast }
+        }
     }
 
     Row {
@@ -76,6 +80,7 @@ Item {
         id: mouse
         anchors.fill: parent
         enabled: root.clickable
+        hoverEnabled: true
         onClicked: root.clicked()
     }
 }

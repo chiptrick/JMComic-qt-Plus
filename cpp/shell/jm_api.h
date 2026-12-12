@@ -268,14 +268,14 @@ signals:
     void FavoriteFolderOpReady(bool ok, const QString &message, const QString &error);
     // 加/取消收藏：与列表分开，避免"谁在飞"只能靠一个 int 猜（列表请求把
     // 加收藏的响应当成自己的，刷新收藏页时会出现空列表/错提示）。
-    void FavoriteAddReady(bool ok, const QString &error);
+    void FavoriteAddReady(bool ok, const QString &albumId, const QString &error);
     // 观看记录：page 原样带回，调用方据此丢弃过期响应（快速切页会并发两页）
     void WatchListReady(bool ok, const QVector<JmComicItem> &items, int total, int page,
                         const QString &error);
     void MyCommentsReady(bool ok, const QVector<JmComment> &items, int total, int page,
                          const QString &error);
     void SerializationReady(bool ok, const QVector<JmComicItem> &items, int total, int page,
-                            const QString &error);
+                            int day, const QString &error);
     void CommentsReady(bool ok, const QVector<JmComment> &items, int total, int page,
                        const QString &albumId, const QString &error);
     void CommentSendReady(bool ok, const QString &message, const QString &error);

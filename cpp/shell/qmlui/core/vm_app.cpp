@@ -98,6 +98,9 @@ void AppVm::Wire()
 
     connect(api, &JmApi::SessionExpired, this, [this](const QString &message) {
         // 401 不等于用户想退出：保留凭证，只标记失效（SessionStore::MarkExpired）。
+        // 任何在飞的登录/签到都必须收口，否则按钮会永久转圈。
+        busy_ = false;
+        emit busyChanged();
         SessionStore::MarkExpired(message);
         UserSession::Ref().loggedIn = false;
         emit userChanged();
@@ -116,6 +119,8 @@ void AppVm::login(const QString &user, const QString &password)
 
 void AppVm::logout()
 {
+    busy_ = false;
+    emit busyChanged();
     // 退出登录是危险操作：调用方（页面）必须先弹确认框，这里只做执行。
     // 必须同时清 API 侧凭证，否则进程内请求仍会带旧 AVS，LoggedIn() 仍为 true。
     if (JmApi *api = AppContext::I().api())

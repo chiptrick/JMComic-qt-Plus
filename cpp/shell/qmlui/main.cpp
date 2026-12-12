@@ -191,6 +191,18 @@ int main(int argc, char *argv[])
     // 保证代理/节点配置在任何网络请求之前就位。
     ProxyConfig::Load();
 
+    // 低性能档：软件渲染或显式 JM_LOW_PERF=1。关闭 shimmer/自旋并把动效时长减半，
+    // 保留必要的位移动画，避免低端机上动画预算挤压布局与滚动。
+    const bool lowPerf = qEnvironmentVariableIntValue("JM_LOW_PERF") > 0
+        || qEnvironmentVariable("QSG_RHI_BACKEND").compare("software", Qt::CaseInsensitive) == 0
+        || qEnvironmentVariable("QT_QUICK_BACKEND").compare("software", Qt::CaseInsensitive) == 0;
+    Theme::I().SetLowPerformance(lowPerf);
+    // 可选全局时长倍率：DPR/刷新率差异或用户偏好可在启动时微调。
+    bool scaleOk = false;
+    const double motionScale = qEnvironmentVariable("JM_MOTION_SCALE", "1.0").toDouble(&scaleOk);
+    if (scaleOk)
+        Theme::I().SetMotionScale(motionScale);
+
     // --no-anim 必须早于 Theme::Init：那条路径会读取 ui.ini 的用户偏好，
     // 命令行只覆盖本次进程，不落盘。
     Theme::I().SetCommandLineMotionDisabled(parser.isSet(noAnimOpt));

@@ -21,10 +21,21 @@ Button {
     implicitHeight: Theme.touchMin
     padding: 0
     focusPolicy: Qt.StrongFocus
+    hoverEnabled: true
+    scale: control.down ? 0.94 : 1
+    Behavior on scale {
+        enabled: Theme.motionEnabled
+        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+    }
 
     background: Rectangle {
         radius: Theme.radiusMd
-        color: control.down || control.selected ? Theme.surfaceHover : "transparent"
+        color: control.down || control.selected || control.hovered
+               ? Theme.surfaceHover : "transparent"
+        Behavior on color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast }
+        }
 
         Rectangle {
             anchors.fill: parent
@@ -33,7 +44,12 @@ Button {
             color: "transparent"
             border.width: 2
             border.color: Theme.accent
-            visible: control.visualFocus
+            opacity: control.visualFocus ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast }
+            }
         }
     }
 

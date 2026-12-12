@@ -34,15 +34,28 @@ Item {
             width: parent.width
             height: parent.height - y - composer.height - Theme.spaceMd
 
+            SkeletonList {
+                anchors.fill: parent
+                anchors.margins: Theme.spaceSm
+                count: 4
+                visible: Comments.loading && Comments.comments.length === 0
+            }
+
             AppBusy {
-                on: Comments.loading && Comments.comments.length === 0
+                running: page.visible && Comments.loading && Comments.comments.length === 0
+                announceChanges: true
                 anchors.centerIn: parent
             }
 
             EmptyState {
                 anchors.centerIn: parent
                 width: parent.width
-                visible: !Comments.loading && Comments.comments.length === 0
+                opacity: !Comments.loading && Comments.comments.length === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 iconName: Comments.error !== "" ? "info" : "comment"
                 title: Comments.error !== "" ? qsTr("评论加载失败") : qsTr("还没有评论")
                 description: Comments.error
@@ -50,8 +63,14 @@ Item {
             }
 
             ListView {
+                id: commentList
                 anchors.fill: parent
-                visible: Comments.comments.length > 0
+                opacity: Comments.comments.length > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 model: Comments.comments
                 clip: true
                 spacing: Theme.spaceSm
@@ -202,6 +221,15 @@ Item {
                 }
             }
         }
+    }
+
+    AppScrollBar {
+        target: commentList
+        x: commentList.mapToItem(page, 0, 0).x
+        y: commentList.mapToItem(page, 0, 0).y
+        width: commentList.width
+        height: commentList.height
+        z: 50
     }
 
     function submit() {

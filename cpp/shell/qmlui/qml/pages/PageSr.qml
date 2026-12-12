@@ -34,7 +34,8 @@ Item {
     Timer {
         interval: 500
         repeat: true
-        running: Sr.anyActive || Sr.busy || Sr.bench.running || Sr.bench.loading
+        running: page.visible && (Sr.anyActive || Sr.busy || Sr.bench.running
+                                  || Sr.bench.loading)
         onTriggered: {
             Sr.poll()
             Sr.bench.poll()
@@ -117,6 +118,12 @@ Item {
                         onClicked: Sr.selectModel(modelData.name)
                     }
                 }
+                AppScrollBar {
+                    anchors.fill: modelList
+                    target: modelList
+                    horizontal: false
+                }
+
             }
 
             // ------------------------------------------------------ 模型测速
@@ -234,6 +241,12 @@ Item {
                         from: 0
                         to: Math.max(1, Sr.bench.total)
                         value: Sr.bench.done
+                        Behavior on value {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast }
+                        }
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: qsTr("超分测速进度 %1/%2").arg(Sr.bench.done).arg(Sr.bench.total)
                         background: Rectangle {
                             implicitHeight: 6
                             radius: Theme.radiusSm
@@ -279,8 +292,12 @@ Item {
                     Row {
                         width: parent.width
                         spacing: Theme.spaceSm
-                        visible: Sr.bench.rows.length > 0
-
+                        opacity: Sr.bench.rows.length > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         AppText {
                             text: qsTr("结果（%1）").arg(Sr.bench.rows.length)
                             anchors.verticalCenter: parent.verticalCenter
@@ -298,8 +315,12 @@ Item {
                     Column {
                         width: parent.width
                         spacing: Theme.spaceSm
-                        visible: Sr.bench.loading
-
+                        opacity: Sr.bench.loading ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         Repeater {
                             model: 3
                             delegate: Skeleton {
@@ -311,7 +332,12 @@ Item {
 
                     EmptyState {
                         width: parent.width
-                        visible: !Sr.bench.loading && Sr.bench.rows.length === 0
+                        opacity: !Sr.bench.loading && Sr.bench.rows.length === 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         iconName: "speed"
                         title: qsTr("还没有测速结果")
                         description: qsTr("选好范围后开始测速；结果会自动保存，换显卡或换设备后自动作废。")
@@ -321,7 +347,12 @@ Item {
                         id: benchList
                         width: parent.width
                         height: Math.min(contentHeight, 480)
-                        visible: Sr.bench.rows.length > 0
+                        opacity: Sr.bench.rows.length > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         model: Sr.bench.rows
                         clip: true
                         spacing: Theme.spaceSm
@@ -408,6 +439,12 @@ Item {
                             }
                         }
                     }
+                    AppScrollBar {
+                        anchors.fill: benchList
+                        target: benchList
+                        horizontal: false
+                    }
+
                 }
             }
 
@@ -492,6 +529,12 @@ Item {
                         }
                     }
                 }
+                AppScrollBar {
+                    anchors.fill: pkgList
+                    target: pkgList
+                    horizontal: false
+                }
+
             }
         }
     }

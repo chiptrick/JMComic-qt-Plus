@@ -67,8 +67,12 @@ Item {
         Item {
             width: parent.width
             height: parent.height - y
-            visible: page.tab === 0
-
+            opacity: page.tab === 0 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             Column {
                 anchors.fill: parent
                 spacing: Theme.spaceSm
@@ -110,17 +114,34 @@ Item {
                     text: qsTr("长按作品可移动到其它收藏夹")
                     variant: "caption"
                     tone: "faint"
-                    visible: App.loggedIn && Library.favorites.count > 0
+                    opacity: App.loggedIn && Library.favorites.count > 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                 }
 
                 Item {
                     width: parent.width
                     height: parent.height - y
 
+                    SkeletonList {
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceMd
+                        count: 5
+                        visible: Library.loading && Library.favorites.count === 0
+                    }
+
                     EmptyState {
                         anchors.centerIn: parent
                         width: parent.width
-                        visible: !App.loggedIn
+                        opacity: !App.loggedIn ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         iconName: "user"
                         title: qsTr("未登录")
                         description: qsTr("登录后才能看到云端收藏。")
@@ -131,7 +152,12 @@ Item {
                     EmptyState {
                         anchors.centerIn: parent
                         width: parent.width
-                        visible: App.loggedIn && !Library.loading && Library.favorites.count === 0
+                        opacity: App.loggedIn && !Library.loading && Library.favorites.count === 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         iconName: "heart"
                         title: qsTr("还没有收藏")
                         description: qsTr("在作品详情页点「收藏」就会出现在这里。")
@@ -139,7 +165,12 @@ Item {
 
                     ComicGrid {
                         anchors.fill: parent
-                        visible: App.loggedIn && Library.favorites.count > 0
+                        opacity: App.loggedIn && Library.favorites.count > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
                         model: Library.favorites
                         onActivated: function(comicId) { Nav.push("detail", { id: comicId }) }
                         onLongPressed: function(comicId, gx, gy) {
@@ -151,7 +182,8 @@ Item {
                     }
 
                     AppBusy {
-                        on: Library.loading
+                        running: page.visible && Library.loading
+                        announceChanges: true
                         anchors.centerIn: parent
                     }
                 }
@@ -162,20 +194,35 @@ Item {
         Item {
             width: parent.width
             height: parent.height - y
-            visible: page.tab === 1
-
+            opacity: page.tab === 1 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             EmptyState {
                 anchors.centerIn: parent
                 width: parent.width
-                visible: Library.local.length === 0
+                opacity: Library.local.length === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 iconName: "folder"
                 title: qsTr("没有已下载的作品")
                 description: qsTr("在作品详情页点「下载」后会出现在这里。")
             }
 
             ListView {
+                id: localList
                 anchors.fill: parent
-                visible: Library.local.length > 0
+                opacity: Library.local.length > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 model: Library.local
                 clip: true
                 spacing: Theme.spaceXs
@@ -196,8 +243,12 @@ Item {
         Item {
             width: parent.width
             height: parent.height - y
-            visible: page.tab === 2
-
+            opacity: page.tab === 2 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             Column {
                 anchors.fill: parent
                 spacing: Theme.spaceSm
@@ -211,16 +262,27 @@ Item {
 
                 EmptyState {
                     width: parent.width
-                    visible: Library.history.length === 0
+                    opacity: Library.history.length === 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     iconName: "clock"
                     title: qsTr("暂无阅读记录")
                     description: qsTr("打开任意章节后，这里会按时间倒序记录。")
                 }
 
                 ListView {
+                    id: historyList
                     width: parent.width
                     height: parent.height - y
-                    visible: Library.history.length > 0
+                    opacity: Library.history.length > 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     model: Library.history
                     clip: true
                     spacing: Theme.spaceXs
@@ -243,6 +305,24 @@ Item {
         }
     }
 
+    // ListView 在 Column 内，滚动条用页面级覆盖层按 mapToItem 定位，避免被 Column 布局改位。
+    AppScrollBar {
+        target: localList
+        x: localList.mapToItem(page, 0, 0).x
+        y: localList.mapToItem(page, 0, 0).y
+        width: localList.width
+        height: localList.height
+        z: 50
+    }
+    AppScrollBar {
+        target: historyList
+        x: historyList.mapToItem(page, 0, 0).x
+        y: historyList.mapToItem(page, 0, 0).y
+        width: historyList.width
+        height: historyList.height
+        z: 50
+    }
+
     function openLocalAlbum(album) {
         localSheet.album = album
         localSheet.open()
@@ -254,6 +334,10 @@ Item {
     }
 
     Dialog {
+
+        enter: AppPopupEnter {}
+
+        exit: AppPopupExit {}
         id: localSheet
         property var album: null
         modal: true
@@ -308,6 +392,8 @@ Item {
 
     // ------------------------------------------------------------ 收藏夹管理
     Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
         id: manageSheet
         modal: true
         anchors.centerIn: Overlay.overlay
@@ -364,7 +450,12 @@ Item {
 
             EmptyState {
                 width: parent.width
-                visible: Library.folders.length === 0
+                opacity: Library.folders.length === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 iconName: "folder"
                 title: qsTr("还没有收藏夹")
                 description: qsTr("在上面输入名称就能新建一个。")
@@ -373,7 +464,12 @@ Item {
             ListView {
                 width: parent.width
                 height: Math.min(240, contentHeight)
-                visible: Library.folders.length > 0
+                opacity: Library.folders.length > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 model: Library.folders
                 clip: true
                 spacing: Theme.spaceXs
@@ -409,6 +505,8 @@ Item {
 
     // ------------------------------------------------------------ 移动到收藏夹
     Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
         id: moveSheet
         property string albumId: ""
         modal: true

@@ -44,6 +44,8 @@ void ProxyVm::Wire()
         return;
 
     connect(t, &NodeTester::LinesFinished, this, [this] {
+        if (!testingLines_)
+            return;   // 已取消：在飞结果作废
         testingLines_ = false;
         Rebuild();
         emit stateChanged();
@@ -56,6 +58,8 @@ void ProxyVm::Wire()
     connect(t, &NodeTester::NodeUpdated, this, [this](const NodeResult &) { Rebuild(); });
     connect(t, &NodeTester::NodesFinished, this,
             [this](const QVector<NodeResult> &, const QString &selected) {
+                if (!testingNodes_)
+                    return;   // 已取消：不选节点、不弹成功 toast
                 testingNodes_ = false;
                 ProxyConfig::SetSelectedIp(selected);
                 Rebuild();
@@ -214,6 +218,23 @@ void ProxyVm::cancel()
     testingLines_ = false;
     testingNodes_ = false;
     emit stateChanged();
+}
+
+void ProxyVm::beginNodeTestForTest()
+{
+    testingNodes_ = true;
+    emit stateChanged();
+}
+
+void ProxyVm::simulateNodesFinishedForTest(const QString &selected)
+{
+    if (!testingNodes_)
+        return;
+    testingNodes_ = false;
+    ProxyConfig::SetSelectedIp(selected);
+    Rebuild();
+    emit stateChanged();
+    emit toast(QStringLiteral("节点测速完成，已选最优"), QStringLiteral("success"));
 }
 
 void ProxyVm::selectNode(const QString &ip)

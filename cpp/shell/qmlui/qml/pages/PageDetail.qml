@@ -186,6 +186,12 @@ Item {
                     }
                 }
             }
+            AppScrollBar {
+                anchors.fill: chapterGrid
+                target: chapterGrid
+                horizontal: false
+            }
+
 
             Row {
                 x: Theme.spaceMd
@@ -230,7 +236,12 @@ Item {
         color: Theme.overlay
         border.width: 1
         border.color: Theme.divider
-        visible: page.selecting
+        opacity: page.selecting ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationBase; easing.type: Easing.OutCubic }
+        }
 
         Row {
             anchors.centerIn: parent
@@ -260,6 +271,8 @@ Item {
 
     // ---------------------------------------------------------------- 下载面板
     Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
         id: downloadSheet
         modal: true
         anchors.centerIn: Overlay.overlay
@@ -311,10 +324,20 @@ Item {
     // ---------------------------------------------------------------- 状态
     Item {
         anchors.fill: parent
-        visible: Detail.loading
-
+        opacity: Detail.loading ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
+        SkeletonList {
+            anchors.fill: parent
+            anchors.margins: Theme.spaceMd
+            count: 5
+        }
         AppBusy {
-            on: true
+            running: page.visible && Detail.loading
+            announceChanges: true
             anchors.centerIn: parent
         }
     }
@@ -322,7 +345,12 @@ Item {
     EmptyState {
         anchors.centerIn: parent
         width: parent.width
-        visible: !Detail.loading && Detail.error !== ""
+        opacity: !Detail.loading && Detail.error !== "" ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         iconName: "info"
         title: qsTr("作品信息加载失败")
         description: Detail.error

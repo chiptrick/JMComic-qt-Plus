@@ -63,15 +63,28 @@ Item {
             width: parent.width
             height: parent.height - y
 
+            SkeletonList {
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                count: 5
+                visible: Category.loading
+            }
+
             AppBusy {
-                on: Category.loading
+                running: page.visible && Category.loading
+                announceChanges: true
                 anchors.centerIn: parent
             }
 
             EmptyState {
                 anchors.centerIn: parent
                 width: parent.width
-                visible: !Category.loading && Category.weekly.count === 0
+                opacity: !Category.loading && Category.weekly.count === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 iconName: Category.error !== "" ? "info" : "calendar"
                 title: Category.error !== "" ? qsTr("加载失败") : qsTr("这一档没有内容")
                 description: Category.error
@@ -82,7 +95,12 @@ Item {
 
             ComicGrid {
                 anchors.fill: parent
-                visible: Category.weekly.count > 0
+                opacity: Category.weekly.count > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
                 model: Category.weekly
                 onActivated: function(comicId) { Nav.push("detail", { id: comicId }) }
             }

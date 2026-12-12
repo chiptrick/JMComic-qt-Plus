@@ -9,6 +9,10 @@ import QtQuick.Controls
 import JmUi
 
 Dialog {
+
+    enter: AppPopupEnter {}
+
+    exit: AppPopupExit {}
     id: root
 
     property string message: ""

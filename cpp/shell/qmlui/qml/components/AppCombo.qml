@@ -16,6 +16,7 @@ ComboBox {
     signal valuePicked(var optionValue)
 
     implicitHeight: Theme.touchMin
+    hoverEnabled: true
     font.pixelSize: Theme.fontBody
     font.family: Theme.fontFamily
     focusPolicy: Qt.StrongFocus
@@ -43,7 +44,15 @@ ComboBox {
         radius: Theme.radiusMd
         color: control.enabled ? Theme.surface : Theme.surfaceAlt
         border.width: 1
-        border.color: control.activeFocus ? Theme.accent : Theme.divider
+        border.color: control.activeFocus || control.hovered ? Theme.accent : Theme.divider
+        Behavior on color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast }
+        }
+        Behavior on border.color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast }
+        }
     }
 
     contentItem: AppText {
@@ -76,6 +85,8 @@ ComboBox {
     }
 
     popup: Popup {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
         y: control.height + 2
         width: control.width
         implicitHeight: Math.min(contentItem.implicitHeight + 8, 320)

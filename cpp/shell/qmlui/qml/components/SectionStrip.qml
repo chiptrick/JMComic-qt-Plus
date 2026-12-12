@@ -41,6 +41,10 @@ Item {
                         anchors.margins: 2
                         radius: Theme.radiusMd
                         color: strip.currentIndex === index ? Theme.accentSoft : "transparent"
+                        Behavior on color {
+                            enabled: Theme.motionEnabled
+                            ColorAnimation { duration: Theme.durationFast }
+                        }
                     }
 
                     AppText {
@@ -60,11 +64,27 @@ Item {
         }
     }
 
+    NumberAnimation {
+        id: stripScroll
+        target: flick
+        property: "contentX"
+        duration: Theme.durationBase
+        easing.type: Easing.OutCubic
+    }
+
     // 当前分区滚进可视范围
     onCurrentIndexChanged: {
         var x = 0
         for (var i = 0; i < currentIndex && i < row.children.length; ++i)
             x += row.children[i].width + row.spacing
-        flick.contentX = Math.max(0, Math.min(x - flick.width / 2 + 60, flick.contentWidth - flick.width))
+        var targetX = Math.max(0, Math.min(x - flick.width / 2 + 60,
+                                           flick.contentWidth - flick.width))
+        if (Theme.motionEnabled) {
+            stripScroll.stop()
+            stripScroll.to = targetX
+            stripScroll.start()
+        } else {
+            flick.contentX = targetX
+        }
     }
 }

@@ -4,13 +4,22 @@
 #include "comicmodel.h"
 #include "jm_api.h"
 
+#include <QTimer>
+
 HomeVm &HomeVm::I()
 {
     static HomeVm vm;
     return vm;
 }
 
-HomeVm::HomeVm() { Wire(); }
+HomeVm::HomeVm()
+{
+    timeout_ = new QTimer(this);
+    timeout_->setSingleShot(true);
+    timeout_->setInterval(15000);
+    connect(timeout_, &QTimer::timeout, this, &HomeVm::OnTimeout);
+    Wire();
+}
 
 void HomeVm::Wire()
 {
@@ -38,7 +47,8 @@ void HomeVm::Wire()
                 latestDone_ = true;
                 if (!ok) {
                     latestError_ = err;
-                    emit stateChanged();
+                    // 两个请求都回来（即使都失败）也必须收口，不能让 loading 永久为 true。
+                    Rebuild();
                     return;
                 }
                 latestPage_ = 0;
@@ -54,7 +64,7 @@ void HomeVm::Wire()
                 promoteDone_ = true;
                 if (!ok) {
                     promoteError_ = err;
-                    emit stateChanged();
+                    Rebuild();
                     return;
                 }
                 promoteBlocks_ = blocks;
@@ -74,6 +84,8 @@ void HomeVm::load()
     promoteDone_ = false;
     latestError_.clear();
     promoteError_.clear();
+    if (timeout_)
+        timeout_->start();
     emit stateChanged();
 
     AppContext::I().api()->FetchPromote(0);
@@ -84,13 +96,7 @@ void HomeVm::refresh()
 {
     if (loading_ || refreshing_)
         return;
-    sections_.clear();
-    qDeleteAll(models_);
-    models_.clear();
-    latestItems_.clear();
-    promoteBlocks_.clear();
-    latestModel_ = nullptr;
-    emit sectionsChanged();
+    // 保留旧内容作为刷新覆盖态：等新数据齐了一次性替换，列表不先清空再重建。
     load();
 }
 
@@ -114,28 +120,19 @@ void HomeVm::Rebuild()
     if (!latestDone_ || !promoteDone_)
         return;
 
+    if (timeout_)
+        timeout_->stop();
     loading_ = false;
     refreshing_ = false;
 
-    qDeleteAll(models_);
-    models_.clear();
-    sections_.clear();
-    latestModel_ = nullptr;
-
+    QVector<QVector<Comic>> lists;
+    QStringList titles;
+    QStringList kinds;
     if (!latestItems_.isEmpty()) {
-        auto *m = new ComicListModel(this);
-        m->setCoverWidth(coverW_);
-        m->setComics(latestItems_);
-        models_.append(m);
-        latestModel_ = m;
-        sections_.append(QVariantMap{
-            {QStringLiteral("title"), QStringLiteral("最新上传")},
-            {QStringLiteral("kind"), QStringLiteral("latest")},
-            {QStringLiteral("model"), QVariant::fromValue(m)},
-            {QStringLiteral("hasMore"), latestHasMore_},
-        });
+        lists.append(latestItems_);
+        titles.append(QStringLiteral("最新上传"));
+        kinds.append(QStringLiteral("latest"));
     }
-
     for (const JmHomeBlock &b : promoteBlocks_) {
         // 与 Python filterTypes 一致：小说 / 文库区块不进首页
         if (b.type == QLatin1String("novels") || b.type == QLatin1String("library"))
@@ -145,15 +142,33 @@ void HomeVm::Rebuild()
             comics.append(ComicFromItem(it, AppContext::I().api()->ImageDomain()));
         if (comics.isEmpty())
             continue;
-        auto *m = new ComicListModel(this);
+        lists.append(comics);
+        titles.append(b.title);
+        kinds.append(QStringLiteral("promo"));
+    }
+
+    // 区块数不变时复用模型：refresh 只发 dataChanged/insert，不整块 reset。
+    if (models_.size() != lists.size()) {
+        qDeleteAll(models_);
+        models_.clear();
+        for (int i = 0; i < lists.size(); ++i)
+            models_.append(new ComicListModel(this));
+    }
+
+    sections_.clear();
+    latestModel_ = nullptr;
+    for (int i = 0; i < lists.size(); ++i) {
+        ComicListModel *m = models_.at(i);
         m->setCoverWidth(coverW_);
-        m->setComics(comics);
-        models_.append(m);
+        m->setComics(lists.at(i));
+        const bool isLatest = kinds.at(i) == QLatin1String("latest");
+        if (isLatest)
+            latestModel_ = m;
         sections_.append(QVariantMap{
-            {QStringLiteral("title"), b.title},
-            {QStringLiteral("kind"), QStringLiteral("promo")},
+            {QStringLiteral("title"), titles.at(i)},
+            {QStringLiteral("kind"), kinds.at(i)},
             {QStringLiteral("model"), QVariant::fromValue(m)},
-            {QStringLiteral("hasMore"), false},
+            {QStringLiteral("hasMore"), isLatest ? latestHasMore_ : false},
         });
     }
 
@@ -168,5 +183,16 @@ void HomeVm::Rebuild()
     }
 
     emit sectionsChanged();
+    emit stateChanged();
+}
+
+void HomeVm::OnTimeout()
+{
+    if (!loading_ && !refreshing_)
+        return;
+    loading_ = false;
+    refreshing_ = false;
+    if (sections_.isEmpty() && error_.isEmpty())
+        error_ = QStringLiteral("请求超时，请检查网络后重试。");
     emit stateChanged();
 }

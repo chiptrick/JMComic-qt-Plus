@@ -290,9 +290,9 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
         NetRequest req;
         req.method = post ? QStringLiteral("POST") : QStringLiteral("GET");
         req.url = url;
-        // 24s 总预算(12s/次)：真机上单次 20s 太钝，两次超时就是 40s 干等；
-        // 12s 已经覆盖 5s 级的正常响应，超时后尽快换域名更划算。
-        req.timeoutMs = 24000;
+        // 15s 总预算：弱网/黑洞代理下必须在 15s 内进入错误态并停掉 loading
+        // 动效；单次 7.5s 仍覆盖正常 5s 级响应。
+        req.timeoutMs = 15000;
         req.retries = 1;
         req.maxBytes = maxBytes;
         req.headers.insert(QStringLiteral("User-Agent"), QString::fromLatin1(kUserAgent));
@@ -1018,7 +1018,7 @@ void JmApi::FavoriteFolderMove(const QString &albumId, const QString &folderId)
 void JmApi::FavoriteAdd(const QString &albumId)
 {
     if (avs_.isEmpty()) {
-        emit FavoriteAddReady(false, QStringLiteral("未登录"));
+        emit FavoriteAddReady(false, albumId, QStringLiteral("未登录"));
         return;
     }
     Enqueue([this, albumId] {
@@ -1035,12 +1035,12 @@ void JmApi::FavoriteAdd(const QString &albumId)
                     emit Log(QStringLiteral("favorite add auth expired (code 401)"));
                     emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
                 }
-                emit FavoriteAddReady(false, err);
+                emit FavoriteAddReady(false, albumId, err);
                 return;
             }
             emit Log(QStringLiteral("favorite add %1: %2")
                          .arg(albumId, QString::fromUtf8(plain.left(120))));
-            emit FavoriteAddReady(true, QString());
+            emit FavoriteAddReady(true, albumId, QString());
         }, true, form.toString(QUrl::FullyEncoded).toLatin1());
     });
 }
@@ -1218,11 +1218,11 @@ void JmApi::FetchSerialization(int day, const QString &type, int page)
                  {QStringLiteral("date"), QString::number(qBound(0, day, 7))},
                  {QStringLiteral("page"), QString::number(qMax(1, page))},
                  {QStringLiteral("lang"), QStringLiteral("cn")}},
-                [this, page](const NetResult &r, const QString &ts) {
+                [this, page, day](const NetResult &r, const QString &ts) {
                     QString err;
                     const QByteArray plain = Unwrap(r, ts, &err);
                     if (plain.isEmpty()) {
-                        emit SerializationReady(false, {}, 0, page, err);
+                        emit SerializationReady(false, {}, 0, page, day, err);
                         return;
                     }
                     int total = 0;
@@ -1230,13 +1230,13 @@ void JmApi::FetchSerialization(int day, const QString &type, int page)
                     const QVector<JmComicItem> items =
                         ParseItemListPayload(plain, &total, &parsed);
                     if (!parsed) {
-                        emit SerializationReady(false, {}, 0, page,
+                        emit SerializationReady(false, {}, 0, page, day,
                                                 QStringLiteral("响应格式不符（缺少 list）"));
                         return;
                     }
                     emit Log(QStringLiteral("serialization page=%1 items=%2 total=%3")
                                  .arg(page).arg(items.size()).arg(total));
-                    emit SerializationReady(true, items, total, page, QString());
+                    emit SerializationReady(true, items, total, page, day, QString());
                 });
     });
 }

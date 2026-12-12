@@ -465,4 +465,15 @@ python tests\desktop\test_desktop_accessibility_pages.py
 ## 6. P0 处理结果（2026-12-12）
 
 I-01 / V-01 / V-02 已实施并通过离线回归，实施细节、回归断言与结果见
-`docs/anim_p0_implementation_2026-12-12.md`。P1 / P2 项仍按原报告保留。
+`docs/anim_p0_implementation_2026-12-12.md`。
+
+## 7. P1 处理结果（2026-12-12）
+
+报告中的 16 项 P1 已全部实施，细节见 `docs/anim_p1_implementation_2026-12-12.md`。
+回归扩展为默认 / `--no-anim` / `JM_REDUCED_MOTION=1` / `JM_LOW_PERF=1` 四种模式，
+9 次矩阵全部 exit 0。
+
+## 8. P2 处理结果（2026-12-12）
+
+报告中的 13 项 P2 已全部实施，细节见 `docs/anim_p2_implementation_2026-12-12.md`。
+至此报告内 P0/P1/P2 代码项全部完成；剩余仅为真机录屏、读屏、低端机性能等人工验收。

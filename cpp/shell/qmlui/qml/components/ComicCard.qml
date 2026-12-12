@@ -19,6 +19,12 @@ Item {
     implicitWidth: 160
     implicitHeight: cover.height + Theme.spaceXs + label.implicitHeight + Theme.spaceXs + meta.implicitHeight
 
+    scale: mouse.down ? 0.975 : 1
+    Behavior on scale {
+        enabled: Theme.motionEnabled
+        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+    }
+
     Column {
         anchors.fill: parent
         spacing: Theme.spaceXs
@@ -38,6 +44,16 @@ Item {
                 asynchronous: true
                 sourceSize.width: card.width
                 sourceSize.height: card.height
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.withAlpha(Theme.text, 0.06)
+                opacity: mouse.containsMouse || mouse.down ? 1 : 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast }
+                }
             }
         }
 
@@ -62,7 +78,9 @@ Item {
     }
 
     MouseArea {
+        id: mouse
         anchors.fill: parent
+        hoverEnabled: true
         onClicked: card.activated(card.id)
         onPressAndHold: function(mouse) {
             var g = card.mapToGlobal(mouse.x, mouse.y)

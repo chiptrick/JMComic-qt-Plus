@@ -156,12 +156,20 @@ Item {
                         visible: Update.busy
                         from: 0
                         to: 100
-                        // 不确定态在动效关闭时改为静态 25% 进度，避免 Basic 样式的
-                        // 无限循环条纹继续播放，同时让「下载中」仍然可见。
+                        // 不确定态在动效关闭/低性能档改为静态 25% 进度；开启时
+                        // 由自绘循环条驱动（不走 Basic 样式，避免 contentItem 覆盖失效）。
                         value: Update.total <= 0
-                               ? (Theme.motionEnabled ? 0 : 25)
+                               ? (Theme.shimmerEnabled ? 0 : 25)
                                : Math.max(0, Update.progress)
-                        indeterminate: Update.total <= 0 && Theme.motionEnabled
+                        Behavior on value {
+                            enabled: Theme.motionEnabled && !dlBar.indeterminate
+                            NumberAnimation { duration: Theme.durationFast }
+                        }
+                        indeterminate: Update.total <= 0 && Theme.shimmerEnabled
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: dlBar.indeterminate
+                                       ? qsTr("正在下载更新")
+                                       : qsTr("更新下载进度 %1%").arg(Math.round(dlBar.visualPosition * 100))
                         background: Rectangle {
                             implicitHeight: 6
                             radius: Theme.radiusSm
@@ -169,11 +177,28 @@ Item {
                         }
                         contentItem: Item {
                             implicitHeight: 6
+                            clip: true
+
                             Rectangle {
-                                width: dlBar.visualPosition * dlBar.width
+                                id: dlFill
+                                width: dlBar.indeterminate
+                                       ? Math.max(24, dlBar.width * 0.28)
+                                       : dlBar.visualPosition * dlBar.width
                                 height: parent.height
                                 radius: Theme.radiusSm
                                 color: Theme.accent
+
+                                SequentialAnimation on x {
+                                    running: dlBar.indeterminate && Theme.shimmerEnabled
+                                    loops: Animation.Infinite
+                                    onRunningChanged: if (!running) dlFill.x = 0
+                                    NumberAnimation {
+                                        from: -dlFill.width
+                                        to: dlBar.width
+                                        duration: Math.max(1, Theme.durationSlow * 4)
+                                        easing.type: Easing.InOutQuad
+                                    }
+                                }
                             }
                         }
                     }

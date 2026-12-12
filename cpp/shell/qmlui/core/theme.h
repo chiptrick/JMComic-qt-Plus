@@ -73,6 +73,9 @@ class Theme : public QObject
     // duration* 在动效关闭时返回 0，所有 QML 动画直接读令牌即可，逻辑不变只退化为终值。
     Q_PROPERTY(bool motionEnabled READ motionEnabled WRITE setMotionEnabled NOTIFY changed)
     Q_PROPERTY(bool systemReducedMotion READ systemReducedMotion NOTIFY changed)
+    Q_PROPERTY(bool lowPerformance READ lowPerformance NOTIFY changed)
+    Q_PROPERTY(bool shimmerEnabled READ shimmerEnabled NOTIFY changed)
+    Q_PROPERTY(qreal motionScale READ motionScale NOTIFY changed)
     Q_PROPERTY(int durationFast READ durationFast NOTIFY changed)
     Q_PROPERTY(int durationBase READ durationBase NOTIFY changed)
     Q_PROPERTY(int durationSlow READ durationSlow NOTIFY changed)
@@ -144,15 +147,22 @@ public:
 
     bool motionEnabled() const;
     bool systemReducedMotion() const { return systemReducedMotion_; }
+    bool lowPerformance() const { return lowPerformance_; }
+    // 低性能档关闭微光/自旋等纯装饰循环，但保留必要的位移动画（时长减半）。
+    bool shimmerEnabled() const { return motionEnabled() && !lowPerformance_; }
     void setMotionEnabled(bool on);
+    void SetLowPerformance(bool on) { lowPerformance_ = on; }
+    // 全局时长倍率（DPR/刷新率/低性能档之外的微调），必须在 Init() 前设置。
+    qreal motionScale() const { return motionScale_; }
+    void SetMotionScale(qreal scale) { motionScale_ = qBound(0.5, scale, 2.0); }
 
     // --no-anim：只对本次进程生效，不写 ui.ini；必须在 Init() 之前设置。
     void SetCommandLineMotionDisabled(bool disabled) { forceMotionDisabled_ = disabled; }
     bool motionForcedOff() const { return forceMotionDisabled_; }
 
-    int durationFast() const { return motionEnabled() ? 120 : 0; }
-    int durationBase() const { return motionEnabled() ? 180 : 0; }
-    int durationSlow() const { return motionEnabled() ? 240 : 0; }
+    int durationFast() const { return scalarDuration(lowPerformance_ ? 60 : 120); }
+    int durationBase() const { return scalarDuration(lowPerformance_ ? 90 : 180); }
+    int durationSlow() const { return scalarDuration(lowPerformance_ ? 120 : 240); }
 
     int touchMin() const { return 44; }
 
@@ -166,6 +176,12 @@ private:
     int scaled(int px) const;
     void SyncSystemScheme();
     void RefreshSystemMotion();
+    int scalarDuration(int baseMs) const
+    {
+        if (!motionEnabled())
+            return 0;
+        return qMax(1, qRound(baseMs * motionScale_));
+    }
 
     QString mode_ = QStringLiteral("system");
     QString accentName_ = QStringLiteral("orange");
@@ -176,6 +192,8 @@ private:
     bool motionEnabledPref_ = true;   // 用户开关（写盘）
     bool systemReducedMotion_ = false;
     bool forceMotionDisabled_ = false;   // --no-anim
+    bool lowPerformance_ = false;        // 启动时按环境/渲染后端判定
+    qreal motionScale_ = 1.0;
     QTimer *motionPoll_ = nullptr;        // 系统设置可能在运行中变化
 
     QColor bg_, bgAlt_, surface_, surfaceAlt_, surfaceHover_, overlay_;

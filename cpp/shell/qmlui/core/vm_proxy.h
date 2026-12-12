@@ -63,6 +63,9 @@ public:
     Q_INVOKABLE void testNodes();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void selectNode(const QString &ip);
+    // 测试支撑：不发网络请求地进入/收口一轮节点测速。
+    Q_INVOKABLE void beginNodeTestForTest();
+    Q_INVOKABLE void simulateNodesFinishedForTest(const QString &selected);
     // 返回是否通过校验；不通过时 customIpError 给出原因，且不落盘
     Q_INVOKABLE bool applyCustomIps(const QString &text);
 

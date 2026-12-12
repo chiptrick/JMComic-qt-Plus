@@ -67,8 +67,12 @@ Item {
         Column {
             width: parent.width
             spacing: Theme.spaceSm
-            visible: Search.results.count === 0 && !Search.loading
-
+            opacity: Search.results.count === 0 && !Search.loading ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             SectionHeader {
                 width: parent.width
                 text: qsTr("最近搜索")
@@ -105,7 +109,12 @@ Item {
             id: grid
             width: parent.width
             height: parent.height - y
-            visible: Search.results.count > 0
+            opacity: Search.results.count > 0 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             model: Search.results
             onActivated: function(comicId) { Nav.push("detail", { id: comicId }) }
             onLongPressed: function(comicId, gx, gy) { page.openCardMenu(comicId, gx, gy) }
@@ -115,10 +124,14 @@ Item {
         Item {
             width: parent.width
             height: Theme.touchMin
-            visible: Search.loadingMore
-
+            opacity: Search.loadingMore ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
             AppBusy {
-                on: true
+                running: true
                 anchors.centerIn: parent
             }
         }
@@ -126,14 +139,24 @@ Item {
 
     Item {
         anchors.fill: parent
-        visible: Search.loading
-
+        opacity: Search.loading ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
+        SkeletonList {
+            anchors.fill: parent
+            anchors.margins: Theme.spaceMd
+            count: 6
+        }
         Column {
             anchors.centerIn: parent
             spacing: Theme.spaceMd
 
             AppBusy {
-                on: true
+                running: page.visible && Search.loading
+                announceChanges: true
                 anchors.horizontalCenter: parent.horizontalCenter
             }
             AppText {
@@ -147,7 +170,12 @@ Item {
     EmptyState {
         anchors.centerIn: parent
         width: parent.width
-        visible: !Search.loading && Search.query !== "" && Search.results.count === 0
+        opacity: !Search.loading && Search.query !== "" && Search.results.count === 0 ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         iconName: "search"
         title: Search.error !== "" ? qsTr("搜索失败") : qsTr("没有找到相关作品")
         description: Search.error
@@ -155,6 +183,10 @@ Item {
     }
 
     Menu {
+
+        enter: AppPopupEnter {}
+
+        exit: AppPopupExit {}
         id: cardMenu
         property string comicId: ""
 

@@ -32,6 +32,10 @@ Text {
         default: return Theme.text
         }
     }
+    Behavior on color {
+        enabled: Theme.motionEnabled
+        ColorAnimation { duration: Theme.durationFast }
+    }
     wrapMode: wrap ? Text.WordWrap : Text.NoWrap
     elide: wrap ? Text.ElideNone : Text.ElideRight
     verticalAlignment: Text.AlignVCenter

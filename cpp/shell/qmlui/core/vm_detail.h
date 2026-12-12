@@ -5,6 +5,8 @@
 #include <QStringList>
 #include <QVariantList>
 
+struct JmAlbum;
+
 class DetailVm : public QObject
 {
     Q_OBJECT
@@ -33,6 +35,9 @@ public:
     QString error() const { return error_; }
 
     Q_INVOKABLE void open(const QString &albumId);
+    // 测试支撑：不经网络注入一条迟到/当前响应。
+    Q_INVOKABLE void simulateAlbumReadyForTest(const QString &albumId, const QString &title);
+    Q_INVOKABLE void simulateAlbumFailedForTest(const QString &albumId, const QString &err);
     // 下载：一次可给多章（详情页「下载全部 / 最新 N 话 / 自选」）
     Q_INVOKABLE void download(const QVariantList &chapters);
     Q_INVOKABLE void downloadAll();
@@ -46,6 +51,7 @@ signals:
 private:
     DetailVm();
     void Wire();
+    void HandleAlbumReady(bool ok, const JmAlbum &album, const QString &err);
 
     QString albumId_;
     QString title_;

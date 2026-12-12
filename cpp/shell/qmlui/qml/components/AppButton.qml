@@ -20,7 +20,13 @@ Button {
     leftPadding: Theme.spaceLg
     rightPadding: Theme.spaceLg
     focusPolicy: Qt.StrongFocus
+    hoverEnabled: true
     enabled: !busy
+    scale: control.down ? 0.98 : 1
+    Behavior on scale {
+        enabled: Theme.motionEnabled
+        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+    }
 
     readonly property color _contentColor: {
         if (!control.enabled)
@@ -41,14 +47,18 @@ Button {
                 return Theme.surfaceAlt
             switch (control.variant) {
             case "primary":
-                return control.down ? Theme.accentHover : Theme.accent
+                return control.down || control.hovered ? Theme.accentHover : Theme.accent
             case "danger":
-                return control.down ? Theme.danger.darker(110) : Theme.danger
+                return control.down || control.hovered ? Theme.danger.darker(110) : Theme.danger
             case "secondary":
-                return control.down ? Theme.surfaceHover : Theme.surface
+                return control.down || control.hovered ? Theme.surfaceHover : Theme.surface
             default:
-                return control.down ? Theme.surfaceHover : "transparent"
+                return control.down || control.hovered ? Theme.surfaceHover : "transparent"
             }
+        }
+        Behavior on color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
         }
         border.width: control.variant === "secondary" ? 1 : 0
         border.color: Theme.dividerStrong
@@ -60,7 +70,12 @@ Button {
             color: "transparent"
             border.width: 2
             border.color: Theme.accent
-            visible: control.visualFocus
+            opacity: control.visualFocus ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast }
+            }
         }
     }
 
@@ -68,7 +83,7 @@ Button {
         spacing: Theme.spaceSm
 
         AppBusy {
-            on: control.busy
+            running: control.busy
             size: Theme.fontBody + 4
             anchors.verticalCenter: parent.verticalCenter
         }

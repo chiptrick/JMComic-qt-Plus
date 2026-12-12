@@ -53,18 +53,37 @@ Item {
     property var pager: null
     property bool motionBefore: true
     property bool motionCanToggle: false
+    property bool appBusyAfterLogin: false
+    property var toastId1: 0
+    property var toastId2: 0
+    property int proxyToastCount: 0
+    property string proxySelectedBefore: ""
+    property int categoryTotalBefore: -1
 
     readonly property string fakeAlbum: "regress-album"
     readonly property string fakeChapter: "regress-chapter"
     readonly property string fakeKey: fakeAlbum + "/" + fakeChapter
     readonly property string deadHost: "127.0.0.1:1"
 
-    // 真实 ComicGrid 布局探针：验证计算列数与实际排布一致。
+    // 危险操作确认框：与页面里用的是同一个组件，danger=true 时默认聚焦「取消」。
+    // 隐藏探针：只用于验证加载指示器的淡出时序，不参与页面布局。
+    AppBusy {
+        id: busyProbe
+        x: -1000
+        y: -1000
+        size: 16
+        running: false
+    }
+
     RegressionGrid {
         id: gridProbe
     }
 
-    // 危险操作确认框：与页面里用的是同一个组件，danger=true 时默认聚焦「取消」。
+    Connections {
+        target: Proxy
+        function onToast(text, tone) { root.proxyToastCount += 1 }
+    }
+
     ConfirmDialog {
         id: dangerConfirm
         title: qsTr("删除下载任务")
@@ -107,7 +126,9 @@ Item {
             readerAutoSr: Reader.autoSr,
             readerTurnMs: Reader.turnMs,
             readerScrollStep: Reader.scrollStep,
-            readerScrollMs: Reader.scrollMs
+            readerScrollMs: Reader.scrollMs,
+            windowW: host.width,
+            windowH: host.height
         }
         buildSteps()
         idx = 0
@@ -214,6 +235,18 @@ Item {
         return null
     }
 
+    function hasFocusWithin(item) {
+        if (!item)
+            return false
+        var p = host.activeFocusItem
+        while (p) {
+            if (p === item)
+                return true
+            p = p.parent
+        }
+        return false
+    }
+
     function taskOf(key) {
         for (var i = 0; i < Downloads.tasks.length; ++i) {
             if (Downloads.tasks[i].key === key)
@@ -225,7 +258,7 @@ Item {
     function pageStep(id) {
         return {
             name: "页面 " + id,
-            wait: 160,
+            wait: 260,
             run: function() {
                 Regress.blockNetwork()
                 host.openPage(id)
@@ -241,6 +274,10 @@ Item {
 
                 // 越界：左/右/下三条边界分别断言（下边界跳过纵向滚动容器）
                 var item = host.currentPageItem()
+                Regress.check(root.hasFocusWithin(item),
+                              "页面 " + id + " 切换后焦点落在页面内",
+                              "activeFocus 在页面项树内",
+                              item === null ? "页面为空" : "activeFocusItem 不在页面内")
                 var b = item ? Regress.boundsViolations(item, 24)
                              : ({ left: [], right: [], bottom: [] })
                 Regress.check(b.right.length === 0,
@@ -372,11 +409,14 @@ Item {
             Regress.check(Theme.motionEnabled === expected,
                           "motionEnabled = 用户开关 ∧ 非系统减少动效 ∧ 非 --no-anim",
                           String(expected), String(Theme.motionEnabled))
-            Regress.check(Theme.durationFast === (expected ? 120 : 0)
-                          && Theme.durationBase === (expected ? 180 : 0)
-                          && Theme.durationSlow === (expected ? 240 : 0),
-                          "动效开启 120/180/240，关闭时全部为 0",
-                          expected ? "120/180/240" : "0/0/0",
+            var fast = expected ? (Theme.lowPerformance ? 60 : 120) : 0
+            var base = expected ? (Theme.lowPerformance ? 90 : 180) : 0
+            var slow = expected ? (Theme.lowPerformance ? 120 : 240) : 0
+            Regress.check(Theme.durationFast === fast
+                          && Theme.durationBase === base
+                          && Theme.durationSlow === slow,
+                          "动效开启按档位取 120/180/240（低性能减半），关闭时全为 0",
+                          fast + "/" + base + "/" + slow,
                           Theme.durationFast + "/" + Theme.durationBase + "/"
                           + Theme.durationSlow)
         }, 0)
@@ -392,9 +432,10 @@ Item {
                 Regress.check(now === !root.motionBefore,
                               "设置页开关能即时关闭/开启动效",
                               String(!root.motionBefore), String(now))
-                Regress.check(Theme.durationFast === (now ? 120 : 0),
-                              "关闭时 durationFast=0，开启时回到 120",
-                              now ? "120" : "0", String(Theme.durationFast))
+                var expectFast = now ? (Theme.lowPerformance ? 60 : 120) : 0
+                Regress.check(Theme.durationFast === expectFast,
+                              "关闭时 durationFast=0，开启时按档位恢复",
+                              String(expectFast), String(Theme.durationFast))
                 Regress.check(Regress.iniValue("ui/motionEnabled") === (now ? "1" : "0"),
                               "动效开关写入 ui.ini",
                               now ? "1" : "0", Regress.iniValue("ui/motionEnabled"))
@@ -410,6 +451,202 @@ Item {
                               + " duration=" + Theme.durationFast)
             }
         }, 40)
+
+        Regress.note("== 0.6 P1 交互 / 异常 / 可访问性")
+        addStep("加载指示器出现", function() {
+            busyProbe.running = true
+        }, function() {
+            Regress.check(busyProbe.opacity > 0,
+                          "AppBusy 出现时 opacity 大于 0",
+                          ">0", String(busyProbe.opacity))
+        }, 30)
+
+        addStep("加载指示器停止先淡出", function() {
+            busyProbe.running = false
+        }, function() {
+            if (Theme.motionEnabled) {
+                Regress.check(busyProbe.opacity > 0 && busyProbe.opacity < 1,
+                              "停止瞬间仍在淡出，不硬切隐藏",
+                              "0 < opacity < 1", String(busyProbe.opacity))
+            } else {
+                Regress.check(!busyProbe.visible,
+                              "关闭动效时加载指示器直接隐藏",
+                              "visible=false", "visible=" + busyProbe.visible)
+            }
+        }, 50)
+
+        addStep("加载指示器淡出完成", function() {}, function() {
+            Regress.check(!busyProbe.visible && busyProbe.opacity < 0.01,
+                          "淡出结束后 visible=false",
+                          "visible=false opacity<0.01",
+                          "visible=" + busyProbe.visible + " opacity=" + busyProbe.opacity)
+        }, 220)
+
+        addStep("Toast 队列旧项计时不被重置", function() {
+            Toasts.clear()
+            root.toastId1 = Toasts.show("toast-1", { duration: 500 })
+            root.toastId2 = 0
+        }, function() {
+            root.toastId2 = Toasts.show("toast-2", { duration: 500 })
+        }, 250)
+
+        addStep("Toast 到期独立", function() {}, function() {
+            var onlySecond = !Toasts.has(root.toastId1) && Toasts.has(root.toastId2)
+            Regress.check(onlySecond,
+                          "新增 Toast 不重置旧 Toast：旧项按时消失",
+                          "toastId1 已移除且 toastId2 仍在",
+                          "hasId1=" + Toasts.has(root.toastId1)
+                          + " hasId2=" + Toasts.has(root.toastId2)
+                          + " count=" + Toasts.model.count)
+            Toasts.clear()
+        }, 470)
+
+        addStep("401 复位登录 busy", function() {
+            Regress.blockNetwork()
+            App.login("regress-user", "regress-pass")
+            root.appBusyAfterLogin = App.busy
+            Regress.expireSession("401")
+        }, function() {
+            Regress.check(root.appBusyAfterLogin === true && App.busy === false
+                          && App.loggedIn === false,
+                          "SessionExpired 后登录 busy 立刻复位",
+                          "busyBefore=true busyAfter=false loggedIn=false",
+                          "before=" + root.appBusyAfterLogin + " after=" + App.busy
+                          + " loggedIn=" + App.loggedIn)
+            App.logout()
+        }, 30)
+
+        addStep("Home 超时收口", function() {
+            Regress.blockNetwork()
+            Home.load()
+            Home.simulateTimeoutForTest()
+        }, function() {
+            Regress.check(Home.loading === false && Home.refreshing === false
+                          && Home.error !== "",
+                          "Home 超时后 loading/refreshing 复位并进入错误态",
+                          "loading=false refreshing=false error!=''",
+                          "loading=" + Home.loading + " refreshing=" + Home.refreshing
+                          + " error=" + Home.error)
+        }, 30)
+
+        addStep("Detail 迟到响应被丢弃", function() {
+            Detail.open("p1-new-album")
+            Detail.simulateAlbumReadyForTest("p1-old-album", "旧作品")
+        }, function() {
+            Regress.check(Detail.title !== "旧作品",
+                          "旧 albumId 的迟到响应不覆盖详情",
+                          "title!=旧作品", "title=" + Detail.title)
+            Detail.simulateAlbumReadyForTest("p1-new-album", "新作品")
+        }, 30)
+
+        addStep("Detail 当前响应生效", function() {}, function() {
+            Regress.check(Detail.title === "新作品" && Detail.loading === false,
+                          "当前 albumId 的响应正常应用",
+                          "title=新作品 loading=false",
+                          "title=" + Detail.title + " loading=" + Detail.loading)
+        }, 30)
+
+        addStep("Category 迟到响应被丢弃", function() {
+            Category.loadWeekly(3)
+            root.categoryTotalBefore = Category.total
+            Category.simulateSerializationReadyForTest(1, 99)
+        }, function() {
+            Regress.check(Category.day === 3 && Category.total === root.categoryTotalBefore,
+                          "旧 day 的迟到响应不覆盖当前分类",
+                          "day=3 total=" + root.categoryTotalBefore,
+                          "day=" + Category.day + " total=" + Category.total)
+            Category.simulateSerializationReadyForTest(3, 7)
+        }, 30)
+
+        addStep("Category 当前响应生效", function() {}, function() {
+            Regress.check(Category.total === 7 && Category.loading === false,
+                          "当前 day 的响应正常应用",
+                          "total=7 loading=false",
+                          "total=" + Category.total + " loading=" + Category.loading)
+        }, 30)
+
+        addStep("取消节点测速丢弃在飞结果", function() {
+            root.proxySelectedBefore = Proxy.selectedIp
+            root.proxyToastCount = 0
+            Proxy.beginNodeTestForTest()
+            Proxy.cancel()
+            Proxy.simulateNodesFinishedForTest("203.0.113.9")
+        }, function() {
+            Regress.check(Proxy.selectedIp === root.proxySelectedBefore
+                          && Proxy.testingNodes === false
+                          && root.proxyToastCount === 0,
+                          "取消后不选节点、不弹成功 toast",
+                          "selected 不变 testing=false toastCount=0",
+                          "selected=" + Proxy.selectedIp + " testing=" + Proxy.testingNodes
+                          + " toastCount=" + root.proxyToastCount)
+        }, 30)
+
+        addStep("主题切换有遮罩过渡", function() {
+            Regress.blockNetwork()
+            root.savedTheme = Theme.mode
+            Settings.themeMode = Theme.mode === "dark" ? "light" : "dark"
+        }, function() {
+            if (Theme.motionEnabled)
+                Regress.check(host.themeVeilOpacity() > 0,
+                              "主题切换瞬间遮罩已盖住整树",
+                              "veilOpacity>0", String(host.themeVeilOpacity()))
+            else
+                Regress.check(host.themeVeilOpacity() < 0.01,
+                              "关闭动效时主题直接切换",
+                              "veilOpacity=0", String(host.themeVeilOpacity()))
+        }, 30)
+
+        addStep("主题遮罩淡出完成", function() {}, function() {
+            Regress.check(host.themeVeilOpacity() < 0.01,
+                          "主题过渡 180ms 内淡出完成",
+                          "veilOpacity<0.01", String(host.themeVeilOpacity()))
+            Settings.themeMode = root.savedTheme
+        }, 280)
+
+        addStep("快速连点导航 20 次", function() {
+            Regress.blockNetwork()
+            for (var i = 0; i < 20; ++i)
+                Nav.go(i % 2 === 0 ? "me" : "library", {})
+        }, function() {
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.depth === 0 && Nav.currentPage === "library",
+                          "连点导航后落在最后一次目标页",
+                          "depth=0 page=library",
+                          "depth=" + Nav.depth + " page=" + Nav.currentPage)
+            Regress.check(warn === "", "连点导航无 QML 错误", "无 QML 错误", warn)
+        }, 500)
+
+        addStep("运行时 resize 到窄屏", function() {
+            Regress.blockNetwork()
+            host.width = 400
+            host.height = 800
+        }, function() {
+            var item = host.currentPageItem()
+            var b = item ? Regress.boundsViolations(item, 24)
+                         : ({ left: [], right: [], bottom: [] })
+            var warn = Regress.takeWarnings()
+            Regress.check(host.width === 400 && b.left.length === 0 && b.right.length === 0,
+                          "运行时缩窄窗口后无左右错位",
+                          "width=400 无左右溢出",
+                          "width=" + host.width + " left=" + b.left.join(";")
+                          + " right=" + b.right.join(";"))
+            Regress.check(warn === "", "运行时 resize 无 QML 错误", "无 QML 错误", warn)
+        }, 450)
+
+        addStep("运行时 resize 恢复", function() {
+            host.width = root.saved.windowW
+            host.height = root.saved.windowH
+        }, function() {
+            var item = host.currentPageItem()
+            var b = item ? Regress.boundsViolations(item, 24)
+                         : ({ left: [], right: [], bottom: [] })
+            Regress.check(host.width === root.saved.windowW
+                          && b.left.length === 0 && b.right.length === 0,
+                          "恢复窗口尺寸后无左右错位",
+                          "width=" + root.saved.windowW + " 无左右溢出",
+                          "width=" + host.width + " left=" + b.left.join(";")
+                          + " right=" + b.right.join(";"))
+        }, 450)
 
         Regress.note("== 1.5 [GRID] 作品网格列数（计算 vs 实际排布）")
         addGridProbeSteps()

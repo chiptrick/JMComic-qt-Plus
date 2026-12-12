@@ -28,8 +28,12 @@ Item {
         anchors.leftMargin: Theme.spaceMd
         anchors.rightMargin: Theme.spaceMd
         spacing: Theme.spaceXs
-        visible: Home.sections.length > 0
-
+        opacity: Home.sections.length > 0 ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         SectionStrip {
             id: strip
             width: parent.width
@@ -68,8 +72,12 @@ Item {
     // ---------------------------------------------------------------- 状态
     Item {
         anchors.fill: parent
-        visible: Home.loading && Home.sections.length === 0
-
+        opacity: Home.loading && Home.sections.length === 0 ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         Column {
             anchors.fill: parent
             anchors.margins: Theme.spaceMd
@@ -97,7 +105,12 @@ Item {
     EmptyState {
         anchors.centerIn: parent
         width: parent.width
-        visible: !Home.loading && Home.sections.length === 0
+        opacity: !Home.loading && Home.sections.length === 0 ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+        }
         iconName: Home.error !== "" ? "info" : "grid"
         title: Home.error !== "" ? qsTr("首页加载失败") : qsTr("暂无内容")
         description: Home.error
@@ -108,6 +121,8 @@ Item {
 
     // ---------------------------------------------------------------- 卡片菜单
     Menu {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
         id: cardMenu
         property string comicId: ""
 

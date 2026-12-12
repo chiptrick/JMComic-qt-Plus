@@ -14,6 +14,10 @@ Item {
     id: shell
 
     readonly property bool compact: width < 900
+    // 每个页面最近一次获得焦点的控件；pop 回去时优先恢复它。
+    property var focusMemory: ({})
+    // 过渡中再次切换顶层页签：记下最后一次意图，等过渡结束再执行。
+    property var pendingSwitch: null
 
     readonly property var tabs: [
         { id: "home", title: qsTr("首页"), icon: "home" },
@@ -109,13 +113,56 @@ Item {
         return { page: "home", params: ({}) }
     }
 
+    function rememberFocus() {
+        var item = stack.currentItem
+        if (!item || !item.pageId)
+            return
+        var af = shell.Window.activeFocusItem
+        if (af)
+            focusMemory[item.pageId] = af
+    }
+
+    function restoreFocus() {
+        var item = stack.currentItem
+        if (!item)
+            return
+        // 页面自己在 Component.onCompleted 里已经聚焦了输入框时，不要抢走。
+        var p = shell.Window.activeFocusItem
+        while (p) {
+            if (p === item)
+                return
+            p = p.parent
+        }
+        var saved = focusMemory[item.pageId]
+        if (saved) {
+            try {
+                if (saved.visible) {
+                    saved.forceActiveFocus()
+                    return
+                }
+            } catch (e) {
+                // 上次页面实例已销毁：回落到页面根。
+            }
+        }
+        item.focus = true
+        item.forceActiveFocus()
+    }
+
     function pushPage(page, params) {
+        if (stack.busy)
+            return
+        rememberFocus()
         var t = normalizeTarget(page, params)
         stack.push(componentFor(t.page), { params: t.params, pageId: t.page })
         syncNav()
     }
 
     function switchTab(page, params) {
+        if (stack.busy) {
+            pendingSwitch = { page: page, params: params || ({}) }
+            return
+        }
+        rememberFocus()
         // 顶层切换不压栈：先把栈清到根，再同级淡入
         var t = normalizeTarget(page, params)
         while (stack.depth > 1)
@@ -124,7 +171,11 @@ Item {
         syncNav()
     }
 
+    // reset 明确保持「瞬切」语义（启动/回首页/测试用），不与 push/pop 的位移混用。
     function resetTo(page, params) {
+        if (stack.busy)
+            return
+        rememberFocus()
         var t = normalizeTarget(page, params)
         while (stack.depth > 1)
             stack.pop(null, StackView.Immediate)
@@ -133,15 +184,18 @@ Item {
         syncNav()
     }
 
+    function popPage() {
+        if (stack.busy || stack.depth <= 1)
+            return
+        rememberFocus()
+        stack.pop()
+        syncNav()
+    }
+
     Connections {
         target: Nav
         function onPushRequested(page, params) { shell.pushPage(page, params) }
-        function onPopRequested() {
-            if (stack.depth > 1) {
-                stack.pop()
-                shell.syncNav()
-            }
-        }
+        function onPopRequested() { shell.popPage() }
         function onSwitchRequested(page, params) { shell.switchTab(page, params) }
         function onResetRequested(page, params) { shell.resetTo(page, params) }
     }
@@ -182,6 +236,25 @@ Item {
                 enabled: Theme.motionEnabled
                 NumberAnimation { property: "x"; from: 0; to: stack.width
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
+            }
+
+            onWidthChanged: if (busy && currentItem) {
+                currentItem.x = 0
+                currentItem.opacity = 1
+            }
+            onHeightChanged: if (busy && currentItem) currentItem.y = 0
+
+            onBusyChanged: {
+                Nav.busy = busy
+                if (!busy && shell.pendingSwitch) {
+                    var p = shell.pendingSwitch
+                    shell.pendingSwitch = null
+                    shell.switchTab(p.page, p.params)
+                }
+            }
+            onCurrentItemChanged: {
+                syncNav()
+                Qt.callLater(restoreFocus)
             }
             replaceEnter: Transition {
                 enabled: Theme.motionEnabled
@@ -250,6 +323,10 @@ Item {
         anchors.left: parent.left
         color: Theme.bgAlt
         visible: !shell.compact
+        Behavior on width {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationBase; easing.type: Easing.OutCubic }
+        }
 
         Column {
             anchors.top: parent.top
@@ -268,6 +345,10 @@ Item {
                         anchors.fill: parent
                         radius: Theme.radiusMd
                         color: Nav.activeTab === modelData.id ? Theme.accentSoft : "transparent"
+        Behavior on color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast }
+        }
                     }
 
                     Column {
@@ -307,6 +388,10 @@ Item {
         anchors.bottom: parent.bottom
         color: Theme.bgAlt
         visible: shell.compact
+        Behavior on height {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationBase; easing.type: Easing.OutCubic }
+        }
 
         Row {
             anchors.fill: parent

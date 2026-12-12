@@ -49,6 +49,7 @@ Item {
             to: root.to
             stepSize: root.stepSize
             value: root.value
+            enabled: root.editable
             focusPolicy: Qt.StrongFocus
             onMoved: {
                 root.value = value

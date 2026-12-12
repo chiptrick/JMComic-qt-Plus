@@ -39,6 +39,14 @@ Item {
             strokeColor: root._filled ? "transparent" : root.color
             fillColor: root._filled ? root.color : "transparent"
             strokeWidth: root.strokeWidth
+            Behavior on strokeColor {
+                enabled: Theme.motionEnabled
+                ColorAnimation { duration: Theme.durationFast }
+            }
+            Behavior on fillColor {
+                enabled: Theme.motionEnabled
+                ColorAnimation { duration: Theme.durationFast }
+            }
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg { path: root._path }

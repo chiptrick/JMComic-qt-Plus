@@ -1,4 +1,4 @@
-// Toast 呈现层：渲染 Toasts 单例的队列。
+// Toast 呈现层：渲染 Toasts 单例的 ListModel 队列。
 import QtQuick
 import JmUi
 
@@ -12,24 +12,79 @@ Item {
         spacing: Theme.spaceSm
 
         Repeater {
-            model: Toasts.items
+            model: Toasts.model
 
             delegate: Rectangle {
                 id: toast
-                required property var modelData
-                required property int index
+                required property var id
+                required property string text
+                required property string tone
+                required property string actionText
+                required property int duration
+
+                property bool closing: false
 
                 width: Math.min(row.implicitWidth + Theme.spaceLg * 2, root.width - Theme.spaceXxl)
                 height: Theme.touchMin
                 radius: Theme.radiusMd
                 color: Theme.overlay
                 border.width: 1
-                border.color: modelData.tone === "danger" ? Theme.danger : Theme.divider
+                border.color: tone === "danger" ? Theme.danger : Theme.divider
+                opacity: 0
+                visible: opacity > 0
+
+                transform: Translate { id: shift; y: 12 }
 
                 // Qt 6.12 QML Accessible 支持 AlertMessage；Toast 是页面上方的即时提示。
-                Accessible.role: toast.modelData.tone === "danger" ? Accessible.AlertMessage
-                                                                    : Accessible.StaticText
-                Accessible.name: toast.modelData.text
+                Accessible.role: tone === "danger" ? Accessible.AlertMessage
+                                                    : Accessible.StaticText
+                Accessible.name: text
+                Component.onCompleted: {
+                    Accessible.announce(text)
+                    if (Theme.motionEnabled)
+                        enterAnim.start()
+                    else {
+                        toast.opacity = 1
+                        shift.y = 0
+                    }
+                }
+
+                ParallelAnimation {
+                    id: enterAnim
+                    NumberAnimation { target: toast; property: "opacity"; from: 0; to: 1
+                                      duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: shift; property: "y"; from: 12; to: 0
+                                      duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                }
+
+                ParallelAnimation {
+                    id: exitAnim
+                    NumberAnimation { target: toast; property: "opacity"; to: 0
+                                      duration: Theme.durationFast; easing.type: Easing.InCubic }
+                    NumberAnimation { target: shift; property: "y"; to: 8
+                                      duration: Theme.durationFast; easing.type: Easing.InCubic }
+                    onFinished: Toasts.dismiss(toast.id)
+                }
+
+                function closeAnimated() {
+                    if (closing)
+                        return
+                    closing = true
+                    if (Theme.motionEnabled) {
+                        exitAnim.start()
+                        // 兜底：动画的 onFinished 在部分平台/合成器下可能被推迟，
+                        // 到点后无论如何都要把这条从 ListModel 移除。
+                        removeTimer.start()
+                    } else {
+                        Toasts.dismiss(id)
+                    }
+                }
+
+                Timer {
+                    id: removeTimer
+                    interval: Theme.durationFast + 60
+                    onTriggered: Toasts.dismiss(toast.id)
+                }
 
                 Row {
                     id: row
@@ -37,21 +92,20 @@ Item {
                     spacing: Theme.spaceMd
 
                     AppText {
-                        text: toast.modelData.text
-                        tone: toast.modelData.tone === "danger" ? "danger"
-                              : (toast.modelData.tone === "success" ? "success" : "text")
+                        text: toast.text
+                        tone: toast.tone === "danger" ? "danger"
+                              : (toast.tone === "success" ? "success" : "text")
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
                     AppButton {
-                        text: toast.modelData.actionText
+                        text: toast.actionText
                         variant: "ghost"
-                        visible: toast.modelData.actionText !== ""
+                        visible: toast.actionText !== ""
                         anchors.verticalCenter: parent.verticalCenter
                         onClicked: {
-                            if (toast.modelData.onAction)
-                                toast.modelData.onAction()
-                            Toasts.dismiss(toast.modelData.id)
+                            Toasts.invokeAction(toast.id)
+                            toast.closeAnimated()
                         }
                     }
 
@@ -63,14 +117,14 @@ Item {
                         width: Theme.spaceXl
                         height: Theme.spaceXl
                         anchors.verticalCenter: parent.verticalCenter
-                        onClicked: Toasts.dismiss(toast.modelData.id)
+                        onClicked: toast.closeAnimated()
                     }
                 }
 
                 Timer {
-                    interval: toast.modelData.duration
-                    running: true
-                    onTriggered: Toasts.dismiss(toast.modelData.id)
+                    interval: Math.max(500, toast.duration)
+                    running: !toast.closing
+                    onTriggered: toast.closeAnimated()
                 }
             }
         }

@@ -18,8 +18,14 @@ Switch {
         x: (control.width - width) / 2
         y: (control.height - height) / 2
         radius: height / 2
-        color: control.checked ? Theme.accent : Theme.dividerStrong
+        color: control.checked
+               ? (control.hovered ? Theme.accentHover : Theme.accent)
+               : Theme.dividerStrong
         opacity: control.enabled ? 1 : 0.5
+        Behavior on color {
+            enabled: Theme.motionEnabled
+            ColorAnimation { duration: Theme.durationFast }
+        }
 
         Rectangle {
             width: 18
@@ -30,7 +36,7 @@ Switch {
             color: Theme.surface
 
             Behavior on x {
-                enabled: Theme.motionEnabled
+                enabled: control.enabled && Theme.motionEnabled
                 NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
             }
         }
@@ -42,7 +48,12 @@ Switch {
             color: "transparent"
             border.width: 2
             border.color: Theme.accent
-            visible: control.visualFocus
+            opacity: control.visualFocus ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast }
+            }
         }
     }
 
