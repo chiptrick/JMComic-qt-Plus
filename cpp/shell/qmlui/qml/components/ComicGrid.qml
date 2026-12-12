@@ -15,8 +15,12 @@ Item {
     signal longPressed(string comicId, real globalX, real globalY)
     signal reachedBottom
 
-    readonly property int columns: Math.max(2, Math.floor((width + spacing) / (minCellWidth + spacing)))
-    readonly property int cellWidth: Math.floor((width - spacing * (columns - 1)) / columns)
+    readonly property int columns: Math.max(2, Math.floor(width / (minCellWidth + spacing)))
+    // GridView 每格占 cellWidth + spacing（最后一格也带右侧间距）。列数按
+    // 「每列 minCellWidth + spacing」计算，cellWidth 再扣掉 columns 个间距；
+    // 否则总宽会多出 spacing，GridView 排不下计算结果，右侧空出整整一列
+    //（WSA 实测：360dp 只显示 1 列，宽窗口 5 列占不满）。
+    readonly property int cellWidth: Math.max(1, Math.floor((width - spacing * columns) / columns))
 
     onCellWidthChanged: {
         if (model && model.setCoverWidth)

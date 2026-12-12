@@ -20,6 +20,7 @@ Item {
     // main.cpp 传入 Main.qml 根窗口：复用它的 pageIds() / openPage()，
     // 也就是 --smoke 走的那条逐页导航路径，不另造一份页面清单。
     property var host: null
+    property bool gridOnly: false
 
     property var steps: []
     property int idx: 0
@@ -57,6 +58,11 @@ Item {
     readonly property string fakeChapter: "regress-chapter"
     readonly property string fakeKey: fakeAlbum + "/" + fakeChapter
     readonly property string deadHost: "127.0.0.1:1"
+
+    // 真实 ComicGrid 布局探针：验证计算列数与实际排布一致。
+    RegressionGrid {
+        id: gridProbe
+    }
 
     // 危险操作确认框：与页面里用的是同一个组件，danger=true 时默认聚焦「取消」。
     ConfirmDialog {
@@ -291,9 +297,59 @@ Item {
         }
     }
 
+    function gridWidthStep(w) {
+        return {
+            name: "作品网格 " + w + "dp",
+            wait: 220,
+            run: function() {
+                Regress.blockNetwork()
+                gridProbe.seed(48)
+                gridProbe.setGridWidth(w)
+            },
+            verify: function() {
+                var r = gridProbe.report()
+                Regress.check(r.ok, "[GRID] " + w + "dp 探针可读取",
+                              "GridView + 第一行 delegate", r.ok ? "ok" : r.reason)
+                if (!r.ok)
+                    return
+                var expected = Math.max(2, Math.floor(w / (r.minCellWidth + r.spacing)))
+                Regress.check(r.columns === expected,
+                              "[GRID] " + w + "dp 计算列数",
+                              String(expected), String(r.columns))
+                Regress.check(r.capacity === r.columns,
+                              "[GRID] " + w + "dp GridView 实际容量",
+                              String(r.columns), "capacity=" + r.capacity
+                              + " cellWidth=" + r.cellWidth)
+                Regress.check(r.firstRow === r.columns,
+                              "[GRID] " + w + "dp 第一行实际 delegate 数",
+                              String(r.columns), "firstRow=" + r.firstRow
+                              + " children=" + r.contentChildren + "/" + r.viewCount
+                              + " minY=" + r.minY + " x=[" + r.firstXs + "]")
+                var gap = r.width - r.rightEdge
+                var limit = r.spacing + r.columns + 2
+                Regress.check(gap >= 0 && gap <= limit,
+                              "[GRID] " + w + "dp 右侧余量",
+                              "0.." + limit, "gap=" + gap.toFixed(1))
+            }
+        }
+    }
+
+    function addGridProbeSteps() {
+        var widths = [360, 400, 412, 600, 720, 1024, 1280]
+        for (var i = 0; i < widths.length; ++i)
+            steps.push(gridWidthStep(widths[i]))
+    }
+
     // ---------------------------------------------------------------- 用例
     function buildSteps() {
         steps = []
+
+        if (gridOnly) {
+            Regress.note("== [GRID] 作品网格列数（计算 vs 实际排布）")
+            addStep("阻断网络", function() { Regress.blockNetwork() }, null, 0)
+            addGridProbeSteps()
+            return
+        }
 
         Regress.note("== 0. 离线前置")
         addStep("阻断网络", function() {
@@ -354,6 +410,9 @@ Item {
                               + " duration=" + Theme.durationFast)
             }
         }, 40)
+
+        Regress.note("== 1.5 [GRID] 作品网格列数（计算 vs 实际排布）")
+        addGridProbeSteps()
 
         Regress.note("== 1. 页面实例化（复用 --smoke 的 pageIds / openPage）")
         addStep("页面注册表", function() {}, function() {

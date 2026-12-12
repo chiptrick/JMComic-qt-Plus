@@ -133,12 +133,15 @@ int main(int argc, char *argv[])
                                      QStringLiteral("WxH"));
     const QCommandLineOption regressOpt(QStringLiteral("regress"),
                                         QStringLiteral("离线回归门禁：跑完打印 PASS/FAIL/SKIP，有 FAIL 时非 0 退出"));
+    const QCommandLineOption gridCheckOpt(QStringLiteral("gridcheck"),
+                                          QStringLiteral("只跑作品网格计算列数/实际排布一致性检查，打印 PASS/FAIL 后退出"));
     const QCommandLineOption noAnimOpt(QStringLiteral("no-anim"),
                                        QStringLiteral("本次运行关闭全部动效（不写设置）"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
     parser.addOption(shotOpt);
     parser.addOption(regressOpt);
+    parser.addOption(gridCheckOpt);
     parser.addOption(sizeOpt);
     parser.addOption(noAnimOpt);
 
@@ -164,9 +167,12 @@ int main(int argc, char *argv[])
 #endif
     parser.process(args);
 
+    // --gridcheck 复用 --regress 的隔离/阻断/断言/退出码基础设施，只加载网格用例。
+    const bool regressMode = parser.isSet(regressOpt) || parser.isSet(gridCheckOpt);
+
     // 回归门禁跑在隔离的配置目录里：不读写真实 ui.ini / session.ini，
     // 初始状态（未登录 / 直连）也因此是确定的。必须早于 DataMigrator / SessionStore。
-    if (parser.isSet(regressOpt))
+    if (regressMode)
         Regression::UseIsolatedConfig();
 
     // 样式必须在加载任何 QML 之前定死：Controls 的默认样式会因平台不同而变，
@@ -196,7 +202,7 @@ int main(int argc, char *argv[])
 
     // 回归门禁：QML 一加载首页就会发首屏请求，所以阻断必须早于引擎加载；
     // 计数单例也在这里注册（单例名 Regress，避开同名 QML 文件 Regression.qml）。
-    if (parser.isSet(regressOpt)) {
+    if (regressMode) {
         Regression::I().blockNetwork();
         qmlRegisterSingletonInstance("JmUi", 1, 0, "Regress", &Regression::I());
     }
@@ -229,7 +235,7 @@ int main(int argc, char *argv[])
     });
 
     // 回归门禁：Main 加载期间的 QML 错误也要记进断言，所以先接管 warnings。
-    if (parser.isSet(regressOpt))
+    if (regressMode)
         Regression::I().Attach(&engine);
 
     engine.loadFromModule("JmUi", "Main");
@@ -250,7 +256,7 @@ int main(int argc, char *argv[])
         QMetaObject::invokeMethod(root, "runSmoke", Q_ARG(QVariant, dir));
     } else if (parser.isSet(pageOpt)) {
         QMetaObject::invokeMethod(root, "openPage", Q_ARG(QVariant, parser.value(pageOpt)));
-    } else if (parser.isSet(regressOpt)) {
+    } else if (regressMode) {
         // 断言驱动在 QML（Regression.qml）：只有那里能同时拿到 Nav / 页面注册表 /
         // Theme 令牌 / 确认框焦点；计数、打印、退出码与看门狗在 C++。
         // 组件故意不销毁：驱动对象要活到进程退出。
@@ -267,6 +273,7 @@ int main(int argc, char *argv[])
             return 2;
         }
         driver->setProperty("host", QVariant::fromValue(root));
+        driver->setProperty("gridOnly", parser.isSet(gridCheckOpt));
         // 挂进窗口：确认框（Popup/Overlay）必须在窗口里才能打开并拿到焦点。
         if (auto *item = qobject_cast<QQuickItem *>(driver)) {
             if (auto *win = qobject_cast<QQuickWindow *>(root))
