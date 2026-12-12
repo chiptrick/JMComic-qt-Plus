@@ -26,6 +26,11 @@ Item {
                 border.width: 1
                 border.color: modelData.tone === "danger" ? Theme.danger : Theme.divider
 
+                // Qt 6.12 QML Accessible 支持 AlertMessage；Toast 是页面上方的即时提示。
+                Accessible.role: toast.modelData.tone === "danger" ? Accessible.AlertMessage
+                                                                    : Accessible.StaticText
+                Accessible.name: toast.modelData.text
+
                 Row {
                     id: row
                     anchors.centerIn: parent
@@ -52,6 +57,7 @@ Item {
 
                     AppIconButton {
                         iconName: "close"
+                        accessibleName: qsTr("关闭通知")
                         iconSize: Theme.fontCaption
                         iconColor: Theme.textDim
                         width: Theme.spaceXl

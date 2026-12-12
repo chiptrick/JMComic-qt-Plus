@@ -87,9 +87,13 @@ def main():
 
     offsets = ZipOffsets(apk)
     bad_zip = []       # (name, reason)
-    bad_elf = []       # (name, min_align)
+    bad_elf = []       # (name, reason)
     total = len(offsets)
     print("apk: %s (%d .so)" % (os.path.basename(apk), total))
+    if total == 0:
+        # 没有 lib/**/*.so 的 APK 不能证明任何对齐；旧版在这里空通过。
+        print("FAIL: APK 内没有 lib/**/*.so，无法验证 16 KB 页对齐")
+        return 1
 
     with tempfile.TemporaryDirectory() as td, zipfile.ZipFile(apk) as z:
         for name in sorted(offsets):
@@ -112,22 +116,32 @@ def main():
                     machine = line.split(":", 1)[-1].strip()
                     break
             out = subprocess.run([readelf, "-l", path], capture_output=True, text=True).stdout
-            aligns = []
+            loads = []      # (p_offset, p_vaddr, p_align)
             for line in out.splitlines():
                 if line.strip().startswith("LOAD"):
                     parts = line.split()
                     if len(parts) >= 7:
                         try:
-                            aligns.append(int(parts[-1], 16))
+                            loads.append((int(parts[1], 16), int(parts[2], 16),
+                                          int(parts[-1], 16)))
                         except ValueError:
                             pass
+            aligns = [a for _, _, a in loads]
             if "QDSP6" in machine or "Qualcomm" in machine:
                 print("  %-58s zip=%s elf=%s (Hexagon DSP 库，豁免)"
                       % (name, "ok" if (method == zipfile.ZIP_STORED and off >= 0
                                          and off % PAGE == 0) else "BAD", machine))
                 continue
-            if not aligns or min(aligns) < PAGE:
-                bad_elf.append((name, min(aligns) if aligns else 0))
+            if not aligns:
+                bad_elf.append((name, "没有 PT_LOAD 段"))
+            elif min(aligns) < PAGE:
+                bad_elf.append((name, "PT_LOAD p_align=0x%x < 0x4000" % min(aligns)))
+            else:
+                # 只查 p_align 不够：offset 与 vaddr 还必须对 16 KB 同余。
+                for po, pv, pa in loads:
+                    if (po - pv) % PAGE != 0:
+                        bad_elf.append((name, "PT_LOAD off=0x%x vaddr=0x%x 非同余" % (po, pv)))
+                        break
             zip_ok = "ok" if (method == zipfile.ZIP_STORED and off >= 0 and off % PAGE == 0) \
                 else "BAD"
             print("  %-58s zip=%s elf=%s" %
@@ -138,8 +152,8 @@ def main():
         print("FAIL: %d 个 .so 未按 16 KB 页对齐" % (len(bad_zip) + len(bad_elf)))
         for name, why in bad_zip:
             print("  - zip 维度: %s (%s)" % (name, why))
-        for name, a in bad_elf:
-            print("  - elf 维度: %s (min PT_LOAD align 0x%x)" % (name, a))
+        for name, why in bad_elf:
+            print("  - elf 维度: %s (%s)" % (name, why))
         print("修复：zipalign -f -P 16 4（或 python cpp/tools/apk_repack.py）重对齐后重新签名；")
         print("      ELF 维度不过时用 NDK r27+ 链接（或 -Wl,-z,max-page-size=16384）。")
         return 1

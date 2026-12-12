@@ -221,3 +221,8 @@ cpp/shell/qmlui/build-android-*/
 cpp/shell/qmlui/build-*/
 cpp/shell/qmlui/shots_narrow/
 cpp/shell/qmlui/dist/
+
+# Android test run artifacts (logs/unique temp dirs)
+tests/android/_artifacts/
+
+tests/desktop/_artifacts/

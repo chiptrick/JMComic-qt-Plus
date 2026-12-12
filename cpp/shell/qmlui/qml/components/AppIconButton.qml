@@ -12,6 +12,11 @@ Button {
     // 选中态用 selected：Button 的 checked 是 FINAL，不能覆盖
     property bool selected: false
 
+    property string accessibleName: ""
+    Accessible.role: Accessible.Button
+    Accessible.name: accessibleName
+    Accessible.focusable: true
+
     implicitWidth: Theme.touchMin
     implicitHeight: Theme.touchMin
     padding: 0

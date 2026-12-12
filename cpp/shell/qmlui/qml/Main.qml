@@ -7,6 +7,10 @@ ApplicationWindow {
     width: 1280
     height: 800
     visible: true
+    // RTL 基础：根窗口按应用布局方向镜像，子项继承。main.cpp 在语言切换时
+    // 更新 QGuiApplication::layoutDirection，Qt.application.layoutDirection 随之变化。
+    LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+    LayoutMirroring.childrenInherit: true
     title: qsTr("JMComic")
     color: Theme.bg
 

@@ -97,17 +97,20 @@ Item {
 
                             AppIconButton {
                                 iconName: "folder"
+                                accessibleName: qsTr("打开目录")
                                 visible: modelData.browsable
                                 enabled: !Nas.busy
                                 onClicked: Nas.openNode(modelData.id)
                             }
                             AppIconButton {
                                 iconName: "refresh"
+                                accessibleName: qsTr("刷新连接")
                                 enabled: !Nas.busy
                                 onClicked: Nas.probe(modelData.id)
                             }
                             AppIconButton {
                                 iconName: "trash"
+                                accessibleName: qsTr("删除节点")
                                 onClicked: {
                                     removeTarget.id = modelData.id
                                     removeConfirm.open()
@@ -225,6 +228,7 @@ Item {
 
                         AppIconButton {
                             iconName: "download"
+                            accessibleName: qsTr("下载文件")
                             visible: !modelData.isDir
                             enabled: !Nas.transferring
                             onClicked: page.startDownload(modelData)
@@ -355,6 +359,7 @@ Item {
 
             TextField {
                 id: nameField
+                Accessible.name: qsTr("节点名称")
                 width: parent.width
                 height: Theme.touchMin
                 placeholderText: qsTr("名称")
@@ -381,6 +386,7 @@ Item {
 
             TextField {
                 id: targetField
+                Accessible.name: qsTr("路径或地址")
                 width: parent.width
                 height: Theme.touchMin
                 placeholderText: qsTr("路径或地址")
@@ -395,6 +401,7 @@ Item {
 
             TextField {
                 id: userField
+                Accessible.name: qsTr("用户名（可选）")
                 width: parent.width
                 height: Theme.touchMin
                 placeholderText: qsTr("用户名（可选）")
@@ -409,6 +416,7 @@ Item {
 
             TextField {
                 id: passField
+                Accessible.name: qsTr("密码（可选）")
                 width: parent.width
                 height: Theme.touchMin
                 placeholderText: qsTr("密码（可选）")
@@ -424,6 +432,8 @@ Item {
 
             AppText {
                 text: Nas.error
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
                 tone: "danger"
                 wrap: true
                 width: parent.width

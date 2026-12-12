@@ -56,6 +56,7 @@ Item {
                     AppIconButton {
                         id: toggle
                         iconName: Theme.dark ? "sun" : "moon"
+                        accessibleName: Theme.dark ? qsTr("切换到浅色模式") : qsTr("切换到深色模式")
                         anchors.verticalCenter: parent.verticalCenter
                         onClicked: Settings.themeMode = Theme.dark ? "light" : "dark"
                     }

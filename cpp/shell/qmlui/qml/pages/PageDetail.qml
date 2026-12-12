@@ -313,9 +313,9 @@ Item {
         anchors.fill: parent
         visible: Detail.loading
 
-        BusyIndicator {
+        AppBusy {
+            on: true
             anchors.centerIn: parent
-            running: true
         }
     }
 

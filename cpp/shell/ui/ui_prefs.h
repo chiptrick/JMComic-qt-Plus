@@ -18,6 +18,14 @@ int GetInt(const QString &key, int def);
 bool GetBool(const QString &key, bool def);
 QString GetString(const QString &key, const QString &def = QString());
 
+// 界面语言：只有 zh_CN（源语言）/ en_US 两套 catalog。
+// GetLanguage 返回**生效值**：ui.ini 缺失或写成脏值时回退系统语言，
+// 系统语言不是中/英时回退 zh_CN。
+QString GetLanguage();
+QString DefaultLanguage();
+QString NormalizeLanguage(const QString &language);
+void SetLanguage(const QString &language);
+
 void Set(const QString &key, const QVariant &value);
 
 // 一行诊断（--data-report 用）：把会影响观感的偏好打出来。

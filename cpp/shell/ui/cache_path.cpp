@@ -7,6 +7,7 @@
 #include <QStandardPaths>
 
 #include "app_paths.h"
+#include "config_lock.h"
 #include "data_migrator.h"
 
 namespace {
@@ -82,28 +83,41 @@ bool IsCustom()
 bool SetRoot(const QString &path)
 {
     const QString clean = path.trimmed();
+    const QString cfg = ConfigFile();
+    // 写 ui.ini 必须串行：拿不到锁就返回失败（ConfigLock 内部已 qWarning），
+    // 绝不碰文件——包括"恢复默认"这条会 remove 键的分支。
+    ConfigLock::Guard guard(cfg);
+    if (!guard.isLocked())
+        return false;
+
     if (clean.isEmpty()) {
-    QSettings s(ConfigFile(), QSettings::IniFormat);
-    s.remove(QStringLiteral("cache/root"));
-    s.sync();
-    if (s.status() == QSettings::NoError)
-        DataMigrator::RollingBackup(ConfigFile());
-    qInfo("cache-path: reset to default %s", qPrintable(DefaultRoot()));
+        QSettings s(cfg, QSettings::IniFormat);
+        s.remove(QStringLiteral("cache/root"));
+        s.sync();
+        if (s.status() != QSettings::NoError) {
+            qWarning("cache-path: 清除失败 status=%d", int(s.status()));
+            return false;
+        }
+        DataMigrator::RollingBackup(cfg);
+        qInfo("cache-path: reset to default %s", qPrintable(DefaultRoot()));
         return EnsureDir(DefaultRoot());
     }
-    if (!EnsureDir(clean)) {
-        qWarning("cache-path: cannot create %s", qPrintable(clean));
+    // 设置入口必须实测可写（只读挂载/无权限时 exists() 会假阳性）。
+    if (!AppPaths::IsWritable(clean)) {
+        qWarning("cache-path: not writable %s", qPrintable(clean));
         return false;
     }
-    QSettings s(ConfigFile(), QSettings::IniFormat);
+    QSettings s(cfg, QSettings::IniFormat);
     s.setValue(QStringLiteral("cache/root"), QDir::cleanPath(clean));
     s.sync();
-    if (s.status() == QSettings::NoError)
-        DataMigrator::RollingBackup(ConfigFile());
+    if (s.status() != QSettings::NoError) {
+        qWarning("cache-path: 写入失败 status=%d", int(s.status()));
+        return false;
+    }
+    DataMigrator::RollingBackup(cfg);
     qInfo("cache-path: set %s", qPrintable(clean));
     return true;
 }
-
 QString CoverDir()
 {
     const QString dir = QDir(Root()).filePath(QStringLiteral("covers"));

@@ -134,17 +134,20 @@ Item {
 
                             AppIconButton {
                                 iconName: modelData.active ? "pause" : "play"
+                                accessibleName: modelData.active ? qsTr("暂停下载") : qsTr("继续下载")
                                 visible: !page.selecting && modelData.state !== 4
                                 onClicked: modelData.active ? Downloads.pause(modelData.key)
                                                             : Downloads.resume(modelData.key)
                             }
                             AppIconButton {
                                 iconName: "refresh"
+                                accessibleName: qsTr("重试下载")
                                 visible: !page.selecting && modelData.state === 5
                                 onClicked: Downloads.retry(modelData.key)
                             }
                             AppIconButton {
                                 iconName: "trash"
+                                accessibleName: qsTr("删除下载任务")
                                 visible: !page.selecting
                                 onClicked: {
                                     page.selected = ({})
@@ -159,6 +162,8 @@ Item {
                     AppText {
                         width: parent.width
                         text: modelData.error
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
                         variant: "caption"
                         tone: "danger"
                         visible: modelData.error !== ""

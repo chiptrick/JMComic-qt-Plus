@@ -166,7 +166,8 @@ public:
 
     // 一次只跑一个；重复调用会排队。
     void FetchSetting();
-    void Search(const QString &keyword, int page = 1, const QString &orderBy = QStringLiteral("mr"));
+    void Search(const QString &keyword, int page = 1, const QString &orderBy = QStringLiteral("mr"),
+                int token = 0);
     void FetchAlbum(const QString &albumId);
     void FetchChapter(const QString &chapterId);
     void Login(const QString &username, const QString &password);
@@ -245,11 +246,14 @@ public:
 
     // 启动时恢复上次登录：AVS 来自 session.ini，之后所有请求自动带 Cookie。
     void RestoreSession(const QByteArray &avs, const QString &userName);
+    // 主动退出登录：清掉进程内 AVS/uid/展示名，保证后续请求不再带旧 Cookie。
+    void ClearSession();
 
 signals:
     void SettingReady(bool ok, const QString &version, const QString &error);
+    // token：调用方（SearchVm）用来丢弃迟到响应；其他调用方传默认 0 即可。
     void SearchReady(bool ok, const QVector<JmComicItem> &items, int total, int page,
-                     const QString &error);
+                     const QString &error, int token);
     void AlbumReady(bool ok, const JmAlbum &album, const QString &error);
     void ChapterReady(bool ok, const JmChapterDetail &chapter, const QString &error);
     void LoginReady(bool ok, const JmUserInfo &user, const QString &error);

@@ -30,6 +30,7 @@ Switch {
             color: Theme.surface
 
             Behavior on x {
+                enabled: Theme.motionEnabled
                 NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
             }
         }

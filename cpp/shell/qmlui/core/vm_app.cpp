@@ -117,6 +117,9 @@ void AppVm::login(const QString &user, const QString &password)
 void AppVm::logout()
 {
     // 退出登录是危险操作：调用方（页面）必须先弹确认框，这里只做执行。
+    // 必须同时清 API 侧凭证，否则进程内请求仍会带旧 AVS，LoggedIn() 仍为 true。
+    if (JmApi *api = AppContext::I().api())
+        api->ClearSession();
     SessionStore::Clear();
     UserSession::Ref().loggedIn = false;
     emit userChanged();

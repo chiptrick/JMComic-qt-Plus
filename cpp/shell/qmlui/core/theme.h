@@ -11,6 +11,8 @@
 #include <QObject>
 #include <QString>
 
+class QTimer;
+
 class Theme : public QObject
 {
     Q_OBJECT
@@ -67,10 +69,13 @@ class Theme : public QObject
     Q_PROPERTY(int fontTitle READ fontTitle NOTIFY changed)
     Q_PROPERTY(int fontDisplay READ fontDisplay NOTIFY changed)
 
-    // 动效时长（对齐 ui/motion.*：120 / 180 / 240）
-    Q_PROPERTY(int durationFast READ durationFast CONSTANT)
-    Q_PROPERTY(int durationBase READ durationBase CONSTANT)
-    Q_PROPERTY(int durationSlow READ durationSlow CONSTANT)
+    // 动效：motionEnabled 是最终生效值（用户开关 + 系统减少动效 + --no-anim 三者取与）；
+    // duration* 在动效关闭时返回 0，所有 QML 动画直接读令牌即可，逻辑不变只退化为终值。
+    Q_PROPERTY(bool motionEnabled READ motionEnabled WRITE setMotionEnabled NOTIFY changed)
+    Q_PROPERTY(bool systemReducedMotion READ systemReducedMotion NOTIFY changed)
+    Q_PROPERTY(int durationFast READ durationFast NOTIFY changed)
+    Q_PROPERTY(int durationBase READ durationBase NOTIFY changed)
+    Q_PROPERTY(int durationSlow READ durationSlow NOTIFY changed)
 
     // 触控命中区下限（dp）：旧层 PolishHitTargets 强制 44dp，新层统一遵守
     Q_PROPERTY(int touchMin READ touchMin CONSTANT)
@@ -137,9 +142,17 @@ public:
     int fontTitle() const { return scaled(20); }
     int fontDisplay() const { return scaled(24); }
 
-    int durationFast() const { return 120; }
-    int durationBase() const { return 180; }
-    int durationSlow() const { return 240; }
+    bool motionEnabled() const;
+    bool systemReducedMotion() const { return systemReducedMotion_; }
+    void setMotionEnabled(bool on);
+
+    // --no-anim：只对本次进程生效，不写 ui.ini；必须在 Init() 之前设置。
+    void SetCommandLineMotionDisabled(bool disabled) { forceMotionDisabled_ = disabled; }
+    bool motionForcedOff() const { return forceMotionDisabled_; }
+
+    int durationFast() const { return motionEnabled() ? 120 : 0; }
+    int durationBase() const { return motionEnabled() ? 180 : 0; }
+    int durationSlow() const { return motionEnabled() ? 240 : 0; }
 
     int touchMin() const { return 44; }
 
@@ -152,12 +165,18 @@ private:
     void Persist() const;
     int scaled(int px) const;
     void SyncSystemScheme();
+    void RefreshSystemMotion();
 
     QString mode_ = QStringLiteral("system");
     QString accentName_ = QStringLiteral("orange");
     bool dark_ = true;
     qreal fontScale_ = 1.0;
     QString fontFamily_;
+
+    bool motionEnabledPref_ = true;   // 用户开关（写盘）
+    bool systemReducedMotion_ = false;
+    bool forceMotionDisabled_ = false;   // --no-anim
+    QTimer *motionPoll_ = nullptr;        // 系统设置可能在运行中变化
 
     QColor bg_, bgAlt_, surface_, surfaceAlt_, surfaceHover_, overlay_;
     QColor text_, textDim_, textFaint_, onAccent_;

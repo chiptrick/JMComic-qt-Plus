@@ -24,6 +24,9 @@ QStringList Items();
 // 返回 true 表示列表发生了变化（调用方可据此刷新 UI）。
 bool Add(const QString &keyword);
 
+// 删除一条（忽略大小写），保持其余条目的 MRU 顺序。返回是否有变化。
+bool Remove(const QString &keyword);
+
 // 清空并落库
 void Clear();
 

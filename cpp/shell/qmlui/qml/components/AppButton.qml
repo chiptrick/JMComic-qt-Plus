@@ -12,6 +12,10 @@ Button {
     property string iconName: ""
     property bool busy: false
 
+    Accessible.role: Accessible.Button
+    Accessible.name: text
+    Accessible.focusable: true
+
     implicitHeight: Theme.touchMin
     leftPadding: Theme.spaceLg
     rightPadding: Theme.spaceLg
@@ -63,11 +67,9 @@ Button {
     contentItem: Row {
         spacing: Theme.spaceSm
 
-        BusyIndicator {
-            running: control.busy
-            visible: control.busy
-            implicitWidth: Theme.fontBody + 4
-            implicitHeight: Theme.fontBody + 4
+        AppBusy {
+            on: control.busy
+            size: Theme.fontBody + 4
             anchors.verticalCenter: parent.verticalCenter
         }
 

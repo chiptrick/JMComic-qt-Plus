@@ -85,6 +85,42 @@ Item {
                         unit: "×"
                         onEdited: function(v) { Settings.fontScale = v }
                     }
+
+                    // 动效开关：与系统「减少动效」取与。系统开启时开关只读，
+                    // 避免用户以为能覆盖辅助功能设置。
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("界面动效")
+                        subtitle: Settings.systemReducedMotion
+                                  ? qsTr("系统已开启减少动效，动画已停用")
+                                  : (Settings.motionEnabled
+                                     ? qsTr("保留淡入、翻页与加载动画")
+                                     : qsTr("已关闭，所有状态直接显示"))
+                        AppSwitch {
+                            checked: Settings.motionEnabled
+                            enabled: !Settings.systemReducedMotion
+                            onToggled: Settings.motionEnabled = checked
+                        }
+                    }
+
+                    // 语言切换：写入 ui.ini，并由 main.cpp 换 QTranslator、
+                    // 更新 LayoutDirection 后 engine.retranslate() 即时生效。
+                    AppText { text: qsTr("语言") }
+                    Row {
+                        spacing: Theme.spaceSm
+                        Repeater {
+                            model: [
+                                { label: "中文", value: "zh_CN" },
+                                { label: "English", value: "en_US" }
+                            ]
+                            delegate: AppChip {
+                                required property var modelData
+                                text: modelData.label
+                                selected: Settings.language === modelData.value
+                                onClicked: Settings.language = modelData.value
+                            }
+                        }
+                    }
                 }
             }
 

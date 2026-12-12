@@ -100,23 +100,35 @@ Item {
         Nav.activeTab = tabOf(Nav.currentPage)
     }
 
+    // 未知 pageId 不能只回落组件却把请求值写进 pageId：否则会出现
+    // “home 的内容 + Nav.currentPage=不存在的 id”（D9）。
+    function normalizeTarget(page, params) {
+        if (registry.map[page] !== undefined)
+            return { page: page, params: params || ({}) }
+        console.warn("AppShell: unknown page '" + page + "', falling back to home")
+        return { page: "home", params: ({}) }
+    }
+
     function pushPage(page, params) {
-        stack.push(componentFor(page), { params: params || ({}), pageId: page })
+        var t = normalizeTarget(page, params)
+        stack.push(componentFor(t.page), { params: t.params, pageId: t.page })
         syncNav()
     }
 
     function switchTab(page, params) {
         // 顶层切换不压栈：先把栈清到根，再同级淡入
+        var t = normalizeTarget(page, params)
         while (stack.depth > 1)
             stack.pop(null, StackView.Immediate)
-        stack.replace(componentFor(page), { params: params || ({}), pageId: page })
+        stack.replace(componentFor(t.page), { params: t.params, pageId: t.page })
         syncNav()
     }
 
     function resetTo(page, params) {
+        var t = normalizeTarget(page, params)
         while (stack.depth > 1)
             stack.pop(null, StackView.Immediate)
-        stack.replace(componentFor(page), { params: params || ({}), pageId: page },
+        stack.replace(componentFor(t.page), { params: t.params, pageId: t.page },
                       StackView.Immediate)
         syncNav()
     }
@@ -152,25 +164,31 @@ Item {
             initialItem: registry.map["home"]
 
             pushEnter: Transition {
+                enabled: Theme.motionEnabled
                 NumberAnimation { property: "x"; from: stack.width; to: 0
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             pushExit: Transition {
+                enabled: Theme.motionEnabled
                 NumberAnimation { property: "x"; from: 0; to: -stack.width * 0.25
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             popEnter: Transition {
+                enabled: Theme.motionEnabled
                 NumberAnimation { property: "x"; from: -stack.width * 0.25; to: 0
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             popExit: Transition {
+                enabled: Theme.motionEnabled
                 NumberAnimation { property: "x"; from: 0; to: stack.width
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             replaceEnter: Transition {
+                enabled: Theme.motionEnabled
                 NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durationBase }
             }
             replaceExit: Transition {
+                enabled: Theme.motionEnabled
                 NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.durationBase }
             }
         }
@@ -192,6 +210,7 @@ Item {
 
                 AppIconButton {
                     iconName: "back"
+                    accessibleName: qsTr("返回")
                     visible: stack.depth > 1
                     onClicked: Nav.pop()
                 }
@@ -215,6 +234,7 @@ Item {
 
                 AppIconButton {
                     iconName: "search"
+                    accessibleName: qsTr("搜索")
                     onClicked: Nav.push("search", { autoFocus: true })
                 }
             }

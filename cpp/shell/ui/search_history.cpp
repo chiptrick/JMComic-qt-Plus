@@ -3,6 +3,7 @@
 #include <QSettings>
 
 #include "app_paths.h"
+#include "config_lock.h"
 #include "data_migrator.h"
 
 namespace {
@@ -86,12 +87,50 @@ bool Add(const QString &keyword)
         qWarning("search-history: 没有可写的配置目录，搜索记录未落库");
         return false;
     }
+    ConfigLock::Guard guard(path);
+    if (!guard.isLocked())
+        return false;
     QSettings s(path, QSettings::IniFormat);
     s.setValue(QString::fromLatin1(kKey), next);
     s.sync();
     if (s.status() != QSettings::NoError) {
         qWarning("search-history: 写入失败 status=%d path=%s", int(s.status()),
                  qPrintable(path));
+        return false;
+    }
+    DataMigrator::RollingBackup(path);
+    return true;
+}
+
+bool Remove(const QString &keyword)
+{
+    const QString key = Normalize(keyword);
+    if (key.isEmpty())
+        return false;
+    const QStringList list = Items();
+    QStringList next;
+    bool changed = false;
+    for (const QString &item : list) {
+        if (item.compare(key, Qt::CaseInsensitive) == 0) {
+            changed = true;   // 只删这一条，其余顺序原样保留
+            continue;
+        }
+        next << item;
+    }
+    if (!changed)
+        return false;
+
+    const QString path = SettingsPath();
+    if (path.isEmpty())
+        return false;
+    ConfigLock::Guard guard(path);
+    if (!guard.isLocked())
+        return false;
+    QSettings s(path, QSettings::IniFormat);
+    s.setValue(QString::fromLatin1(kKey), next);
+    s.sync();
+    if (s.status() != QSettings::NoError) {
+        qWarning("search-history: 删除写入失败 status=%d", int(s.status()));
         return false;
     }
     DataMigrator::RollingBackup(path);
@@ -105,6 +144,9 @@ void Clear()
         qWarning("search-history: 没有可写的配置目录，无法清空");
         return;
     }
+    ConfigLock::Guard guard(path);
+    if (!guard.isLocked())
+        return;
     QSettings s(path, QSettings::IniFormat);
     s.remove(QString::fromLatin1(kKey));
     s.sync();

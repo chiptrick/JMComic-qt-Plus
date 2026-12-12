@@ -113,6 +113,11 @@ def main():
     got4 = st4.Download(doc2["models"][0])
     Check(open(got4, "rb").read() == blob, "主源不可用时从备源下载成功")
 
+    # 第 8 节的外层清单：沿用第 7 节的两个源，只提升 schema 版本。
+    doc3 = dict(doc2)
+    doc3["version"] = 3
+    mp3 = os.path.join(tmp, "manifest3.json")
+
     print("== 8. Vulkan(ncnn) 双文件下载与注册 ==")
     vk_remote = os.path.join(tmp, "vk_remote")
     os.makedirs(vk_remote)

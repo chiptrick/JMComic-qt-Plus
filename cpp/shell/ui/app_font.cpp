@@ -1,6 +1,7 @@
 #include "app_font.h"
 
 #include "app_paths.h"
+#include "config_lock.h"
 #include "data_migrator.h"
 
 #include <QAbstractNativeEventFilter>
@@ -216,6 +217,10 @@ void AppFont::Persist() const
         qWarning("app-font: 没有可写的配置目录，字体设置未落库");
         return;
     }
+    // 写 ui.ini 必须串行：拿不到锁就放弃本次落库（界面仍按内存值生效）。
+    ConfigLock::Guard guard(path);
+    if (!guard.isLocked())
+        return;
     QSettings s(path, QSettings::IniFormat);
     s.beginGroup(QStringLiteral("font"));
     s.setValue(QStringLiteral("source"),

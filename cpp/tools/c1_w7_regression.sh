@@ -321,5 +321,13 @@ fi
 
 say ""
 say "报告: $REPORT"
-[ "$CRASH" -eq 0 ] || exit 1
-exit 0
+# 退出码必须覆盖整张自检表：旧版只看崩溃行数，SE/SS/NET/CA/SRQ 全 MISS 也能 exit 0。
+STATUS=0
+[ "$CRASH" -eq 0 ] || STATUS=1
+for ITEM in "SE=$SE" "SS=$SS" "NET=$NET" "CA=$CA" "SRQ=$SRQ"; do
+  case "$ITEM" in
+    *=OK) ;;
+    *) say "自检项未通过: $ITEM"; STATUS=1 ;;
+  esac
+done
+exit "$STATUS"

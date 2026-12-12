@@ -63,10 +63,9 @@ Item {
             width: parent.width
             height: parent.height - y
 
-            BusyIndicator {
+            AppBusy {
+                on: Category.loading
                 anchors.centerIn: parent
-                running: Category.loading
-                visible: Category.loading
             }
 
             EmptyState {

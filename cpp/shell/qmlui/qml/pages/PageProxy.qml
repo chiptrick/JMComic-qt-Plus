@@ -184,6 +184,7 @@ Item {
 
                     TextField {
                         id: dohField
+                        Accessible.name: qsTr("DoH 地址")
                         width: parent.width
                         height: Theme.touchMin
                         text: Proxy.dohAddress
@@ -228,6 +229,8 @@ Item {
 
                     AppText {
                         text: Proxy.customIpError
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
                         tone: "danger"
                         wrap: true
                         width: parent.width

@@ -75,7 +75,7 @@ docs/       设计、修复、验收文档与截图证据
 | C++ 桌面 | `cpp/build_windows.ps1` / `cpp/build_linux.sh` | Windows / Linux |
 | C++ Android UI APK | `cpp/shell/ui/build_android.ps1 -Abi arm64-v8a`（`-NoQuic` / `-WithQuic`） | Windows |
 | C++ UI 回归 CLI | `jmcomic_ui.exe --quiet --shot <png> --shot-delay <ms>` + 各 `--*-selftest` / `--*-report` 钩子 | Windows 桌面；参数表见 `cpp/shell/ui/main_desktop.cpp:350-605` |
-| 回归工具层 | `cpp/tools/quiet_runner.py`（静默窗口 + 低优先级 + 结果落盘）、`cpp/tools/c1_ui_desktop_suite.py` | Windows |
+| 回归工具层 | `cpp/shell/qmlui --regress`、`tools/regress_matrix.ps1`、`cpp/shell/host_tests/run_host_tests.sh` | Windows / Linux |
 
 CI：`.github/workflows/android.yml` 跑宿主回归（字节码、`*.sh` 语法、C++↔ctypes 接口一致性、竖屏冒烟等）；`CI.yml` / `release.yml` 源自上游桌面流程，在本仓库默认不运行（工作流内有 `if: github.repository == 'tonquer/JMComic-qt'` 条件）。
 

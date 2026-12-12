@@ -14,6 +14,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -111,6 +112,28 @@ int CountExistingPages(const QString &dir)
             ++n;
     }
     return n;
+}
+
+// 先写同目录 .part，成功后再改名到最终路径；进程被杀最多留下 .part，
+// 不会被 CountExistingPages/QueuePages 当成已完成页。
+bool SaveImageAtomically(const QImage &img, const QString &finalPath, const char *format,
+                         int quality = -1)
+{
+    const QString partPath = finalPath + QStringLiteral(".part");
+    QFile::remove(partPath);
+    if (!img.save(partPath, format, quality)) {
+        QFile::remove(partPath);
+        return false;
+    }
+    // POSIX rename 可原子覆盖；Windows 下目标存在时 rename 会失败，
+    // 先删掉旧文件（可能是不完整页）再改名，最终路径不会暴露半截图。
+    if (QFile::rename(partPath, finalPath))
+        return true;
+    if (QFileInfo::exists(finalPath)
+        && QFile::remove(finalPath) && QFile::rename(partPath, finalPath))
+        return true;
+    QFile::remove(partPath);
+    return false;
 }
 
 }  // namespace
@@ -272,11 +295,20 @@ void DownloadManager::SaveTask(const DownloadTask &t)
     o.insert(QStringLiteral("state"), StateToString(t.state));
     o.insert(QStringLiteral("error"), t.error);
     o.insert(QStringLiteral("updatedAt"), double(QDateTime::currentSecsSinceEpoch()));
-    QFile f(ReadMetaPath(t.dir));
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    const QString path = ReadMetaPath(t.dir);
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        qWarning("download: open meta failed: %s", qPrintable(path));
         return;
-    f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
-    f.close();
+    }
+    const QByteArray json = QJsonDocument(o).toJson(QJsonDocument::Compact);
+    if (f.write(json) != json.size()) {
+        qWarning("download: write meta failed: %s", qPrintable(path));
+        f.cancelWriting();
+        return;
+    }
+    if (!f.commit())
+        qWarning("download: commit meta failed: %s", qPrintable(path));
 }
 
 void DownloadManager::LoadPersisted()
@@ -453,8 +485,16 @@ void DownloadManager::QueuePages()
         return;
     DownloadTask &t = tasks_[idx];
     const int total = urls_.size();
-    results_.resize(total);
+    // 新页表对应新一轮队列：清掉上一轮遗留，避免旧 /chapter 迟到或暂停后
+    // 重取页表时把同一页重复入队。generation_ 同时作废旧队列的在途回调。
+    queue_.clear();
+    running_.clear();
+    results_.clear();
     settled_ = 0;
+    firstError_.clear();
+    bytesThisRun_ = 0;
+    ++generation_;
+    results_.resize(total);
     int have = 0;
     for (int i = 0; i < total; ++i) {
         const QString path = OutPath(t, i);
@@ -467,7 +507,10 @@ void DownloadManager::QueuePages()
         queue_.push_back(i);
     }
     t.total = total;
-    t.done = qMax(t.done, have);
+    // done 只按本轮页表里磁盘上真实存在的完整页重算（have <= total），
+    // 不用旧值累加，避免重复下载/旧队列把 done 抬高后提前 FinishTask。
+    t.done = have;
+    t.failed = 0;
     SaveTask(t);
     Publish();
     if (queue_.isEmpty()) {
@@ -630,8 +673,9 @@ void DownloadManager::HandlePage(int index, bool netError, int status, const QBy
     const DownloadTask snap = tasks_.at(idx);
     const QString path = OutPath(snap, index);
     QDir().mkpath(snap.dir);
-    const bool saved = PageSuffix() == QLatin1String("jpg") ? img.save(path, "JPG", 92)
-                                                            : img.save(path, "PNG");
+    const bool saved = PageSuffix() == QLatin1String("jpg")
+                           ? SaveImageAtomically(img, path, "JPG", 92)
+                           : SaveImageAtomically(img, path, "PNG");
     if (!saved) {
         settle(false, QString(),
                QStringLiteral("写入失败：%1（目录%2，格式 %3）")
@@ -724,6 +768,10 @@ void DownloadManager::Resume(const QString &key)
     if (idx < 0)
         return;
     DownloadTask &t = tasks_[idx];
+    if (t.Active()) {
+        emit Log(QStringLiteral("dl: ignore resume %1 (active)").arg(t.chapterName));
+        return;
+    }
     if (t.state == DownloadTask::Done)
         return;
     t.state = DownloadTask::Queued;

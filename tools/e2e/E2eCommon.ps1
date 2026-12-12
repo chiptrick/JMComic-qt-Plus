@@ -5,6 +5,14 @@ $ErrorActionPreference = 'Stop'
 
 $script:E2eRepo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $script:E2eExe  = Join-Path $script:E2eRepo 'cpp\shell\ui\build\jmcomic_ui.exe'
+# RETIRED TARGET GUARD (2026-12-10): cpp/shell/ui was deleted in fe75526 and the
+# remaining jmcomic_ui.exe is a zombie binary. Running this plan would still
+# rewrite the user's real ui.ini (font size / proxy node / download dir), so
+# refuse unless the operator explicitly opts in. The supported gate is
+# `jmcomic_qml.exe --regress` plus tools/regress_matrix.ps1.
+if (-not $env:JM_E2E_ALLOW_ZOMBIE) {
+    throw "tools/e2e is retired: cpp/shell/ui was deleted. Use --regress / regress_matrix.ps1. Set JM_E2E_ALLOW_ZOMBIE=1 only for forensic replay."
+}
 $script:E2eUtil = Join-Path $script:E2eRepo 'tools\e2e'
 $script:E2eData = Join-Path $script:E2eUtil 'testdata'
 $script:E2eRuns = Join-Path $script:E2eRepo '.workbuddy\e2e\run'

@@ -3,6 +3,7 @@
 #include "../doh_client.h"
 #include "../net_backend.h"
 #include "app_paths.h"
+#include "config_lock.h"
 #include "data_migrator.h"
 #include "region_code.h"
 
@@ -952,7 +953,12 @@ void Load()
 
 void Save()
 {
-    QSettings s(SettingsPath(), QSettings::IniFormat);
+    const QString path = SettingsPath();
+    // 写 ui.ini 必须串行：拿不到锁就放弃本次保存（内存状态保留，下次再存）。
+    ConfigLock::Guard guard(path);
+    if (!guard.isLocked())
+        return;
+    QSettings s(path, QSettings::IniFormat);
     s.setValue(QStringLiteral("proxy/apiLine"), S().apiLine);
     s.setValue(QStringLiteral("proxy/imgLine"), S().imgLine);
     s.setValue(QStringLiteral("proxy/ip"), S().ip);
@@ -997,7 +1003,7 @@ void Save()
     s.setValue(QStringLiteral("proxy/lineResults"), lineRows);
     s.sync();
     if (s.status() == QSettings::NoError)
-        DataMigrator::RollingBackup(SettingsPath());   // 写成功才滚动备份
+        DataMigrator::RollingBackup(path);   // 写成功才滚动备份
     else
         qWarning("proxy-config: 写入失败 status=%d", int(s.status()));
 }

@@ -26,6 +26,19 @@ Item {
     property var saved: ({})
     property var tokens: ({})
     property var pageIds: []
+    property var pageDialogs: ({})
+    property var realDanger: null
+    property var t1: 0
+    property var t2: 0
+    property string savedTheme: ""
+    property string avsBefore: ""
+    property int dupBefore: -1
+    property string cacheBefore: ""
+    property bool blockedOk: false
+    property bool cacheSetOk: false
+    property var searchField: null
+    property string longPayload: ""
+    property string blankQueryBefore: ""
 
     property int confirmedCount: 0
     property int baselineTasks: 0
@@ -34,6 +47,11 @@ Item {
     property bool dlOk: false
     property string cacheDirTmp: ""
     property bool cacheOk: false
+    property string readerDir: ""
+    property int readerCopied: -1
+    property var pager: null
+    property bool motionBefore: true
+    property bool motionCanToggle: false
 
     readonly property string fakeAlbum: "regress-album"
     readonly property string fakeChapter: "regress-chapter"
@@ -130,6 +148,66 @@ Item {
         return null
     }
 
+    // 遍历页面对象树，枚举真实存在的 ConfirmDialog（danger/confirmText/cancelText）。
+    // Popup 不是 QQuickItem 子项，但会作为 QObject 进入父 Item 的 data 列表。
+    function collectDialogs(item, depth) {
+        var out = []
+        if (!item || depth > 6)
+            return out
+        var d = item.data
+        if (!d)
+            return out
+        for (var i = 0; i < d.length; ++i) {
+            var c = d[i]
+            if (!c || c === item)
+                continue
+            if (c.confirmText !== undefined && c.cancelText !== undefined
+                    && c.danger !== undefined && c.visible !== undefined) {
+                out.push(c)
+                continue
+            }
+            if (c.children !== undefined)
+                out = out.concat(collectDialogs(c, depth + 1))
+        }
+        return out
+    }
+
+    // 在页面对象树里找真实 TextField（QML 侧拿不到 C++ 类名，用属性特征判断）。
+    function findTextField(item, depth) {
+        if (!item || depth > 10)
+            return null
+        if (item.text !== undefined && item.accepted !== undefined
+                && item.readOnly !== undefined && item.displayText !== undefined)
+            return item
+        var kids = item.children
+        if (!kids)
+            return null
+        for (var i = 0; i < kids.length; ++i) {
+            var found = findTextField(kids[i], depth + 1)
+            if (found)
+                return found
+        }
+        return null
+    }
+
+    // Pager 没有对象名，用能力特征定位（goTo / animating / offset 同时存在）。
+    function findPager(item, depth) {
+        if (!item || depth > 12)
+            return null
+        if (item.goTo !== undefined && item.animating !== undefined
+                && item.offset !== undefined)
+            return item
+        var kids = item.children
+        if (kids) {
+            for (var i = 0; i < kids.length; ++i) {
+                var found = findPager(kids[i], depth + 1)
+                if (found)
+                    return found
+            }
+        }
+        return null
+    }
+
     function taskOf(key) {
         for (var i = 0; i < Downloads.tasks.length; ++i) {
             if (Downloads.tasks[i].key === key)
@@ -171,6 +249,9 @@ Item {
                               "页面 " + id + " 无下溢出",
                               "无超出页面下边界的项（纵向滚动容器除外）",
                               b.bottom.length === 0 ? "无" : b.bottom.join("; "))
+
+                // 真实接线：这个页面里声明了几个 ConfirmDialog（不是驱动自建的那个）。
+                root.pageDialogs[id] = root.collectDialogs(item, 0).length
             }
         }
     }
@@ -224,7 +305,55 @@ Item {
             Regress.check(Regress.configIsIsolated(),
                           "配置目录已隔离（不读写真实 ui.ini / session.ini）",
                           "隔离目录", Regress.configDir())
+            Regress.check(Regress.dataIsIsolated(),
+                          "数据目录已隔离（不读写真实 history.json / 下载队列）",
+                          "隔离目录", Regress.dataDir())
         }, 0)
+
+        Regress.note("== 0.5 动效开关（V-01 / V-02）")
+        addStep("动效令牌与命令行开关一致", function() {}, function() {
+            var expected = !Regress.motionDisabledByCli() && !Theme.systemReducedMotion
+            Regress.check(Theme.motionEnabled === expected,
+                          "motionEnabled = 用户开关 ∧ 非系统减少动效 ∧ 非 --no-anim",
+                          String(expected), String(Theme.motionEnabled))
+            Regress.check(Theme.durationFast === (expected ? 120 : 0)
+                          && Theme.durationBase === (expected ? 180 : 0)
+                          && Theme.durationSlow === (expected ? 240 : 0),
+                          "动效开启 120/180/240，关闭时全部为 0",
+                          expected ? "120/180/240" : "0/0/0",
+                          Theme.durationFast + "/" + Theme.durationBase + "/"
+                          + Theme.durationSlow)
+        }, 0)
+
+        addStep("动效可运行时关闭并恢复", function() {
+            root.motionCanToggle = !Regress.motionDisabledByCli() && !Theme.systemReducedMotion
+            root.motionBefore = Settings.motionEnabled
+            if (root.motionCanToggle)
+                Settings.motionEnabled = !root.motionBefore
+        }, function() {
+            if (root.motionCanToggle) {
+                var now = Settings.motionEnabled
+                Regress.check(now === !root.motionBefore,
+                              "设置页开关能即时关闭/开启动效",
+                              String(!root.motionBefore), String(now))
+                Regress.check(Theme.durationFast === (now ? 120 : 0),
+                              "关闭时 durationFast=0，开启时回到 120",
+                              now ? "120" : "0", String(Theme.durationFast))
+                Regress.check(Regress.iniValue("ui/motionEnabled") === (now ? "1" : "0"),
+                              "动效开关写入 ui.ini",
+                              now ? "1" : "0", Regress.iniValue("ui/motionEnabled"))
+                Settings.motionEnabled = root.motionBefore
+                Regress.check(Theme.motionEnabled === root.motionBefore,
+                              "恢复原动效设置", String(root.motionBefore),
+                              String(Theme.motionEnabled))
+            } else {
+                Regress.check(Settings.motionEnabled === false && Theme.durationFast === 0,
+                              "--no-anim / 系统减少动效下动效强制关闭",
+                              "motion=false duration=0",
+                              "motion=" + Settings.motionEnabled
+                              + " duration=" + Theme.durationFast)
+            }
+        }, 40)
 
         Regress.note("== 1. 页面实例化（复用 --smoke 的 pageIds / openPage）")
         addStep("页面注册表", function() {}, function() {
@@ -247,6 +376,60 @@ Item {
         }, 0)
         for (var i = 0; i < pageIds.length; ++i)
             steps.push(pageStep(pageIds[i]))
+
+        addStep("页面真实确认框接线", function() {}, function() {
+            Regress.check(root.pageDialogs["settings"] >= 3,
+                          "设置页声明了 3 个真实 ConfirmDialog", ">=3",
+                          String(root.pageDialogs["settings"]))
+            Regress.check(root.pageDialogs["about"] >= 1,
+                          "关于页声明了真实 ConfirmDialog", ">=1",
+                          String(root.pageDialogs["about"]))
+            Regress.check(root.pageDialogs["library"] >= 2,
+                          "书架页声明了 2 个真实 ConfirmDialog", ">=2",
+                          String(root.pageDialogs["library"]))
+            var total = 0
+            for (var k in root.pageDialogs)
+                total += root.pageDialogs[k]
+            Regress.check(total >= 10,
+                          "各页面合计枚举到 >=10 个真实 ConfirmDialog", ">=10",
+                          String(total) + " " + JSON.stringify(root.pageDialogs))
+        }, 0)
+
+        addStep("打开页面真实危险确认框", function() {
+            Regress.blockNetwork()
+            Nav.go("settings", {})
+        }, function() {
+            var item = host.currentPageItem()
+            var dlgs = root.collectDialogs(item, 0)
+            root.realDanger = null
+            for (var i = 0; i < dlgs.length; ++i) {
+                if (dlgs[i].danger) {
+                    root.realDanger = dlgs[i]
+                    break
+                }
+            }
+            Regress.check(root.realDanger !== null,
+                          "设置页存在真实危险 ConfirmDialog", "至少 1 个",
+                          dlgs.length + " 个对话框，danger="
+                          + (root.realDanger !== null))
+            if (root.realDanger)
+                root.realDanger.open()
+        }, 260)
+
+        addStep("真实确认框默认焦点在取消", function() {}, function() {
+            var d = root.realDanger
+            Regress.check(d !== null && d.visible === true,
+                          "真实危险确认框能打开", "visible=true",
+                          d === null ? "没有找到真实对话框" : ("visible=" + d.visible))
+            var cancelBtn = d ? root.findButton(d, d.cancelText) : null
+            Regress.check(cancelBtn !== null && cancelBtn.activeFocus === true,
+                          "真实危险确认框默认焦点在「取消」（activeFocus）",
+                          "cancel.activeFocus=true",
+                          cancelBtn === null ? "找不到取消按钮"
+                                             : ("activeFocus=" + cancelBtn.activeFocus))
+            if (d)
+                d.close()
+        }, 320)
 
         Regress.note("== 2. 导航语义（go 不压栈 / push 压栈 / pop 回上一级）")
         addStep("reset 落到根页", function() {
@@ -501,12 +684,29 @@ Item {
             // 同步读一次：resume 会立刻把它重新排上队（Queued / Fetching）。
             root.resumedState = Regress.downloadState(root.fakeKey)
         }, function() {
-            Regress.check(root.resumedState === 0 || root.resumedState === 1
-                          || root.resumedState === 2,
-                          "继续 -> 任务离开「已暂停」",
-                          "state∈{0 排队,1 取页表,2 下载}",
-                          "state=" + root.resumedState)
+            var st = root.resumedState
+            // 只断言内核状态：Downloads.tasks 的 QML 快照由 Publish 异步刷新，
+            // 在 340ms 窗口内可能仍是旧值（桌面/模拟器时序不同），不能作为判据。
+            Regress.check(st !== 3 && st !== 4 && st !== 5 && st !== -1,
+                          "继续 -> 任务离开「已暂停」且未直接失败/消失",
+                          "state∉{3 暂停,4 完成,5 失败,-1}",
+                          "state=" + st)
         }, 340)
+
+        addStep("活动任务重复继续不降级", function() {
+            root.dupBefore = Regress.downloadState(root.fakeKey)
+            Downloads.resume(root.fakeKey)
+        }, function() {
+            var after = Regress.downloadState(root.fakeKey)
+            if (root.dupBefore === 1 || root.dupBefore === 2) {
+                Regress.check(after === root.dupBefore,
+                              "对 Fetching/Running 任务再次 resume 不改成 Queued",
+                              "state=" + root.dupBefore, "state=" + after)
+            } else {
+                Regress.skip("活动任务重复 resume",
+                             "当前状态不是 Fetching/Running: " + root.dupBefore)
+            }
+        }, 120)
 
         addStep("移除", function() {
             Downloads.remove(root.fakeKey, true)
@@ -548,16 +748,18 @@ Item {
                           dangerConfirm.confirmText + " / " + dangerConfirm.cancelText,
                           "confirm=" + (confirmBtn ? confirmBtn.text : "null")
                           + " cancel=" + (cancelBtn ? cancelBtn.text : "null"))
-            Regress.check(cancelBtn !== null && cancelBtn.focus === true,
-                          "默认焦点落在「取消」（回车不会误触）",
-                          "cancel.focus=true",
-                          cancelBtn ? ("focus=" + cancelBtn.focus
-                                       + " activeFocus=" + cancelBtn.activeFocus)
+            // focus 是静态属性（ConfirmDialog 里写死 focus: true），断言它恒真；
+            // 真正有意义的是窗口里的 activeFocus 是否落到「取消」。
+            Regress.check(cancelBtn !== null && cancelBtn.activeFocus === true,
+                          "默认焦点落在「取消」（activeFocus）",
+                          "cancel.activeFocus=true",
+                          cancelBtn ? ("activeFocus=" + cancelBtn.activeFocus)
                                     : "找不到取消按钮")
-            Regress.check(confirmBtn !== null && confirmBtn.focus === false,
-                          "「确认」不抢焦点",
-                          "confirm.focus=false",
-                          confirmBtn ? ("focus=" + confirmBtn.focus) : "找不到确认按钮")
+            Regress.check(confirmBtn !== null && confirmBtn.activeFocus === false,
+                          "「确认」不抢焦点（activeFocus）",
+                          "confirm.activeFocus=false",
+                          confirmBtn ? ("activeFocus=" + confirmBtn.activeFocus)
+                                     : "找不到确认按钮")
             Regress.check(confirmBtn !== null && confirmBtn.variant === "danger",
                           "危险确认用危险色按钮", "variant=danger",
                           confirmBtn ? confirmBtn.variant : "null")
@@ -585,6 +787,378 @@ Item {
                           "确认框可关闭", "visible=false",
                           "visible=" + dangerConfirm.visible)
         }, 220)
+
+        Regress.note("== 9. 第二批缺陷回归（搜索 / 会话 / 配置 / 导航）")
+        addStep("非法 pageId 回落首页", function() {
+            Regress.blockNetwork()
+            host.openPage("regress-no-such-page")
+        }, function() {
+            var item = host.currentPageItem()
+            Regress.check(Nav.currentPage === "home" && item !== null && item.pageId === "home",
+                          "未知 pageId 回落 home 且 pageId 同步为 home",
+                          "page=home item.pageId=home",
+                          "page=" + Nav.currentPage + " item.pageId="
+                          + (item ? item.pageId : "-"))
+        }, 260)
+
+        addStep("非法主题值被拒绝", function() {
+            root.savedTheme = Theme.mode + "+" + Theme.accentName
+            Settings.themeMode = "bogus-mode"
+            Settings.accentName = "bogus-accent"
+        }, function() {
+            Regress.check(Theme.mode + "+" + Theme.accentName === root.savedTheme
+                          && Regress.iniValue("ui/themeMode") === Theme.mode
+                          && Regress.iniValue("ui/themeAccent") === Theme.accentName,
+                          "非法 mode/accent 不改变令牌也不落盘",
+                          root.savedTheme,
+                          Theme.mode + "+" + Theme.accentName
+                          + " ini=" + Regress.iniValue("ui/themeMode") + "/"
+                          + Regress.iniValue("ui/themeAccent"))
+        }, 80)
+
+        addStep("不可写缓存目录被拒绝", function() {
+            root.cacheBefore = Settings.cacheDir
+            var blocked = Regress.tempDir("blocked") + "/not-a-dir"
+            root.blockedOk = Regress.writeFile(blocked, "x")
+            root.cacheSetOk = Settings.setCacheDir(blocked)
+        }, function() {
+            Regress.check(root.blockedOk === true && root.cacheSetOk === false,
+                          "以普通文件当目录：setCacheDir 返回 false",
+                          "writeFile=true setCacheDir=false",
+                          "writeFile=" + root.blockedOk + " setCacheDir=" + root.cacheSetOk)
+            Regress.check(Settings.cacheDir === root.cacheBefore,
+                          "缓存目录未被改成不可写路径",
+                          root.cacheBefore, Settings.cacheDir)
+        }, 80)
+
+        addStep("搜索迟到响应被丢弃", function() {
+            Search.clearHistory()
+            root.t1 = Search.beginSearchForTest("first")
+            root.t2 = Search.beginSearchForTest("second")
+            Search.simulateSearchReady(root.t1, 99, 1, "")
+        }, function() {
+            Regress.check(Search.loading === true && Search.total === 0
+                          && Search.page === 0,
+                          "旧 token 的响应不生效（loading 也不被清）",
+                          "loading=true total=0 page=0",
+                          "loading=" + Search.loading + " total=" + Search.total
+                          + " page=" + Search.page)
+        }, 80)
+
+        addStep("当前搜索响应生效", function() {
+            Search.simulateSearchReady(root.t2, 10, 1, "")
+        }, function() {
+            Regress.check(Search.loading === false && Search.total === 10
+                          && Search.page === 1 && Search.hasMore === true,
+                          "当前 token 的响应正常应用",
+                          "loading=false total=10 page=1 hasMore=true",
+                          "loading=" + Search.loading + " total=" + Search.total
+                          + " page=" + Search.page + " hasMore=" + Search.hasMore)
+        }, 80)
+
+        addStep("删除搜索历史不打乱顺序", function() {
+            Search.clearHistory()
+            Search.beginSearchForTest("a")
+            Search.beginSearchForTest("b")
+            Search.beginSearchForTest("c")
+            Search.removeHistory("b")
+        }, function() {
+            var h = Search.history
+            Regress.check(h.length === 2 && h[0] === "c" && h[1] === "a",
+                          "删除 b 后历史保持 c,a（不反转）",
+                          "[c,a]", "[" + h.join(",") + "]")
+            Search.clearHistory()
+        }, 80)
+
+        addStep("注入假会话", function() {
+            Regress.fakeSession("avs-regress", "回归用户")
+            root.avsBefore = Regress.apiAvs()
+        }, function() {
+            Regress.check(Regress.apiLoggedIn() === true && root.avsBefore === "avs-regress",
+                          "假会话已进入 JmApi", "avs=avs-regress loggedIn=true",
+                          "avs=" + root.avsBefore + " loggedIn=" + Regress.apiLoggedIn())
+        }, 80)
+
+        addStep("退出登录清进程内凭证", function() {
+            App.logout()
+        }, function() {
+            Regress.check(Regress.apiLoggedIn() === false && Regress.apiAvs() === "",
+                          "logout 后 JmApi 不再持有 AVS",
+                          "avs='' loggedIn=false",
+                          "avs='" + Regress.apiAvs() + "' loggedIn=" + Regress.apiLoggedIn())
+        }, 80)
+
+        Regress.note("== 10. 搜索框极端输入（Unicode / 注入 / 超长）")
+        addStep("定位真实搜索框", function() {
+            Regress.blockNetwork()
+            Nav.go("search", {})
+        }, function() {
+            root.searchField = root.findTextField(host.currentPageItem(), 0)
+            Regress.check(root.searchField !== null,
+                          "搜索页存在真实 TextField", "找到 TextField",
+                          root.searchField === null ? "未找到" : root.searchField.toString())
+        }, 240)
+
+        addStep("Unicode / RTL / 组合字符输入", function() {
+            var payload = "测试🎌 مرحبا e\u0301 \u200F"
+            root.searchField.text = payload
+            root.searchField.accepted()
+        }, function() {
+            var payload = "测试🎌 مرحبا e\u0301 \u200F"
+            Regress.check(root.searchField.text === payload
+                          && Search.query === payload.trim(),
+                          "Unicode/RTL/组合字符原样进入搜索",
+                          payload, root.searchField.text + " | query=" + Search.query)
+        }, 120)
+
+        addStep("注入载荷按纯文本处理", function() {
+            var payload = "<script>alert(1)</script>'; DROP TABLE x;-- ../../etc/passwd"
+            root.searchField.text = payload
+            root.searchField.accepted()
+        }, function() {
+            var payload = "<script>alert(1)</script>'; DROP TABLE x;-- ../../etc/passwd"
+            Regress.check(Search.query === payload.trim(),
+                          "HTML/SQL/路径载荷不被解释，仅作为搜索词",
+                          payload, Search.query)
+        }, 120)
+
+        addStep("超长输入 4096 字符", function() {
+            var unit = "长A1";
+            var payload = ""
+            while (payload.length < 4096)
+                payload += unit
+            payload = payload.substring(0, 4096)
+            root.longPayload = payload
+            root.searchField.text = payload
+            root.searchField.accepted()
+        }, function() {
+            Regress.check(root.searchField.text.length === 4096
+                          && Search.query.length === 4096
+                          && Search.query === root.longPayload,
+                          "4096 字符输入不截断、不崩溃",
+                          "length=4096", "field=" + root.searchField.text.length
+                          + " query=" + Search.query.length)
+        }, 200)
+
+        addStep("空白输入不发起新搜索", function() {
+            var before = Search.query
+            root.searchField.text = "   \t  "
+            root.searchField.accepted()
+            root.blankQueryBefore = before
+        }, function() {
+            Regress.check(Search.query === root.blankQueryBefore,
+                          "纯空白输入不改变当前搜索词",
+                          root.blankQueryBefore, Search.query)
+            root.searchField.text = ""
+            Search.clearHistory()
+        }, 120)
+
+        Regress.note("== 11. 会话过期（401）与阅读器本地图片")
+        addStep("建立 401 前会话", function() {
+            Regress.fakeSession("avs-401", "用户")
+        }, function() {
+            Regress.check(Regress.apiLoggedIn() === true
+                          && Regress.apiAvs() === "avs-401",
+                          "401 前置：假会话已进入 JmApi",
+                          "avs=avs-401 loggedIn=true",
+                          "avs=" + Regress.apiAvs() + " loggedIn=" + Regress.apiLoggedIn())
+        }, 80)
+
+        addStep("触发 SessionExpired(401)", function() {
+            Regress.expireSession("401")
+        }, function() {
+            Regress.check(App.loggedIn === false && Regress.apiAvs() === "avs-401",
+                          "401 后 UI 未登录，但保留 AVS 凭证",
+                          "App.loggedIn=false avs=avs-401",
+                          "App.loggedIn=" + App.loggedIn + " avs=" + Regress.apiAvs())
+            Regress.check(App.expiredReason === "401",
+                          "401 失效原因已记录",
+                          "401", App.expiredReason)
+        }, 120)
+
+        addStep("主动退出清空 401 残留凭证", function() {
+            App.logout()
+        }, function() {
+            Regress.check(Regress.apiAvs() === "" && Regress.apiLoggedIn() === false,
+                          "主动 logout 后 AVS 与登录态都清空",
+                          "avs='' loggedIn=false",
+                          "avs='" + Regress.apiAvs() + "' loggedIn=" + Regress.apiLoggedIn())
+        }, 80)
+
+        addStep("准备本地阅读目录", function() {
+            Regress.blockNetwork()
+            // 单页模式，Pager 的 index 与 page.current 一一对应，断言不受双页模式影响。
+            Reader.mode = 1
+            root.readerDir = Regress.tempDir("reader")
+            root.readerCopied = Regress.seedReaderImages(root.readerDir)
+        }, function() {
+            Regress.check(root.readerCopied >= 1,
+                          "仓库测试图片已复制到本地阅读目录",
+                          "n>=1", "n=" + root.readerCopied + " dir=" + root.readerDir)
+        }, 80)
+
+        addStep("打开本地阅读器", function() {
+            if (root.readerCopied >= 1)
+                Nav.go("reader", { localDir: root.readerDir })
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.currentPage === "reader" && item !== null
+                          && item.pageId === "reader",
+                          "进入 reader 页面",
+                          "page=reader item.pageId=reader",
+                          "page=" + Nav.currentPage + " item.pageId="
+                          + (item ? item.pageId : "-"))
+            Regress.check(Reader.total > 0 && Reader.pages.length > 0
+                          && Reader.pages[0] !== undefined && Reader.pages[0] !== "",
+                          "本地目录页数 >0 且首页路径非空",
+                          "total>0 pages.length>0 pages[0]!=空",
+                          "total=" + Reader.total + " pages.length=" + Reader.pages.length
+                          + " pages[0]=" + (Reader.pages.length > 0 ? Reader.pages[0] : "-"))
+            Regress.check(item !== null && item.current !== undefined
+                          && item.current >= 0 && item.current < Reader.total,
+                          "阅读器当前页在有效范围内",
+                          "0 <= current < total",
+                          item === null ? "页面为空"
+                                        : ("current=" + item.current + " total=" + Reader.total))
+            Regress.check(Reader.loading === false && Reader.error === "",
+                          "本地图片打开完成且无错误",
+                          "loading=false error=''",
+                          "loading=" + Reader.loading + " error='" + Reader.error + "'")
+            Regress.check(warn === "",
+                          "打开本地阅读器无 QML 错误",
+                          "无 QML 错误", warn)
+        }, 300)
+
+        Regress.note("== 6.5 Pager 翻页过渡（I-01）")
+        addStep("Pager 点击翻页有位移过渡", function() {
+            root.pager = root.findPager(host.currentPageItem(), 0)
+            if (root.pager)
+                root.pager.goTo(1, true)
+        }, function() {
+            var p = root.pager
+            Regress.check(p !== null, "阅读器里找到 Pager", "pager!=null",
+                          p === null ? "null" : "ok")
+            if (!p)
+                return
+            Regress.check(p.currentIndex === 1, "Pager 已切到第 1 页", "1",
+                          String(p.currentIndex))
+            if (Theme.motionEnabled) {
+                Regress.check(p.animating === true, "翻页动画正在运行",
+                              "animating=true", "animating=" + p.animating)
+                Regress.check(p.offset > 1 && p.offset < p.width,
+                              "offset 处于起点与终点之间（不是硬跳）",
+                              "0 < offset < " + p.width, "offset=" + p.offset)
+            } else {
+                Regress.check(p.animating === false && Math.abs(p.offset - p.width) < 1,
+                              "关闭动效时直接落到终值",
+                              "offset=" + p.width, "offset=" + p.offset)
+            }
+        }, 60)
+
+        addStep("Pager 点击翻页落位", function() {}, function() {
+            var p = root.pager
+            if (!p)
+                return
+            Regress.check(p.animating === false && Math.abs(p.offset - p.width) < 1,
+                          "点击翻页结束后 offset 精确落在第 1 页",
+                          "offset=" + p.width, "offset=" + p.offset)
+            Regress.check(host.currentPageItem().current === 1,
+                          "page.current 同步到 1", "1",
+                          String(host.currentPageItem().current))
+        }, 320)
+
+        addStep("键盘/滑块 jumpTo 有位移", function() {
+            host.currentPageItem().jumpTo(2)
+        }, function() {
+            var p = root.pager
+            if (!p)
+                return
+            Regress.check(p.currentIndex === 2 && host.currentPageItem().current === 2,
+                          "jumpTo(2) 同步 Pager 与 page.current", "2",
+                          "index=" + p.currentIndex + " current="
+                          + host.currentPageItem().current)
+            if (Theme.motionEnabled) {
+                Regress.check(p.animating === true,
+                              "jumpTo 路径也播放位移动画", "animating=true",
+                              "animating=" + p.animating)
+                Regress.check(p.offset > p.width && p.offset < p.width * 2,
+                              "offset 处于第 1 页与第 2 页之间",
+                              p.width + " < offset < " + (p.width * 2),
+                              "offset=" + p.offset)
+            } else {
+                Regress.check(p.animating === false
+                              && Math.abs(p.offset - p.width * 2) < 1,
+                              "关闭动效时 jumpTo 直接落位",
+                              "offset=" + (p.width * 2), "offset=" + p.offset)
+            }
+        }, 60)
+
+        addStep("jumpTo 落位", function() {}, function() {
+            var p = root.pager
+            if (!p)
+                return
+            Regress.check(p.animating === false
+                          && Math.abs(p.offset - p.width * 2) < 1,
+                          "jumpTo 结束后 offset 精确落在第 2 页",
+                          "offset=" + (p.width * 2), "offset=" + p.offset)
+        }, 320)
+
+        addStep("重复跳到当前页不空跑", function() {
+            if (root.pager)
+                root.pager.goTo(2, true)
+        }, function() {
+            var p = root.pager
+            if (!p)
+                return
+            Regress.check(p.animating === false,
+                          "已在目标页时 goTo 短路，不启动空动画",
+                          "animating=false", "animating=" + p.animating)
+        }, 40)
+
+        addStep("分区栏外写 currentIndex 有位移", function() {
+            if (root.pager)
+                root.pager.currentIndex = 0
+        }, function() {
+            var p = root.pager
+            if (!p)
+                return
+            Regress.check(host.currentPageItem().current === 0,
+                          "外写 currentIndex 也同步 page.current", "0",
+                          String(host.currentPageItem().current))
+            if (Theme.motionEnabled) {
+                Regress.check(p.animating === true && p.offset < p.width * 2,
+                              "首页分区点击路径同样有位移过渡",
+                              "animating=true offset<" + (p.width * 2),
+                              "animating=" + p.animating + " offset=" + p.offset)
+            } else {
+                Regress.check(p.animating === false && Math.abs(p.offset) < 1,
+                              "关闭动效时外写 currentIndex 直接落位",
+                              "offset=0", "offset=" + p.offset)
+            }
+        }, 60)
+
+        addStep("分区栏外写落位", function() {}, function() {
+            var p = root.pager
+            if (!p)
+                return
+            Regress.check(p.animating === false && Math.abs(p.offset) < 1,
+                          "外写 currentIndex 结束后 offset 落回 0",
+                          "offset=0", "offset=" + p.offset)
+        }, 320)
+
+        addStep("关闭并离开阅读器", function() {
+            Reader.close()
+            Nav.go("home", {})
+        }, function() {
+            var item = host.currentPageItem()
+            Regress.check(Nav.currentPage === "home" && item !== null
+                          && item.pageId === "home" && Reader.loading === false,
+                          "已关闭阅读器并回到 home",
+                          "page=home loading=false",
+                          "page=" + Nav.currentPage + " item.pageId="
+                          + (item ? item.pageId : "-") + " loading=" + Reader.loading)
+        }, 200)
 
         Regress.note("== 7. 离线不可判定项（记 SKIP，不冒充通过）")
         addStep("SKIP 汇总", function() {}, function() {

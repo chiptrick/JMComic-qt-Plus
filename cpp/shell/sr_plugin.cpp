@@ -106,6 +106,64 @@ QString DisplayNameFor(const QString &file, const QString &nameFromManifest)
     return nameFromManifest.isEmpty() ? QFileInfo(file).completeBaseName() : nameFromManifest;
 }
 
+// 只接受纯文件名：清单/调用方传入的名字不得携带目录、盘符或穿越片段。
+static bool IsSafePlainFileName(const QString &name)
+{
+    if (name.isEmpty())
+        return false;
+    if (name == QLatin1String(".") || name == QLatin1String(".."))
+        return false;
+    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')))
+        return false;
+    if (name.contains(QChar(0)))
+        return false;
+    if (QDir::isAbsolutePath(name) || QFileInfo(name).isAbsolute())
+        return false;
+    // Windows 盘符（C:foo）与 NTFS 备用数据流（foo:bar）
+    if (name.contains(QLatin1Char(':')))
+        return false;
+    return true;
+}
+
+static QString NormalizedAbsolutePath(const QString &path)
+{
+    return QDir::cleanPath(QDir(path).absolutePath());
+}
+
+// path 必须是 dir 的子项（不含 dir 本身）；cleanPath 已统一为 '/'。
+static bool IsPathInsideDir(const QString &dir, const QString &path)
+{
+    const QString base = NormalizedAbsolutePath(dir);
+    const QString target = QDir::cleanPath(path);
+    if (base.isEmpty() || target.isEmpty())
+        return false;
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+    if (base.compare(target, cs) == 0)
+        return false;
+    if (base.endsWith(QLatin1Char('/')))
+        return target.startsWith(base, cs);
+    return target.startsWith(base + QLatin1Char('/'), cs);
+}
+
+// 把受管目录 + 纯文件名解析成受管目录内的绝对路径；不合法时返回 false。
+static bool ManagedChildPath(const QString &managedDir, const QString &fileName,
+                             QString *absolutePath)
+{
+    if (!IsSafePlainFileName(fileName))
+        return false;
+    const QString base = NormalizedAbsolutePath(managedDir);
+    const QString candidate = QDir::cleanPath(QDir(base).absoluteFilePath(fileName));
+    if (!QDir::isAbsolutePath(candidate) || !IsPathInsideDir(base, candidate))
+        return false;
+    if (absolutePath)
+        *absolutePath = candidate;
+    return true;
+}
+
 // 解析一份清单 JSON 文本；成功返回 true 并填充 baseUrl 与 packages。
 bool ParseManifest(const QByteArray &json, QString *baseUrl, QVector<SrPlugin::Package> *out,
                    QString *err)
@@ -131,7 +189,7 @@ bool ParseManifest(const QByteArray &json, QString *baseUrl, QVector<SrPlugin::P
         const QJsonObject o = v.toObject();
         SrPlugin::Package p;
         p.file = o.value(QStringLiteral("file")).toString();
-        if (p.file.isEmpty())
+        if (!IsSafePlainFileName(p.file))
             continue;
         p.name = DisplayNameFor(p.file, o.value(QStringLiteral("name")).toString());
         p.arch = o.value(QStringLiteral("arch")).toString();
@@ -146,7 +204,7 @@ bool ParseManifest(const QByteArray &json, QString *baseUrl, QVector<SrPlugin::P
     }
     if (out->isEmpty()) {
         if (err)
-            *err = QStringLiteral("清单 models 里没有带 file 的条目");
+            *err = QStringLiteral("清单 models 里没有带合法 file 的条目");
         return false;
     }
     return true;
@@ -240,8 +298,9 @@ QVector<Package> Catalog(const QVector<SrEngine::ModelInfo> &installedModels)
             return false;
         }();
         p.installed = resolved;
-        const QString inPlug = QDir(plugDir).filePath(p.file);
-        p.inPluginDir = QFileInfo::exists(inPlug);
+        QString inPlug;
+        const bool managedPath = ManagedChildPath(plugDir, p.file, &inPlug);
+        p.inPluginDir = managedPath && QFileInfo::exists(inPlug);
         p.installedBytes = 0;
         if (p.inPluginDir)
             p.installedBytes = QFileInfo(inPlug).size();
@@ -385,9 +444,14 @@ bool Install(const QString &fileOrName,
         SetStatus(pkg.file, QStringLiteral("error"), -1, err ? *err : QString());
         return false;
     }
+    QString finalPath;
+    if (!ManagedChildPath(PluginsDir(), pkg.file, &finalPath)) {
+        if (err)
+            *err = QStringLiteral("模型文件名不合法：%1").arg(pkg.file);
+        SetStatus(pkg.file, QStringLiteral("error"), -1, err ? *err : QString());
+        return false;
+    }
     const QString url = baseUrl + pkg.file;
-    const QString dir = PluginsDir();
-    const QString finalPath = QDir(dir).filePath(pkg.file);
     const QString partPath = finalPath + QStringLiteral(".part");
 
     SetStatus(pkg.file, QStringLiteral("downloading"), 0, QString());
@@ -550,8 +614,13 @@ bool Uninstall(const QString &fileOrName, bool alsoBundled, QString *err)
         // 清单里没有也可能在目录里，按文件名兜底
         pkg.file = fileOrName;
     }
+    QString inPlug;
+    if (!ManagedChildPath(PluginsDir(), pkg.file, &inPlug)) {
+        if (err)
+            *err = QStringLiteral("模型文件名不合法：%1").arg(pkg.file);
+        return false;
+    }
     bool removedAny = false;
-    const QString inPlug = QDir(PluginsDir()).filePath(pkg.file);
     if (QFileInfo::exists(inPlug)) {
         if (QFile::remove(inPlug)) {
             removedAny = true;
@@ -560,19 +629,10 @@ bool Uninstall(const QString &fileOrName, bool alsoBundled, QString *err)
             return false;
         }
     }
-    if (alsoBundled) {
-        // 尝试删其它可写模型目录里的同名文件（随包 assets 删不掉，忽略）
-        for (const QString &d : SrEngine::ModelSearchPath().split(QLatin1Char('|'),
-                                                                  Qt::SkipEmptyParts)) {
-            if (d.startsWith(QStringLiteral("assets:")))
-                continue;
-            if (QDir(d).absolutePath() == QDir(PluginsDir()).absolutePath())
-                continue;
-            const QString f = QDir(d).filePath(pkg.file);
-            if (QFileInfo::exists(f) && QFile::remove(f))
-                removedAny = true;
-        }
-    }
+    // alsoBundled 兼容旧调用，但卸载范围只允许是受管目录 PluginsDir。
+    // 安装目录、JM_SR_MODEL_DIR、assets:/ 等模型搜索路径不归本函数删除；
+    // 上面已按“受管目录 + 纯文件名”精确删除，这里不再扫描其它目录。
+    Q_UNUSED(alsoBundled);
     if (!removedAny) {
         if (err)
             *err = QStringLiteral("未找到可删除的模型文件：%1").arg(pkg.file);
@@ -1440,20 +1500,45 @@ bool InstallBackend(const QString &id,
 
     // 原子落位：把 extract/ 内容并入 <data>/sr_backend/<sub>/
     const QString targetDir = QDir(SrPlugin::BackendPackagesDir()).filePath(pick.targetSubdir);
-    QDir().mkpath(targetDir);
+    if (!QDir().mkpath(targetDir)) {
+        QDir(tmpDir).removeRecursively();
+        if (err)
+            *err = QStringLiteral("无法创建后端插件目录：%1").arg(targetDir);
+        SetStatus(statusKey, QStringLiteral("error"), -1, err ? *err : QString());
+        return false;
+    }
     const auto entries = QDir(extractDir).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    QString placeErr;
     for (const QFileInfo &fi : entries) {
         const QString dst = QDir(targetDir).filePath(fi.fileName());
         if (fi.isDir()) {
-            QDir(dst).removeRecursively();
-            QDir().rename(fi.absoluteFilePath(), dst);
+            if (QDir(dst).exists() && !QDir(dst).removeRecursively()) {
+                placeErr = QStringLiteral("安装落盘失败（无法覆盖目录）：%1").arg(dst);
+                break;
+            }
+            if (!QDir().rename(fi.absoluteFilePath(), dst)) {
+                placeErr = QStringLiteral("安装落盘失败：%1").arg(dst);
+                break;
+            }
         } else {
-            if (QFileInfo::exists(dst))
-                QFile::remove(dst);
-            if (!QFile::rename(fi.absoluteFilePath(), dst)) {
-                QFile::copy(fi.absoluteFilePath(), dst);
+            if (QFileInfo::exists(dst) && !QFile::remove(dst)) {
+                placeErr = QStringLiteral("安装落盘失败（无法删除旧文件）：%1").arg(dst);
+                break;
+            }
+            if (!QFile::rename(fi.absoluteFilePath(), dst)
+                && !QFile::copy(fi.absoluteFilePath(), dst)) {
+                QFile::remove(dst);   // 清掉 copy 可能留下的半成品
+                placeErr = QStringLiteral("安装落盘失败：%1").arg(dst);
+                break;
             }
         }
+    }
+    if (!placeErr.isEmpty()) {
+        QDir(tmpDir).removeRecursively();
+        if (err)
+            *err = placeErr;
+        SetStatus(statusKey, QStringLiteral("error"), -1, err ? *err : QString());
+        return false;
     }
     QDir(tmpDir).removeRecursively();
     SetStatus(statusKey, QStringLiteral("installed"), 100, QString());

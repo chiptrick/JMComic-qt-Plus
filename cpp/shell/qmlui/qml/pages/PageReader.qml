@@ -39,7 +39,17 @@ Item {
 
     Component.onDestruction: Reader.close()
 
-    onCurrentChanged: Reader.noteCurrentPage(current)
+    onCurrentChanged: {
+        Reader.noteCurrentPage(current)
+        // 翻页模式：page.current 是唯一事实源。页码滑块、键盘、点击两侧都先改
+        // current，再由这里驱动 Pager.goTo；Pager 不再反向绑定 currentIndex，
+        // 避免 goTo 内部赋值把外部绑定解除（I-01 的行为分叉根因）。
+        if (page.scrollMode || !pageView)
+            return
+        var unit = Math.floor(page.current / page.unitSize)
+        if (pageView.currentIndex !== unit)
+            pageView.goTo(unit, true)
+    }
 
     // 超分的结果与失败原因由 Reader 统一发信号，界面只负责呈现
     Connections {
@@ -86,7 +96,6 @@ Item {
             visible: !page.scrollMode
             count: page.unitCount
             rtl: page.rtl
-            currentIndex: Math.floor(page.current / page.unitSize)
             pageFactory: function(index) { return unitComp }
             onIndexChanged: function(index) { page.current = index * page.unitSize }
         }
@@ -157,7 +166,10 @@ Item {
         color: Theme.overlay
         opacity: page.chrome ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: Theme.durationFast } }
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast }
+        }
 
         Row {
             anchors.left: parent.left
@@ -167,6 +179,7 @@ Item {
 
             AppIconButton {
                 iconName: "back"
+                accessibleName: qsTr("返回")
                 onClicked: Nav.pop()
             }
             AppText {
@@ -181,11 +194,9 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceXs
 
-            BusyIndicator {
-                running: Reader.srBusy
-                visible: Reader.srBusy
-                implicitWidth: Theme.fontBody + 4
-                implicitHeight: Theme.fontBody + 4
+            AppBusy {
+                on: Reader.srBusy
+                size: Theme.fontBody + 4
                 anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -197,6 +208,7 @@ Item {
 
             AppIconButton {
                 iconName: "menu"
+                accessibleName: qsTr("阅读设置")
                 onClicked: readerMenu.open()
             }
         }
@@ -211,7 +223,10 @@ Item {
         color: Theme.overlay
         opacity: page.chrome ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: Theme.durationFast } }
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast }
+        }
 
         Row {
             anchors.fill: parent
@@ -220,6 +235,7 @@ Item {
 
             AppIconButton {
                 iconName: "back"
+                accessibleName: qsTr("上一页")
                 onClicked: page.turn(-1)
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -237,6 +253,7 @@ Item {
 
             AppIconButton {
                 iconName: "chevronRight"
+                accessibleName: qsTr("下一页")
                 onClicked: page.turn(1)
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -335,9 +352,9 @@ Item {
             anchors.centerIn: parent
             spacing: Theme.spaceMd
 
-            BusyIndicator {
+            AppBusy {
+                on: true
                 anchors.horizontalCenter: parent.horizontalCenter
-                running: true
             }
             AppText {
                 text: qsTr("正在加载章节…")
@@ -381,11 +398,30 @@ Item {
     }
 
     function jumpTo(index) {
-        page.current = Math.max(0, Math.min(index, Math.max(0, Reader.pages.length - 1)))
-        if (page.scrollMode)
+        var target = Math.max(0, Math.min(index, Math.max(0, Reader.pages.length - 1)))
+        if (page.scrollMode) {
+            page.current = target
             scrollView.currentIndex = page.current
-        else
-            pageView.goTo(Math.floor(page.current / page.unitSize), true)
+        } else {
+            // 先让 Pager 从当前 offset 动画到目标，再同步精确页号；
+            // 顺序反过来会先触发绑定同步、硬跳，再跑一次空动画。
+            pageView.goTo(Math.floor(target / page.unitSize), true)
+            page.current = target
+        }
+    }
+
+    // 从滚动模式切到翻页模式（或双页/单页切换）时，Pager 没有绑定可跟随，
+    // 需要显式落位；模式切换本身不做动画。
+    onModeChanged: {
+        if (!pageView)
+            return
+        var target = page.current
+        if (page.scrollMode) {
+            scrollView.currentIndex = target
+        } else {
+            pageView.goTo(Math.floor(target / page.unitSize), false)
+            page.current = target
+        }
     }
 
     Keys.onPressed: function(event) {

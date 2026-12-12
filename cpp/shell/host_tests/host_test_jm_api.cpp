@@ -4,6 +4,10 @@
 //
 // 用法：host_test_jm_api [keyword]
 //       host_test_jm_api --parse-login     # 离线：/login 明文字段映射（不联网）
+//       host_test_jm_api --parse-album     # 离线：/album、/chapter 明文 -> 界面模型（不联网）
+//       host_test_jm_api --parse-favorites # 离线：/favorite 的 folder_list 解析（不联网）
+//       host_test_jm_api --parse-items     # 离线：/watch_list 等 {list,total} 作品列表解析（不联网）
+//       host_test_jm_api --parse-comments  # 离线：/forum 的 {list,total} 评论解析（不联网）
 // 退出码 0 = 拿到 >=1 条搜索结果且字段可读 / 解析断言全过。
 #include "jm_api.h"
 #include "net_client.h"
@@ -20,6 +24,22 @@ int CheckInt(const char *what, int got, int want)
 {
     const bool ok = got == want;
     std::printf("%s %s: got=%d want=%d\n", ok ? "[ok]  " : "[FAIL]", what, got, want);
+    return ok ? 0 : 1;
+}
+
+int CheckStr(const char *what, const QString &got, const QString &want)
+{
+    const bool ok = got == want;
+    std::printf("%s %s: got=[%s] want=[%s]\n", ok ? "[ok]  " : "[FAIL]", what,
+                qPrintable(got), qPrintable(want));
+    return ok ? 0 : 1;
+}
+
+int CheckBool(const char *what, bool got, bool want)
+{
+    const bool ok = got == want;
+    std::printf("%s %s: got=%s want=%s\n", ok ? "[ok]  " : "[FAIL]", what,
+                got ? "true" : "false", want ? "true" : "false");
     return ok ? 0 : 1;
 }
 
@@ -158,6 +178,205 @@ int RunParseAlbumTest()
     return fails == 0 ? 0 : 6;
 }
 
+// 收藏夹：/favorite 解密明文里的 folder_list（Python ToolUtil.ParseFavoritesReq2）。
+// 真实形状：{"folder_list":[{"FID":"0","name":"全部"},...]}，FID/name 用 JStr，
+// 数字型 FID 也会转成字符串；FID 缺失/为空的行无法用于移动/删除，实现会丢弃。
+int RunParseFavoritesTest()
+{
+    int fails = 0;
+    {
+        const QByteArray full = R"({"folder_list":[
+            {"FID":"101","name":"default-folder"},
+            {"FID":102,"name":"numeric-fid"},
+            {"FID":"103"},
+            {"name":"missing-fid-dropped"},
+            {"FID":"","name":"empty-fid-dropped"}]})";
+        const QVector<JmFavoriteFolder> f = JmApi::ParseFavoriteFoldersPayload(full);
+        std::printf("favorites#1 count=%d\n", int(f.size()));
+        fails += CheckInt("favorites count", int(f.size()), 3);
+        if (f.size() == 3) {
+            fails += CheckStr("folder[0].id", f[0].id, QStringLiteral("101"));
+            fails += CheckStr("folder[0].name", f[0].name, QStringLiteral("default-folder"));
+            fails += CheckStr("folder[1].id (numeric FID)", f[1].id, QStringLiteral("102"));
+            fails += CheckStr("folder[2].name (missing -> empty)", f[2].name, QString());
+        }
+    }
+    {
+        // 空列表：合法响应，解析出 0 条
+        const QVector<JmFavoriteFolder> f =
+            JmApi::ParseFavoriteFoldersPayload(R"({"folder_list":[]})");
+        fails += CheckInt("empty folder_list", int(f.size()), 0);
+    }
+    {
+        // 非法 JSON / 非对象：离线解析只能返回空
+        fails += CheckInt("invalid json", int(JmApi::ParseFavoriteFoldersPayload("{not json").size()), 0);
+        fails += CheckInt("non-object json", int(JmApi::ParseFavoriteFoldersPayload("[1,2]").size()), 0);
+    }
+    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
+    return fails == 0 ? 0 : 1;
+}
+
+// 作品列表：/watch_list、/my_comment、/serialization 共用的 {list,total}。
+// item 字段：id/name/author/image/category.title；total 是跨页总数，不能被页内条数覆盖。
+int RunParseItemsTest()
+{
+    int fails = 0;
+    {
+        const QByteArray full = R"({"list":[
+            {"id":441923,"name":"Album A","author":["Author A","Author B"],"image":"",
+             "category":{"title":"doujin"}},
+            {"id":"441924","name":"Album B","author":"Author C","image":"custom/cover.jpg",
+             "category":{"title":"original"}}],
+            "total":249})";
+        int total = -1;
+        bool ok = false;
+        const QVector<JmComicItem> items = JmApi::ParseItemListPayload(full, &total, &ok);
+        std::printf("items#1 ok=%d count=%d total=%d\n", int(ok), int(items.size()), total);
+        fails += CheckBool("items ok", ok, true);
+        fails += CheckInt("items count", int(items.size()), 2);
+        fails += CheckInt("items total (pagination)", total, 249);
+        if (items.size() == 2) {
+            fails += CheckStr("item[0].id (numeric)", items[0].id, QStringLiteral("441923"));
+            fails += CheckStr("item[0].author (array)", items[0].author,
+                              QStringLiteral("Author A, Author B"));
+            fails += CheckStr("item[0].cover fallback", items[0].cover,
+                              QStringLiteral("media/albums/441923_3x4.jpg"));
+            fails += CheckStr("item[0].category", items[0].category, QStringLiteral("doujin"));
+            fails += CheckStr("item[1].author (string)", items[1].author, QStringLiteral("Author C"));
+            fails += CheckStr("item[1].cover kept", items[1].cover, QStringLiteral("custom/cover.jpg"));
+        }
+    }
+    {
+        // 缺 total：回填为当前页条数，避免分页 UI 拿到 0
+        int total = -1;
+        bool ok = false;
+        const QVector<JmComicItem> items =
+            JmApi::ParseItemListPayload(R"({"list":[{"id":"9"}]})", &total, &ok);
+        std::printf("items#2 ok=%d count=%d total=%d\n", int(ok), int(items.size()), total);
+        fails += CheckBool("missing total ok", ok, true);
+        fails += CheckInt("missing total backfill", total, 1);
+        if (!items.isEmpty()) {
+            fails += CheckStr("item[0].name (missing -> empty)", items[0].name, QString());
+            fails += CheckStr("item[0].cover fallback for id 9", items[0].cover,
+                              QStringLiteral("media/albums/9_3x4.jpg"));
+        }
+    }
+    {
+        // 空列表：ok=true、0 条、total=0（不是"未登录"）
+        int total = -1;
+        bool ok = false;
+        const QVector<JmComicItem> items =
+            JmApi::ParseItemListPayload(R"({"list":[],"total":0})", &total, &ok);
+        fails += CheckBool("empty list ok", ok, true);
+        fails += CheckInt("empty list count", int(items.size()), 0);
+        fails += CheckInt("empty list total", total, 0);
+    }
+    {
+        // 非法 JSON / 非对象 / 401 响应：必须 ok=false，不能当空记录
+        int total = -1;
+        bool ok = true;
+        JmApi::ParseItemListPayload("{not json", &total, &ok);
+        fails += CheckBool("invalid json ok", ok, false);
+        ok = true;
+        JmApi::ParseItemListPayload("[1,2]", &total, &ok);
+        fails += CheckBool("non-object json ok", ok, false);
+        ok = true;
+        const QVector<JmComicItem> items = JmApi::ParseItemListPayload(
+            R"({"code":401,"errorMsg":"請先登入會員"})", &total, &ok);
+        fails += CheckBool("401 payload ok", ok, false);
+        fails += CheckInt("401 payload count", int(items.size()), 0);
+    }
+    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
+    return fails == 0 ? 0 : 1;
+}
+
+// 评论：/forum 的 {list,total}，字段与 Python ParseBookComment 对齐。
+// 数字字段（CID/UID/likes/addtime/level）可能以字符串下发，两种都要吃；
+// replys 子评论与父评论同源，只是不带作品信息。
+int RunParseCommentsTest()
+{
+    int fails = 0;
+    {
+        const QByteArray full = R"({"list":[
+            {"CID":123456,"UID":"777","username":"userA",
+             "expinfo":{"level_name":"Lv.5","level":5},
+             "content":"great","likes":12,"addtime":"1700000000",
+             "AID":"441923","name":"Album A",
+             "replys":[{"CID":"123457","UID":778,"username":"userB",
+                        "expinfo":{"level_name":"Lv.1","level":"1"},
+                        "content":"+1","likes":"2","addtime":1700000100}]},
+            {"CID":"123458","content":"missing-fields"}],
+            "total":66})";
+        int total = -1;
+        bool ok = false;
+        const QVector<JmComment> items = JmApi::ParseCommentListPayload(full, &total, &ok);
+        std::printf("comments#1 ok=%d count=%d total=%d replies=%d\n", int(ok),
+                    int(items.size()), total, items.isEmpty() ? -1 : int(items[0].replies.size()));
+        fails += CheckBool("comments ok", ok, true);
+        fails += CheckInt("comments count", int(items.size()), 2);
+        fails += CheckInt("comments total (pagination)", total, 66);
+        if (items.size() == 2) {
+            fails += CheckStr("comment[0].id (numeric CID)", items[0].id, QStringLiteral("123456"));
+            fails += CheckInt("comment[0].uid (string UID)", int(items[0].uid), 777);
+            fails += CheckStr("comment[0].user", items[0].user, QStringLiteral("userA"));
+            fails += CheckStr("comment[0].levelName", items[0].levelName, QStringLiteral("Lv.5"));
+            fails += CheckInt("comment[0].level", items[0].level, 5);
+            fails += CheckStr("comment[0].content", items[0].content, QStringLiteral("great"));
+            fails += CheckInt("comment[0].likes", items[0].likes, 12);
+            fails += CheckStr("comment[0].addtime (string)", QString::number(items[0].addTime),
+                              QStringLiteral("1700000000"));
+            fails += CheckStr("comment[0].albumId", items[0].albumId, QStringLiteral("441923"));
+            fails += CheckStr("comment[0].albumName", items[0].albumName, QStringLiteral("Album A"));
+            fails += CheckInt("comment[0].replies", int(items[0].replies.size()), 1);
+            if (items[0].replies.size() == 1) {
+                const JmCommentReply &r = items[0].replies[0];
+                fails += CheckStr("reply.id", r.id, QStringLiteral("123457"));
+                fails += CheckInt("reply.uid", int(r.uid), 778);
+                fails += CheckStr("reply.user", r.user, QStringLiteral("userB"));
+                fails += CheckStr("reply.levelName", r.levelName, QStringLiteral("Lv.1"));
+                fails += CheckInt("reply.level (string)", r.level, 1);
+                fails += CheckStr("reply.content", r.content, QStringLiteral("+1"));
+                fails += CheckInt("reply.likes (string)", r.likes, 2);
+                fails += CheckStr("reply.addtime", QString::number(r.addTime),
+                                  QStringLiteral("1700000100"));
+            }
+            fails += CheckInt("comment[1].uid (missing -> 0)", int(items[1].uid), 0);
+            fails += CheckStr("comment[1].user (missing -> empty)", items[1].user, QString());
+            fails += CheckStr("comment[1].levelName (missing -> empty)", items[1].levelName, QString());
+            fails += CheckStr("comment[1].albumId (missing -> empty)", items[1].albumId, QString());
+            fails += CheckInt("comment[1].replies (missing -> 0)", int(items[1].replies.size()), 0);
+            fails += CheckStr("comment[1].content", items[1].content, QStringLiteral("missing-fields"));
+        }
+    }
+    {
+        // 空列表：ok=true、0 条、total=0
+        int total = -1;
+        bool ok = false;
+        const QVector<JmComment> items =
+            JmApi::ParseCommentListPayload(R"({"list":[],"total":0})", &total, &ok);
+        fails += CheckBool("empty comments ok", ok, true);
+        fails += CheckInt("empty comments count", int(items.size()), 0);
+        fails += CheckInt("empty comments total", total, 0);
+    }
+    {
+        // 非法 JSON / 非对象 / 401 响应：必须 ok=false
+        int total = -1;
+        bool ok = true;
+        JmApi::ParseCommentListPayload("{not json", &total, &ok);
+        fails += CheckBool("invalid json ok", ok, false);
+        ok = true;
+        JmApi::ParseCommentListPayload("[1,2]", &total, &ok);
+        fails += CheckBool("non-object json ok", ok, false);
+        ok = true;
+        const QVector<JmComment> items = JmApi::ParseCommentListPayload(
+            R"({"code":401,"errorMsg":"請先登入會員"})", &total, &ok);
+        fails += CheckBool("401 payload ok", ok, false);
+        fails += CheckInt("401 payload count", int(items.size()), 0);
+    }
+    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
+    return fails == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -168,6 +387,12 @@ int main(int argc, char **argv)
         return RunParseLoginTest();
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-album"))
         return RunParseAlbumTest();
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-favorites"))
+        return RunParseFavoritesTest();
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-items"))
+        return RunParseItemsTest();
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-comments"))
+        return RunParseCommentsTest();
 
     const QString keyword = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("test");
     NetClient net;

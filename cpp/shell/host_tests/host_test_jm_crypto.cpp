@@ -86,9 +86,12 @@ int main(int argc, char **argv)
     CheckEq(JmCrypto::TokenParam(QStringLiteral("1700566805")),
             QStringLiteral("1700566805,2.1.7"),
             QStringLiteral("tokenparam = \"<ts>,<ver>\""));
+    // 独立向量：printf %s 1700566805+18comicAPPContent | openssl md5
+    //   = 68afe23a1ff9e7a3f9c0a846bbf87e6f（Python hashlib 复算一致）。
+    // 旧写法拿 Md5Hex(ts+secret) 当期望，只验证拼接方式，secret 写错也照样通过。
     CheckEq(JmCrypto::Token(QStringLiteral("1700566805"), QStringLiteral("18comicAPPContent")),
-            QString::fromLatin1(JmCrypto::Md5Hex(QStringLiteral("170056680518comicAPPContent"))),
-            QStringLiteral("view_template 用独立 secret"));
+            QStringLiteral("68afe23a1ff9e7a3f9c0a846bbf87e6f"),
+            QStringLiteral("view_template 用独立 secret（独立 md5 向量）"));
 
     // ---- 2. 接口响应解密（openssl enc -aes-256-ecb 生成） ----
     {

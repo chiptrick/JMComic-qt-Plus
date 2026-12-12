@@ -59,6 +59,9 @@ Item {
         x: parent.width - width - 2
         y: view.topMargin + view.visibleArea.yPosition * (view.height - height)
         height: Math.max(24, view.visibleArea.heightRatio * view.height)
-        Behavior on opacity { NumberAnimation { duration: Theme.durationFast } }
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast }
+        }
     }
 }

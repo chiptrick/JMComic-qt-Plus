@@ -5,6 +5,7 @@
 // 任何读写 ui.ini / session.ini 的分支都必须在 DataMigrator 之后。
 #include <QCommandLineParser>
 #include <QGuiApplication>
+#include <QLocale>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -14,6 +15,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QTranslator>
 
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
@@ -71,6 +73,41 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Update", &UpdateVm::I());
 }
 
+QString i18nCatalogPath(const QString &language)
+{
+    return QStringLiteral(":/i18n/jmcomic_%1.qm").arg(language);
+}
+
+Qt::LayoutDirection layoutDirectionForLanguage(const QString &language)
+{
+    // 目前只有 zh_CN / en_US（均为 LTR），但统一由 QLocale 推导方向，
+    // 后续增加 RTL 语言时无需再改窗口层。
+    return QLocale(language).textDirection() == Qt::RightToLeft
+        ? Qt::RightToLeft
+        : Qt::LeftToRight;
+}
+
+// 中文是源语言，不需要 catalog；英文加载 :/i18n/jmcomic_en_US.qm。
+// 加载失败时回退 zh_CN（effectiveLanguage 会被改写）。
+bool installTranslatorForLanguage(QTranslator &translator, const QString &language,
+                                  QString *effectiveLanguage)
+{
+    if (effectiveLanguage)
+        *effectiveLanguage = language;
+    QCoreApplication::removeTranslator(&translator);
+    if (language == QStringLiteral("zh_CN"))
+        return true;
+    if (translator.load(i18nCatalogPath(language))) {
+        QCoreApplication::installTranslator(&translator);
+        return true;
+    }
+    qWarning("i18n: 无法加载翻译 %s，回退 zh_CN",
+             qPrintable(i18nCatalogPath(language)));
+    if (effectiveLanguage)
+        *effectiveLanguage = QStringLiteral("zh_CN");
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -96,11 +133,14 @@ int main(int argc, char *argv[])
                                      QStringLiteral("WxH"));
     const QCommandLineOption regressOpt(QStringLiteral("regress"),
                                         QStringLiteral("离线回归门禁：跑完打印 PASS/FAIL/SKIP，有 FAIL 时非 0 退出"));
+    const QCommandLineOption noAnimOpt(QStringLiteral("no-anim"),
+                                       QStringLiteral("本次运行关闭全部动效（不写设置）"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
     parser.addOption(shotOpt);
     parser.addOption(regressOpt);
     parser.addOption(sizeOpt);
+    parser.addOption(noAnimOpt);
 
     // Android 没有命令行：回归/取证参数通过 intent extra "jm.args" 传进来，
     // 语义与桌面 CLI 完全一致（旧的 widget 入口也这么做）。
@@ -145,6 +185,9 @@ int main(int argc, char *argv[])
     // 保证代理/节点配置在任何网络请求之前就位。
     ProxyConfig::Load();
 
+    // --no-anim 必须早于 Theme::Init：那条路径会读取 ui.ini 的用户偏好，
+    // 命令行只覆盖本次进程，不落盘。
+    Theme::I().SetCommandLineMotionDisabled(parser.isSet(noAnimOpt));
     Theme::I().Init();
     CoverProvider::I().SetPlaceholderColor(Theme::I().surface());
 
@@ -160,11 +203,30 @@ int main(int argc, char *argv[])
 
     RegisterSingletons();
 
+    // i18n：必须在 QML 引擎加载前安装 QTranslator。语言取自 ui.ini 的
+    // ui/language（zh_CN / en_US）；未设置时用系统语言，非中/英回退 zh_CN。
+    QTranslator appTranslator;
+    QString appLanguage = UiPrefs::GetLanguage();
+    if (!installTranslatorForLanguage(appTranslator, appLanguage, &appLanguage))
+        UiPrefs::SetLanguage(appLanguage);
+    qInfo("i18n: language=%s", qPrintable(appLanguage));
+    QGuiApplication::setLayoutDirection(layoutDirectionForLanguage(appLanguage));
+
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("covers"), CoverProvider::I().MakeShell());
 
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
+
+    // 设置页切换语言：换 translator → 更新 LayoutDirection → 重新求值 qsTr()。
+    QObject::connect(&SettingsVm::I(), &SettingsVm::languageChanged, &engine,
+                     [&engine, &appTranslator](const QString &language) {
+        QString effective = language;
+        if (!installTranslatorForLanguage(appTranslator, language, &effective))
+            UiPrefs::SetLanguage(effective);
+        QGuiApplication::setLayoutDirection(layoutDirectionForLanguage(effective));
+        engine.retranslate();
+    });
 
     // 回归门禁：Main 加载期间的 QML 错误也要记进断言，所以先接管 warnings。
     if (parser.isSet(regressOpt))

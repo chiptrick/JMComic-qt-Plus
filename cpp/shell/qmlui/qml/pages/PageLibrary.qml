@@ -150,10 +150,9 @@ Item {
                         }
                     }
 
-                    BusyIndicator {
+                    AppBusy {
+                        on: Library.loading
                         anchors.centerIn: parent
-                        running: Library.loading
-                        visible: Library.loading
                     }
                 }
             }
@@ -338,6 +337,7 @@ Item {
 
                 TextField {
                     id: newName
+                    Accessible.name: qsTr("新收藏夹名称")
                     width: parent.width - createBtn.width - Theme.spaceSm
                     height: Theme.touchMin
                     placeholderText: qsTr("新收藏夹名称")
@@ -386,6 +386,7 @@ Item {
 
                     AppIconButton {
                         iconName: "trash"
+                        accessibleName: qsTr("删除收藏夹")
                         iconColor: Theme.danger
                         enabled: !Library.folderBusy
                         onClicked: {

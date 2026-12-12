@@ -1,10 +1,12 @@
 #include "historystore.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 
 #include "app_paths.h"
 
@@ -36,7 +38,24 @@ void HistoryStore::load()
     QFile f(p);
     if (!f.open(QIODevice::ReadOnly))
         return;
-    const QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
+    const QByteArray raw = f.readAll();
+    f.close();
+    if (raw.trimmed().isEmpty())
+        return;   // 空文件 = 新装机，不是损坏
+    QJsonParseError perr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isArray()) {
+        // 损坏文件不能静默当空数组：保留现场，下一次 add() 才不会把用户历史
+        // 直接覆盖掉（D18）。
+        const QString corrupt = p + QStringLiteral(".corrupt-")
+            + QString::number(QDateTime::currentMSecsSinceEpoch());
+        if (QFile::rename(p, corrupt))
+            qWarning("history: 损坏文件已隔离 %s", qPrintable(corrupt));
+        else
+            qWarning("history: 损坏文件隔离失败（保留原文件）%s", qPrintable(p));
+        return;
+    }
+    const QJsonArray arr = doc.array();
     for (const QJsonValue &v : arr) {
         const QJsonObject o = v.toObject();
         ReadRecord r;
@@ -65,15 +84,19 @@ void HistoryStore::save() const
             {QStringLiteral("at"), double(r.at)},
         });
     }
-    // 先写临时文件再改名：避免写一半被杀导致历史文件损坏
-    const QString tmp = p + QStringLiteral(".tmp");
-    QFile f(tmp);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    // QSaveFile：写临时文件 + fsync + 原子改名，写一半被杀不会留下损坏的
+    // history.json。
+    QSaveFile f(p);
+    if (!f.open(QIODevice::WriteOnly))
         return;
-    f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
-    f.close();
-    QFile::remove(p);
-    QFile::rename(tmp, p);
+    const QByteArray body = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+    if (f.write(body) != body.size()) {
+        f.cancelWriting();
+        qWarning("history: 写入失败 %s", qPrintable(p));
+        return;
+    }
+    if (!f.commit())
+        qWarning("history: 提交失败 %s", qPrintable(p));
 }
 
 void HistoryStore::add(const ReadRecord &r)

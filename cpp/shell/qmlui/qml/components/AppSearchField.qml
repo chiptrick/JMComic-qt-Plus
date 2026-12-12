@@ -9,6 +9,11 @@ TextField {
     property string placeholder: qsTr("搜索")
     property bool autoFocusOnShow: false
 
+    Accessible.role: Accessible.EditableText
+    Accessible.name: placeholder
+    Accessible.description: qsTr("输入关键词后按回车搜索")
+    Accessible.focusable: true
+
     signal submitted(string text)
     signal cleared
 
@@ -41,6 +46,7 @@ TextField {
 
     AppIconButton {
         iconName: "close"
+        accessibleName: qsTr("清除搜索")
         iconSize: Theme.fontBody
         iconColor: Theme.textDim
         visible: control.text.length > 0

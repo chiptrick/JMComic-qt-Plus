@@ -73,8 +73,8 @@ bool RefreshManifest(QString *err = nullptr);
 bool Install(const QString &fileOrName, const std::function<void(qint64, qint64)> &progress,
              const std::function<bool()> &cancel, QString *err = nullptr);
 
-// 卸载/删除：删除 PluginsDir 里的该文件；alsoBundled=true 时同时尝试删除其它可写模型目录
-// 里的同名文件（随包 assets 只读，删不掉会如实报错）。
+// 卸载/删除：只删除 PluginsDir 里与该文件名完全匹配的文件；alsoBundled 仅为兼容旧调用
+// 保留，不再扩展到安装目录、JM_SR_MODEL_DIR 或其它模型搜索路径。
 bool Uninstall(const QString &fileOrName, bool alsoBundled, QString *err = nullptr);
 
 // 轮询某包状态（UI 进度条用）。

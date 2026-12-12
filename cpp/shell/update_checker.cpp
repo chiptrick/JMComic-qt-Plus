@@ -36,6 +36,8 @@ constexpr const char *kDownloadPage = "https://github.com/tonquer/JMComic-qt/";
 constexpr qint64 kProgressStep = 64 * 1024;
 // 无数据静默多久判超时（每收到一块就重置，所以大文件不会被误杀）。
 constexpr int kIdleTimeoutMs = 180000;
+// 更新包下载硬上限：2 GiB。便携包远小于此；防止配置错误或恶意服务端把磁盘写满。
+constexpr qint64 kMaxPackageBytes = qint64(2) * 1024 * 1024 * 1024;
 
 // Python config.AppUrl / AppUrl2 / AppUrl3
 const char *kDefaultBases[] = {
@@ -223,9 +225,16 @@ void UpdateChecker::GetText(const QString &path, int timeoutMs,
                             const std::function<void(bool, int, const QByteArray &, const QString &)> &cb)
 {
     // base 轮换：网络层失败才换（与 JmApi 同口径）；HTTP 4xx/5xx 说明已经连上了。
+    // 递归 lambda 只能弱引用自身：shared_ptr -> std::function -> shared_ptr 会形成
+    // 引用环，每次调用都永久泄漏。在途强引用由网络回调里的 fn 持有，回调结束即释放。
     auto attempt = std::make_shared<std::function<void(int)>>();
+    const std::weak_ptr<std::function<void(int)>> weakAttempt = attempt;
     auto self = this;
-    *attempt = [self, path, timeoutMs, cb, attempt](int tried) {
+    *attempt = [self, path, timeoutMs, cb, weakAttempt](int tried) {
+        // 首次调用时 GetText 还持有 attempt；重试时由上一个网络回调里的 fn 持有。
+        const auto fn = weakAttempt.lock();
+        if (!fn)
+            return;
         const QString base = self->bases_.value(self->baseIndex_);
         NodeHttpRequest req;
         req.method = QByteArrayLiteral("GET");
@@ -240,14 +249,15 @@ void UpdateChecker::GetText(const QString &path, int timeoutMs,
         // 固定走 TLS/HTTP1.1：这条路径要的是"稳定拿到文本"，不需要 H3 的额外延迟。
         req.allowQuic = false;
         req.headers.insert(QStringLiteral("Accept"), QStringLiteral("text/plain,*/*"));
-        self->http_->Send(req, [self, tried, cb, attempt](const NodeHttpResponse &r) {
+        self->http_->Send(req, [self, tried, cb, fn, weakAttempt](const NodeHttpResponse &r) {
             if (r.ok && r.status >= 200 && r.status < 300) {
                 cb(true, r.status, r.body, QString());
                 return;
             }
             if (!r.ok && tried + 1 < self->bases_.size()) {
                 self->RotateBase(r.error.isEmpty() ? QStringLiteral("transport") : r.error);
-                (*attempt)(tried + 1);
+                if (auto next = weakAttempt.lock())
+                    (*next)(tried + 1);
                 return;
             }
             cb(false, r.status, r.body,
@@ -456,6 +466,18 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         return false;
     }
 
+    // 服务端必须下发 sha256：没有摘要就无法验证安装包完整性，不能静默放行。
+    const QString expectedSha = sha256.trimmed();
+    if (expectedSha.isEmpty()) {
+        setErr(QStringLiteral("服务端未下发更新包 sha256，无法验证，已拒绝下载"));
+        return false;
+    }
+    const QRegularExpression shaRe(QStringLiteral("^[0-9a-fA-F]{64}$"));
+    if (!shaRe.match(expectedSha).hasMatch()) {
+        setErr(QStringLiteral("服务端下发的 sha256 格式非法"));
+        return false;
+    }
+
     const QString dirPath = QFileInfo(destPath).absolutePath();
     if (!QDir().mkpath(dirPath)) {
         setErr(QStringLiteral("无法创建目录：%1").arg(dirPath));
@@ -504,8 +526,15 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
     guard.start(kIdleTimeoutMs);
 
     QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [&](qint64, qint64 t) {
-        if (t > 0)
-            total = t;
+        if (t <= 0)
+            return;
+        total = t;
+        if (total > kMaxPackageBytes) {
+            fail(QStringLiteral("更新包大小 %1 MiB 超过上限 %2 MiB，已中止")
+                     .arg(total / (1024 * 1024))
+                     .arg(kMaxPackageBytes / (1024 * 1024)));
+            loop.quit();
+        }
     });
     // 连接卡住时 readyRead 不会来，光靠它取消不了：单独轮询取消标记。
     QTimer cancelPoll;
@@ -532,12 +561,19 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         if (chunk.isEmpty())
             return;
         guard.start(kIdleTimeoutMs);
+        const qint64 chunkSize = chunk.size();
+        if (chunkSize > kMaxPackageBytes - received) {
+            fail(QStringLiteral("更新包超过大小上限（%1 MiB），已中止")
+                     .arg(kMaxPackageBytes / (1024 * 1024)));
+            loop.quit();
+            return;
+        }
         sha.addData(chunk);
-        if (part.write(chunk) != chunk.size()) {
+        if (part.write(chunk) != chunkSize) {
             fail(QStringLiteral("写入磁盘失败（空间不足？）"));
             return;
         }
-        received += chunk.size();
+        received += chunkSize;
         if (progress && received - lastEmit >= kProgressStep) {
             lastEmit = received;
             progress(received, total);
@@ -553,9 +589,16 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         // finished 之后 reply 里还可能残留最后一块，只靠 readyRead 会少算 sha。
         const QByteArray tail = reply->readAll();
         if (!tail.isEmpty()) {
-            sha.addData(tail);
-            part.write(tail);
-            received += tail.size();
+            const qint64 tailSize = tail.size();
+            if (tailSize > kMaxPackageBytes - received) {
+                fail(QStringLiteral("更新包超过大小上限（%1 MiB），已中止")
+                         .arg(kMaxPackageBytes / (1024 * 1024)));
+            } else if (part.write(tail) != tailSize) {
+                fail(QStringLiteral("写入磁盘失败（空间不足？）"));
+            } else {
+                sha.addData(tail);
+                received += tailSize;
+            }
         }
     }
     part.close();
@@ -565,6 +608,8 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QString contentType =
         reply->header(QNetworkRequest::ContentTypeHeader).toString().trimmed();
+    const qint64 contentLength =
+        reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
     reply->deleteLater();
 
     if (aborted) {
@@ -580,9 +625,19 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         setErr(QStringLiteral("下载失败：%1").arg(netErrStr));
         return false;
     }
-    if (status != 0 && (status < 200 || status >= 300)) {
+    // 必须拿到明确的 2xx：status==0 表示没有有效的 HTTP 状态，不能当作成功放行。
+    if (status < 200 || status >= 300) {
         QFile::remove(partPath);
-        setErr(QStringLiteral("服务器返回 HTTP %1").arg(status));
+        setErr(status == 0 ? QStringLiteral("服务器没有返回有效的 HTTP 状态，已拒绝下载")
+                           : QStringLiteral("服务器返回 HTTP %1").arg(status));
+        return false;
+    }
+    // Content-Length 也是服务端下发的大小；超限或与落盘不一致都不能放行。
+    if (contentLength > kMaxPackageBytes) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("更新包大小 %1 MiB 超过上限 %2 MiB，已拒绝")
+                   .arg(contentLength / (1024 * 1024))
+                   .arg(kMaxPackageBytes / (1024 * 1024)));
         return false;
     }
     // 服务端把错误页当 200 返回时，别把它当安装包存下来。
@@ -597,13 +652,29 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         return false;
     }
 
-    if (!sha256.isEmpty()) {
-        const QString got = QString::fromLatin1(sha.result().toHex());
-        if (got.compare(sha256, Qt::CaseInsensitive) != 0) {
-            QFile::remove(partPath);
-            setErr(QStringLiteral("sha256 校验失败（期望 %1，实际 %2）").arg(sha256, got));
-            return false;
-        }
+    // 实际落盘大小必须与收到的字节数一致；服务端给了 Content-Length 时还要与它一致。
+    const qint64 onDisk = QFileInfo(partPath).size();
+    if (onDisk != received) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("落盘大小校验失败（收到 %1 字节，文件 %2 字节）")
+                   .arg(received).arg(onDisk));
+        return false;
+    }
+    // progress 的 total 优先（已随数据流上报）；否则回退到 Content-Length。
+    const qint64 announcedSize = total > 0 ? total : contentLength;
+    if (announcedSize > 0 && onDisk != announcedSize) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("下载大小与服务端下发不一致（期望 %1 字节，实际 %2 字节）")
+                   .arg(announcedSize).arg(onDisk));
+        return false;
+    }
+
+    // 上面的早期检查已保证 expectedSha 是合法的 64 位十六进制摘要。
+    const QString got = QString::fromLatin1(sha.result().toHex());
+    if (got.compare(expectedSha, Qt::CaseInsensitive) != 0) {
+        QFile::remove(partPath);
+        setErr(QStringLiteral("sha256 校验失败（期望 %1，实际 %2）").arg(expectedSha, got));
+        return false;
     }
 
     // 原子改名：已存在先删（实现"重新下载覆盖旧包"）。

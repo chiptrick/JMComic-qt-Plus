@@ -84,6 +84,7 @@ Item {
 
                 TextField {
                     id: userField
+                    Accessible.name: qsTr("用户名")
                     width: parent.width
                     height: Theme.touchMin
                     placeholderText: qsTr("用户名")
@@ -99,6 +100,7 @@ Item {
 
                 TextField {
                     id: passField
+                    Accessible.name: qsTr("密码")
                     width: parent.width
                     height: Theme.touchMin
                     placeholderText: qsTr("密码")
@@ -116,6 +118,8 @@ Item {
 
                 AppText {
                     text: page.error
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
                     tone: "danger"
                     wrap: true
                     width: parent.width

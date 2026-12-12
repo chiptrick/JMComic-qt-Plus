@@ -16,6 +16,9 @@ class SettingsVm : public QObject
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY changed)
     Q_PROPERTY(QString accentName READ accentName WRITE setAccentName NOTIFY changed)
     Q_PROPERTY(qreal fontScale READ fontScale WRITE setFontScale NOTIFY changed)
+    Q_PROPERTY(bool motionEnabled READ motionEnabled WRITE setMotionEnabled NOTIFY changed)
+    Q_PROPERTY(bool systemReducedMotion READ systemReducedMotion NOTIFY changed)
+    Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     // 字体
     Q_PROPERTY(bool customFont READ customFont WRITE setCustomFont NOTIFY changed)
     Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY changed)
@@ -36,9 +39,14 @@ public:
     QString themeMode() const;
     QString accentName() const;
     qreal fontScale() const;
+    bool motionEnabled() const;
+    bool systemReducedMotion() const;
+    QString language() const;
     void setThemeMode(const QString &mode);
     void setAccentName(const QString &name);
     void setFontScale(qreal scale);
+    void setMotionEnabled(bool on);
+    void setLanguage(const QString &language);
 
     bool customFont() const;
     QString fontFamily() const;
@@ -66,6 +74,7 @@ public:
 
 signals:
     void changed();
+    void languageChanged(const QString &language);
     void toast(QString text, QString tone);
 
 private:

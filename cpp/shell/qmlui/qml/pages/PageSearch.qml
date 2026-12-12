@@ -117,9 +117,9 @@ Item {
             height: Theme.touchMin
             visible: Search.loadingMore
 
-            BusyIndicator {
+            AppBusy {
+                on: true
                 anchors.centerIn: parent
-                running: true
             }
         }
     }
@@ -132,9 +132,9 @@ Item {
             anchors.centerIn: parent
             spacing: Theme.spaceMd
 
-            BusyIndicator {
+            AppBusy {
+                on: true
                 anchors.horizontalCenter: parent.horizontalCenter
-                running: true
             }
             AppText {
                 text: qsTr("正在搜索…")

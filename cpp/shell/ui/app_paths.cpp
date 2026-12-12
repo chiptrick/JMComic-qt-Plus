@@ -122,6 +122,14 @@ QString ConfigFile(const QString &name)
 
 QString DataDir()
 {
+    // 测试/回归显式覆盖（与 JM_UI_CONFIG 同一套隔离思路）。没有它，--regress
+    // 仍会把 history.json / 下载队列写进用户真实数据目录（D8）。
+    const QString env = qEnvironmentVariable("JM_DATA_DIR").trimmed();
+    if (!env.isEmpty()) {
+        if (ProbeWritable(env))
+            return QDir(env).absolutePath();
+        qWarning("app-path: JM_DATA_DIR 不可写：%s", qPrintable(env));
+    }
 #ifdef Q_OS_ANDROID
     // 优先外部私有目录：用户能直接访问（文件管理器 / adb pull），不需要权限。
     // 拿不到再退回 QStandardPaths（内部 /data/user/0/<pkg>/files，普通用户不可见）。

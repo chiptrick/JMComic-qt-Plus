@@ -35,7 +35,7 @@ Item {
             width: parent.width
             titles: page.titles
             currentIndex: pager.currentIndex
-            onSelected: function(index) { pager.currentIndex = index }
+            onSelected: function(index) { pager.goTo(index, true) }
         }
 
         Pager {
@@ -76,7 +76,10 @@ Item {
             spacing: Theme.spaceMd
 
             Skeleton { width: parent.width; height: Theme.touchMin }
-            Row {
+            // Flow 会按可用宽度换行：窄屏（360/400）下 3×160 的固定卡片
+            // 不能再用 Row 硬排，否则右边界会冲出版心（T-VIEWPORT-MATRIX）。
+            Flow {
+                width: parent.width
                 spacing: Theme.spaceMd
                 Repeater {
                     model: 3

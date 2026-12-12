@@ -13,9 +13,68 @@ add_executable(host_test_net_client
     host_test_net_client.cpp
     ../net_client.cpp
     ../net_client.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../node_http.cpp
+    ../node_http.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
 )
-target_include_directories(host_test_net_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_include_directories(host_test_net_client PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
 target_link_libraries(host_test_net_client PRIVATE Qt6::Core Qt6::Network)
+
+# 更新包下载 E2E：链接真实 update_checker.cpp，本地 QTcpServer 提供 /pkg、/badsha、
+# /trunc、/status0、/cancel 等确定性响应。NodeHttp 是 UpdateChecker 的成员依赖，
+# 故一并链接其网络/TLS/分流实现（与 host_test_net_client 同一份源码）。
+add_executable(host_test_update
+    host_test_update.cpp
+    ../update_checker.cpp
+    ../update_checker.h
+    ../node_http.cpp
+    ../node_http.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(host_test_update PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(host_test_update PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
 
 # C3 解密链路：与 Android 同一份 jm_crypto.cpp，向量由 openssl CLI 生成。
 add_executable(host_test_jm_crypto
@@ -48,7 +107,15 @@ add_executable(host_test_jm_api
     ../tls/openssl_tls.cpp
     ../tls/tls_channel.h
     ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
     ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
     ../ui/app_paths.cpp
     ../ui/app_paths.h
 )
@@ -93,3 +160,165 @@ target_include_directories(host_test_data_migrator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
 target_link_libraries(host_test_data_migrator PRIVATE Qt6::Core Qt6::Gui)
+
+# 纯逻辑：SearchHistory / HistoryStore / UiPrefs（JM_UI_CONFIG + Qt test mode 双重隔离）。
+add_executable(host_test_qml_core
+    host_test_qml_core.cpp
+    ../qmlui/core/historystore.cpp
+    ../qmlui/core/historystore.h
+    ../ui/search_history.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/search_history.h
+    ../ui/ui_prefs.cpp
+    ../ui/ui_prefs.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+)
+target_include_directories(host_test_qml_core PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/../qmlui/core)
+target_link_libraries(host_test_qml_core PRIVATE Qt6::Core Qt6::Gui)
+
+# 账号网页流程 E2E：本地 QTcpServer 按 jm_account.cpp 的真实契约返回
+# /signup、/lost、/confirm、/captcha，断言完成信号与错误路径。
+add_executable(host_test_account
+    host_test_account.cpp
+    ../jm_account.cpp
+    ../jm_account.h
+    ../node_http.cpp
+    ../node_http.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(host_test_account PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(host_test_account PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+
+# SR 插件 / NAS WebDAV 安全测试。
+# 注意：host_test_sr_nas.cpp 为了调用 sr_plugin.cpp 匿名命名空间里的 ParseManifest，
+# 在测试翻译单元内 #include "../sr_plugin.cpp"；因此这里不能再次列出该源文件。
+# nas_store.cpp 的 ParsePropfind / ListDir 是公开实现，按普通源文件链接。
+add_executable(host_test_sr_nas
+    host_test_sr_nas.cpp
+    ../ui/nas_store.cpp
+    ../ui/nas_store.h
+    ../node_http.cpp
+    ../node_http.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(host_test_sr_nas PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(host_test_sr_nas PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+
+# 下载 E2E：链接真实 download_manager.cpp。本地 QTcpServer 提供 /chapter（经产品
+# ParseChapterPayload 解析后走真实 ChapterReady）与 2 张页图；断言落盘字节、暂停/继续、
+# 重复入队、LoadPersisted 容错与 <1024B 半截图不计完成。
+add_executable(host_test_download
+    host_test_download.cpp
+    ../jm_api.cpp
+    ../jm_api.h
+    ../jm_crypto.cpp
+    ../jm_crypto.h
+    ../jm_webp.cpp
+    ../jm_webp.h
+    ../net_client.cpp
+    ../net_client.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../node_http.cpp
+    ../node_http.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/download_manager.cpp
+    ../ui/download_manager.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+    ../ui/ui_prefs.cpp
+    ../ui/ui_prefs.h
+)
+target_include_directories(host_test_download PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(host_test_download PRIVATE Qt6::Core Qt6::Network Qt6::Gui jmwebp)
+# 配置写入锁：<ui.ini>.lock 跨进程/跨线程互斥（QLockFile，tryLock 200ms）。
+# 自测：两进程/两线程各写 100 次；锁竞争必须至少失败一次；崩溃遗留锁可回收。
+add_executable(host_test_config_lock
+    host_test_config_lock.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/ui_prefs.cpp
+    ../ui/ui_prefs.h
+    ../ui/search_history.cpp
+    ../ui/search_history.h
+    ../ui/cache_path.cpp
+    ../ui/cache_path.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+)
+target_include_directories(host_test_config_lock PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(host_test_config_lock PRIVATE Qt6::Core)

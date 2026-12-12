@@ -91,6 +91,7 @@ Item {
 
                     TextField {
                         id: inputField
+                        Accessible.name: qsTr("输入目录")
                         width: parent.width
                         height: Theme.touchMin
                         text: BatchSr.inputDir
@@ -184,6 +185,7 @@ Item {
 
                     TextField {
                         id: outputField
+                        Accessible.name: qsTr("输出目录")
                         width: parent.width
                         height: Theme.touchMin
                         text: BatchSr.outputDir
@@ -289,6 +291,8 @@ Item {
                     AppText {
                         visible: BatchSr.error !== ""
                         text: BatchSr.error
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
                         variant: "caption"
                         tone: "danger"
                         wrap: true
@@ -386,6 +390,7 @@ Item {
 
                         AppIconButton {
                             iconName: "refresh"
+                            accessibleName: qsTr("重试")
                             visible: modelData.state === 3
                             enabled: BatchSr.canAttempt
                             onClicked: BatchSr.retry(modelData.index)

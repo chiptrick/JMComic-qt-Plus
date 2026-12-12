@@ -22,10 +22,11 @@ Rectangle {
             GradientStop { position: 0.5; color: Theme.withAlpha(Theme.text, 0.06) }
             GradientStop { position: 1.0; color: "transparent" }
         }
-        opacity: root.running ? 1 : 0
+        // 关闭动效时保留静态骨架底色，但不显示移动的微光条。
+        opacity: root.running && Theme.motionEnabled ? 1 : 0
 
         SequentialAnimation on x {
-            running: root.running
+            running: root.running && Theme.motionEnabled
             loops: Animation.Infinite
             NumberAnimation { from: -parent.width * 0.6; to: parent.width; duration: 1200; easing.type: Easing.InOutQuad }
         }

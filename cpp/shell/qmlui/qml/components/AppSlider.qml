@@ -92,6 +92,7 @@ Item {
 
             TextField {
                 id: field
+                Accessible.name: qsTr("当前数值")
                 width: Math.max(64, implicitWidth)
                 height: Theme.touchMin - 8
                 anchors.verticalCenter: parent.verticalCenter

@@ -16,6 +16,18 @@ Item {
 
     signal actionClicked
 
+    // Qt 6.12 的 QML Accessible 角色包含 AlertMessage（对应 QAccessible::AlertMessage）：
+    // 错误态用它让读屏软件按警报播报，普通空态用 StaticText。
+    Accessible.role: root.tone === "danger" ? Accessible.AlertMessage : Accessible.StaticText
+    Accessible.name: {
+        var parts = []
+        if (root.title !== "")
+            parts.push(root.title)
+        if (root.description !== "")
+            parts.push(root.description)
+        return parts.join("。")
+    }
+
     implicitWidth: Math.max(240, column.implicitWidth + Theme.spaceXxl * 2)
     implicitHeight: column.implicitHeight + Theme.spaceXxl * 2
 

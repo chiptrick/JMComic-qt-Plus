@@ -6,8 +6,10 @@
 
 #include <QObject>
 #include <QStringList>
+#include <QVector>
 
 class ComicListModel;
+struct JmComicItem;
 
 class SearchVm : public QObject
 {
@@ -45,6 +47,10 @@ public:
     Q_INVOKABLE void removeHistory(const QString &keyword);
     Q_INVOKABLE void setCoverWidth(int w);
 
+    // 测试支撑：不触网地开始一次搜索 / 模拟一条 SearchReady（含 token）。
+    Q_INVOKABLE int beginSearchForTest(const QString &keyword);
+    Q_INVOKABLE void simulateSearchReady(int token, int total, int page, const QString &err);
+
 signals:
     void queryChanged();
     void orderChanged();
@@ -54,6 +60,8 @@ signals:
 private:
     SearchVm();
     void Wire();
+    void HandleSearchReady(bool ok, const QVector<JmComicItem> &items, int total,
+                           int page, const QString &err, int token);
 
     ComicListModel *results_ = nullptr;
     QString query_;

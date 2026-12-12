@@ -2,7 +2,7 @@
 # C1 网络层桌面闭环：编译并运行 host_test_net_client（链接真实 net_client.cpp）。
 #
 # 用法：
-#   bash android/c1_shell/host_tests/run_host_tests.sh
+#   bash cpp/shell/host_tests/run_host_tests.sh
 #   QT_PREFIX=/opt/Qt/6.12.0/gcc_64 bash .../run_host_tests.sh
 #
 # 退出码 0 = 全 PASS。
@@ -38,10 +38,37 @@ fi
 cmake -S "$HERE" -B "$BUILD_DIR" -DCMAKE_PREFIX_PATH="$QT_PREFIX" ${CMAKE_EXTRA[@]+"${CMAKE_EXTRA[@]}"}
 cmake --build "$BUILD_DIR"
 
-EXE="$BUILD_DIR/host_test_net_client"
-[ -x "$EXE" ] || EXE="$BUILD_DIR/host_test_net_client.exe"
-
 export PATH="$QT_PREFIX/bin:$PATH"
 export LD_LIBRARY_PATH="$QT_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-"$EXE"
+# 跑全部宿主二进制。任何一项失败都让脚本以非 0 退出（旧版只跑了 net_client，
+# 其余 4 个编译出来却从不执行——接线缺失）。
+FAILED=0
+run_one() {
+  local name=$1; shift
+  local exe="$BUILD_DIR/$name"
+  [ -x "$exe" ] || exe="$exe.exe"
+  if [ ! -x "$exe" ]; then
+    echo "== $name == MISSING ($exe)"
+    FAILED=1
+    return
+  fi
+  echo "== $name $* =="
+  "$exe" "$@" || FAILED=1
+}
+
+run_one host_test_net_client
+run_one host_test_jm_crypto
+run_one host_test_jm_webp
+run_one host_test_data_migrator
+run_one host_test_qml_core\nrun_one host_test_update\nrun_one host_test_account\nrun_one host_test_sr_nas\nrun_one host_test_download
+# jm_api 默认模式会打真网（仅手动）；CI/本地门禁只跑离线解析契约。
+run_one host_test_jm_api --parse-login
+run_one host_test_jm_api --parse-album\nrun_one host_test_jm_api --parse-favorites\nrun_one host_test_jm_api --parse-items\nrun_one host_test_jm_api --parse-comments
+
+if [ "$FAILED" -eq 0 ]; then
+  echo "[ok] host tests: ALL PASS"
+else
+  echo "[fail] host tests: 有失败项（见上）"
+fi
+exit "$FAILED"

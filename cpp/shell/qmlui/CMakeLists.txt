@@ -19,9 +19,9 @@ set(CMAKE_AUTOUIC OFF)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Quick QuickControls2 Concurrent
-             ShaderTools)
+             ShaderTools LinguistTools)
 
-qt_standard_project_setup()
+qt_standard_project_setup(I18N_SOURCE_LANGUAGE zh_CN I18N_TRANSLATED_LANGUAGES en_US)
 
 # QTP0001 必须置 NEW：否则 QML 模块落在 :/JmUi，而引擎内建的资源导入路径是
 # :/qt/qml —— 桌面靠构建目录里的 qmldir 碰巧能解析，Android 上 APK 里没有那个目录，
@@ -66,6 +66,8 @@ set(JM_KERNEL_SOURCES
     "${JM_UI_DIR}/data_migrator.cpp"
     "${JM_UI_DIR}/ui_prefs.cpp"
     "${JM_UI_DIR}/search_history.cpp"
+    "${JM_UI_DIR}/config_lock.cpp"
+    "${JM_UI_DIR}/config_lock.h"
     "${JM_UI_DIR}/cover_art.cpp"
     "${JM_UI_DIR}/cover_art.h"
     "${JM_UI_DIR}/cover_cache.cpp"
@@ -97,6 +99,15 @@ foreach(_f IN LISTS _jm_core_abs)
 endforeach()
 
 qt_add_executable(jmcomic_qml ${JM_QMLUI_SOURCES} ${JM_KERNEL_SOURCES})
+
+# i18n：中文是源语言，英文 catalogs 由 lrelease 编译为 .qm 并默认嵌入
+# :/i18n 资源前缀（Qt 6.12 的 qt_add_translations 默认行为）。运行时由
+# main.cpp 用 QTranslator 按 ui.ini 的 ui/language 加载，切换语言后
+# QQmlEngine::retranslate() 重新求值全部 qsTr() 绑定。
+qt_add_translations(jmcomic_qml
+    TS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/translations/jmcomic_en_US.ts"
+    LUPDATE_OPTIONS -no-obsolete
+)
 
 # QML 分三个模块：根模块（外壳 + 路由）、组件、页面。
 # 用 CONFIGURE_DEPENDS 自动收集，新增页面/组件不需要改 CMake。

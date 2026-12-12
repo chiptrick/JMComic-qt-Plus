@@ -50,6 +50,31 @@ QString WithSlash(const QString &url)
     return u.endsWith(QLatin1Char('/')) ? u : u + QLatin1Char('/');
 }
 
+// 显式端口优先；缺省时按 scheme 的默认端口归一，避免 :443 / :80 被误判为跨源。
+int EffectivePort(const QUrl &u)
+{
+    if (u.port() != -1)
+        return u.port();
+    const QString scheme = u.scheme().toLower();
+    if (scheme == QLatin1String("https"))
+        return 443;
+    if (scheme == QLatin1String("http"))
+        return 80;
+    return -1;
+}
+
+// WebDAV 同源判断：scheme、host（大小写不敏感）、有效端口都必须一致。
+bool SameOrigin(const QUrl &a, const QUrl &b)
+{
+    if (!a.isValid() || !b.isValid() || a.host().isEmpty() || b.host().isEmpty())
+        return false;
+    if (a.scheme().compare(b.scheme(), Qt::CaseInsensitive) != 0)
+        return false;
+    if (a.host().compare(b.host(), Qt::CaseInsensitive) != 0)
+        return false;
+    return EffectivePort(a) == EffectivePort(b);
+}
+
 // PROPFIND 请求体：只问浏览要用到的四个属性（displayname / resourcetype /
 // getcontentlength / getlastmodified），别的不问——有些服务器会对没声明的属性回 404 propstat。
 const char *kPropfindBody =
@@ -527,6 +552,15 @@ bool ParsePropfind(const QByteArray &xml, const QString &baseUrl, const QString 
                 QUrl u = base.resolved(QUrl::fromEncoded(href.toUtf8()));
                 if (!u.isValid() || u.host().isEmpty())
                     continue;
+                // PROPFIND 的 href 可以指向任意主机；Authorization 只应发给当前 NAS，
+                // 跨主机条目必须丢弃，否则 Basic 凭据会被带往第三方。
+                if (!SameOrigin(base, u)) {
+                    // 只记录 host:port，避免把 href 里可能夹带的 userinfo 写进日志。
+                    qWarning("NAS PROPFIND: 跳过非同源条目 host=%s:%d（基址 host=%s:%d）",
+                             qPrintable(u.host()), EffectivePort(u),
+                             qPrintable(base.host()), EffectivePort(base));
+                    continue;
+                }
                 QString path = u.path();
                 if (resp.isDir && !path.endsWith(QLatin1Char('/'))) {
                     path += QLatin1Char('/');

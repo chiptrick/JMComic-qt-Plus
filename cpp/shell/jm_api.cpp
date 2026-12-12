@@ -215,6 +215,15 @@ QString JmApi::Ts() const
     return QString::number(QDateTime::currentSecsSinceEpoch());
 }
 
+void JmApi::ClearSession()
+{
+    avs_.clear();
+    uid_ = 0;
+    userName_.clear();
+    signedToday_ = false;
+    pendingSign_ = false;
+}
+
 void JmApi::RestoreSession(const QByteArray &avs, const QString &userName)
 {
     avs_ = avs;
@@ -439,9 +448,9 @@ void JmApi::FetchSetting()
     });
 }
 
-void JmApi::Search(const QString &keyword, int page, const QString &orderBy)
+void JmApi::Search(const QString &keyword, int page, const QString &orderBy, int token)
 {
-    Enqueue([this, keyword, page, orderBy] {
+    Enqueue([this, keyword, page, orderBy, token] {
         const QVector<QPair<QString, QString>> q = {
             {QStringLiteral("main_tag"), QStringLiteral("0")},
             {QStringLiteral("search_query"), keyword},
@@ -449,11 +458,11 @@ void JmApi::Search(const QString &keyword, int page, const QString &orderBy)
             {QStringLiteral("o"), orderBy},
             {QStringLiteral("t"), QStringLiteral("a")},
         };
-        Request(QStringLiteral("/search"), q, [this, keyword, page](const NetResult &r, const QString &ts) {
+        Request(QStringLiteral("/search"), q, [this, keyword, page, token](const NetResult &r, const QString &ts) {
             QString err;
             const QByteArray plain = Unwrap(r, ts, &err);
             if (plain.isEmpty()) {
-                emit SearchReady(false, {}, 0, page, err);
+                emit SearchReady(false, {}, 0, page, err, token);
                 return;
             }
             const QJsonObject o = QJsonDocument::fromJson(plain).object();
@@ -463,7 +472,7 @@ void JmApi::Search(const QString &keyword, int page, const QString &orderBy)
             const int total = o.value(QLatin1String("total")).toInt();
             emit Log(QStringLiteral("search '%1' page=%2 hits=%3 total=%4")
                          .arg(keyword).arg(page).arg(items.size()).arg(total));
-            emit SearchReady(true, items, total, page, QString());
+            emit SearchReady(true, items, total, page, QString(), token);
         });
     });
 }

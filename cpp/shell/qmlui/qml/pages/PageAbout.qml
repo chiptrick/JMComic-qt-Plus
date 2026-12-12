@@ -86,6 +86,8 @@ Item {
 
                     AppText {
                         text: About.error
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
                         tone: "danger"
                         wrap: true
                         width: parent.width
@@ -154,8 +156,12 @@ Item {
                         visible: Update.busy
                         from: 0
                         to: 100
-                        value: Math.max(0, Update.progress)
-                        indeterminate: Update.total <= 0
+                        // 不确定态在动效关闭时改为静态 25% 进度，避免 Basic 样式的
+                        // 无限循环条纹继续播放，同时让「下载中」仍然可见。
+                        value: Update.total <= 0
+                               ? (Theme.motionEnabled ? 0 : 25)
+                               : Math.max(0, Update.progress)
+                        indeterminate: Update.total <= 0 && Theme.motionEnabled
                         background: Rectangle {
                             implicitHeight: 6
                             radius: Theme.radiusSm
@@ -180,6 +186,8 @@ Item {
 
                     AppText {
                         text: Update.error
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
                         tone: "danger"
                         wrap: true
                         width: parent.width

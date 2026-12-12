@@ -34,10 +34,9 @@ Item {
             width: parent.width
             height: parent.height - y - composer.height - Theme.spaceMd
 
-            BusyIndicator {
+            AppBusy {
+                on: Comments.loading && Comments.comments.length === 0
                 anchors.centerIn: parent
-                running: Comments.loading
-                visible: Comments.loading && Comments.comments.length === 0
             }
 
             EmptyState {
@@ -164,6 +163,7 @@ Item {
                 AppIconButton {
                     id: cancelReply
                     iconName: "close"
+                    accessibleName: qsTr("取消回复")
                     onClicked: Comments.clearReplyTarget()
                 }
             }
@@ -174,6 +174,7 @@ Item {
 
                 TextField {
                     id: input
+                    Accessible.name: qsTr("评论内容")
                     width: parent.width - sendBtn.width - Theme.spaceSm
                     height: Theme.touchMin
                     placeholderText: !App.loggedIn ? qsTr("登录后才能评论")

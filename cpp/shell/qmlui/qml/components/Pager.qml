@@ -28,6 +28,9 @@ Item {
     signal indexChanged(int index)
 
     readonly property real pageWidth: width
+    // 回归门禁取样：不要通过内部私有属性判断动画是否真的在跑。
+    readonly property bool animating: anim.running
+    readonly property real offset: _offset
 
     // ---- 旧层 SectionSwipe 的取证参数（docs/home_section_swipe.md:21-41） ----
     readonly property real commitRatio: 0.28     // 位移阈值：28% 页宽
@@ -153,17 +156,22 @@ Item {
         pager.goTo(pager.currentIndex + dir, true)
     }
 
+    // 唯一的翻页入口。index 与当前页相同且已落位时直接返回，
+    // 避免 `anim.from === anim.to` 空跑 240ms（I-01）。
     function goTo(index, animate) {
         index = Math.max(0, Math.min(index, pager.count - 1))
         var target = pager._xFor(index)
+        var indexChanged = index !== pager.currentIndex
+        if (!indexChanged && !anim.running && Math.abs(pager._offset - target) < 0.5)
+            return
         pager._selfMove = true
-        if (index !== pager.currentIndex) {
+        if (indexChanged) {
             pager.currentIndex = index
             pager.indexChanged(index)
         }
         pager._selfMove = false
         anim.stop()
-        if (animate === false) {
+        if (animate === false || !Theme.motionEnabled) {
             pager._offset = target
             return
         }
@@ -239,11 +247,35 @@ Item {
         easing.type: Easing.OutCubic
     }
 
+    // 外部直接写 currentIndex（首页分区栏点击）也必须走位移过渡；
+    // 这里不再硬跳，且把 indexChanged 同步出去，页面侧无需再绑定 currentIndex，
+    // 从而不会出现「goTo 赋值解除外部绑定」的行为分叉。
     onCurrentIndexChanged: {
         if (pager._selfMove)
             return
+        var target = pager._xFor(pager.currentIndex)
+        pager.indexChanged(pager.currentIndex)
         anim.stop()
-        pager._offset = pager._xFor(pager.currentIndex)
+        if (!Theme.motionEnabled || pager._phase === 2) {
+            pager._offset = target
+            return
+        }
+        if (Math.abs(pager._offset - target) < 0.5)
+            return
+        anim.from = pager._offset
+        anim.to = target
+        anim.restart()
+    }
+
+    // 运行中关闭动效：正在跑的动画立即落到终值，不留半截位移。
+    Connections {
+        target: Theme
+        function onChanged() {
+            if (!Theme.motionEnabled) {
+                anim.stop()
+                pager._offset = pager._xFor(pager.currentIndex)
+            }
+        }
     }
 
     onCountChanged: pager._resync()

@@ -15,6 +15,7 @@
 // 页面注册表与确认框的焦点。这里只负责计数、打印、收口退出码与看门狗。
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -46,6 +47,25 @@ public:
     // 配置目录是否真的落在隔离目录里（隔离失败会让回归污染用户的 ui.ini / session.ini）。
     Q_INVOKABLE bool configIsIsolated() const;
     Q_INVOKABLE QString configDir() const;
+    // --no-anim 是否由命令行强制关闭动效（QML 断言据此区分两种运行模式）。
+    Q_INVOKABLE bool motionDisabledByCli() const;
+    // 数据目录隔离（history.json / 下载队列 / 页缓存）。
+    Q_INVOKABLE bool dataIsIsolated() const;
+    Q_INVOKABLE QString dataDir() const;
+
+    // ---- 第二批缺陷的测试支撑（只改测试路径，不影响产品逻辑） ----
+    Q_INVOKABLE void fakeSession(const QString &avs, const QString &name);
+    Q_INVOKABLE QString apiAvs() const;
+    Q_INVOKABLE bool apiLoggedIn() const;
+    // 直接发 JmApi::SessionExpired，覆盖服务端 401 的整条外壳处理链路。
+    Q_INVOKABLE void expireSession(const QString &message);
+    Q_INVOKABLE void emitSearchReady(bool ok, int total, int page, const QString &err,
+                                     int token);
+    Q_INVOKABLE bool writeFile(const QString &path, const QString &text) const;
+    // 把仓库 docs/testdata/http 中按名称排序的前 3 个 .png 复制到 dir，
+    // 返回实际复制数。仓库根优先取 JM_REPO_ROOT，否则从 exe 所在目录
+    // （cpp/shell/qmlui/build）向上 4 级；都找不到时返回 -1。
+    Q_INVOKABLE int seedReaderImages(const QString &dir);
 
     Q_INVOKABLE void check(bool ok, const QString &name, const QString &expected,
                            const QString &actual);

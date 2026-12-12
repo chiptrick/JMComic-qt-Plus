@@ -4,7 +4,9 @@
 #include <functional>
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QNetworkProxy>
 #include <QSettings>
 #include <QStandardPaths>
@@ -17,6 +19,9 @@
 #include "appcontext.h"
 #include "download_manager.h"
 #include "jm_api.h"
+#include "jm_webp.h"
+#include "models.h"
+#include "theme.h"
 
 namespace {
 
@@ -49,6 +54,10 @@ void Regression::Out(const QString &line)
 {
     QTextStream out(stdout);
     out << line << Qt::endl;
+#ifdef Q_OS_ANDROID
+    // Android 上 stdout 不进 logcat；设备门禁靠 logcat 抓 PASS/FAIL 汇总行。
+    qInfo("regress: %s", qPrintable(line));
+#endif
 }
 
 void Regression::UseIsolatedConfig()
@@ -58,6 +67,11 @@ void Regression::UseIsolatedConfig()
     QDir(dir).removeRecursively();
     QDir().mkpath(dir);
     qputenv("JM_UI_CONFIG", QDir::toNativeSeparators(dir).toUtf8());
+    // 数据目录也必须隔离：DataDir 不读 JM_UI_CONFIG，默认会落到真实
+    // AppLocalDataLocation，历史记录/下载队列/页缓存会污染用户数据。
+    const QString dataDir = QDir(dir).filePath(QStringLiteral("data"));
+    QDir().mkpath(dataDir);
+    qputenv("JM_DATA_DIR", QDir::toNativeSeparators(dataDir).toUtf8());
     // 缓存根目录有环境变量优先级（JM_CACHE_DIR）：不摘掉的话"改了能读回"
     // 会读到环境变量而不是我们写进 ui.ini 的值，断言就成了环境相关的假失败。
     qunsetenv("JM_CACHE_DIR");
@@ -85,6 +99,7 @@ void Regression::Attach(QQmlEngine *engine)
 
     note(QStringLiteral("QML 页面层离线回归（--regress）：断言在进程内完成，不发起真实网络请求"));
     note(QStringLiteral("隔离配置目录：%1").arg(AppPaths::ConfigDir()));
+    note(QStringLiteral("隔离数据目录：%1").arg(AppPaths::DataDir()));
 }
 
 void Regression::blockNetwork()
@@ -111,11 +126,134 @@ QString Regression::configDir() const
     return AppPaths::ConfigDir();
 }
 
+bool Regression::motionDisabledByCli() const
+{
+    return Theme::I().motionForcedOff();
+}
+
 bool Regression::configIsIsolated() const
 {
     const QString real = QDir(AppPaths::ConfigDir()).absolutePath();
     const QString want = QDir(IsolatedRoot()).absolutePath();
     return !real.isEmpty() && real == want;
+}
+
+QString Regression::dataDir() const
+{
+    return AppPaths::DataDir();
+}
+
+bool Regression::dataIsIsolated() const
+{
+    const QString real = QDir(AppPaths::DataDir()).absolutePath();
+    const QString want = QDir(QDir(IsolatedRoot()).filePath(QStringLiteral("data"))).absolutePath();
+    return !real.isEmpty() && real == want;
+}
+
+void Regression::fakeSession(const QString &avs, const QString &name)
+{
+    if (JmApi *api = AppContext::I().api()) {
+        api->RestoreSession(avs.toLatin1(), name);
+        api->SetUid(12345);
+    }
+    UserSession::Ref().loggedIn = true;
+    UserSession::Ref().name = name;
+}
+
+QString Regression::apiAvs() const
+{
+    JmApi *api = AppContext::I().api();
+    return api ? QString::fromLatin1(api->Avs()) : QString();
+}
+
+bool Regression::apiLoggedIn() const
+{
+    JmApi *api = AppContext::I().api();
+    return api && api->LoggedIn();
+}
+
+void Regression::emitSearchReady(bool ok, int total, int page, const QString &err, int token)
+{
+    if (JmApi *api = AppContext::I().api())
+        api->SearchReady(ok, {}, total, page, err, token);
+}
+
+bool Regression::writeFile(const QString &path, const QString &text) const
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return f.write(text.toUtf8()) == text.toUtf8().size();
+}
+
+void Regression::expireSession(const QString &message)
+{
+    if (JmApi *api = AppContext::I().api())
+        api->SessionExpired(message);
+}
+
+int Regression::seedReaderImages(const QString &dir)
+{
+    if (dir.isEmpty())
+        return -1;
+
+    QString repoRoot;
+    const QByteArray envRoot = qgetenv("JM_REPO_ROOT");
+    if (!envRoot.isEmpty()) {
+        const QString candidate = QString::fromLocal8Bit(envRoot);
+        if (QDir(candidate).exists(QStringLiteral("docs/testdata/http")))
+            repoRoot = QDir(candidate).absolutePath();
+    }
+    if (repoRoot.isEmpty()) {
+        QDir d(QCoreApplication::applicationDirPath());
+        for (int i = 0; i < 4; ++i)
+            d.cdUp();
+        if (d.exists(QStringLiteral("docs/testdata/http")))
+            repoRoot = d.absolutePath();
+    }
+    if (repoRoot.isEmpty())
+        return -1;
+
+    const QDir src(QDir(repoRoot).filePath(QStringLiteral("docs/testdata/http")));
+    const QStringList pngs =
+        src.entryList(QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+    if (pngs.isEmpty())
+        return 0;
+
+    QDir dest(dir);
+    if (!QDir().mkpath(dest.absolutePath()))
+        return -1;
+
+    int copied = 0;
+    for (int i = 0; i < pngs.size() && i < 3; ++i) {
+        QFile in(src.filePath(pngs.at(i)));
+        if (!in.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray bytes = in.readAll();
+        in.close();
+
+        const QString target = dest.filePath(pngs.at(i));
+        QFile existing(target);
+        if (existing.exists())
+            existing.remove();
+
+        // 仓库里的 *.png 实际上是 WebP 字节（RIFF/WEBP），而 Qt 6.12 的
+        // mingw_64 安装不带 qwebp 插件；直接按 .png 后缀交给 QML 会解码失败。
+        // 用内核已有的 JmWebp 解码后再写成真正的 PNG，保证阅读器加载的是
+        // 有效图片，而不是把素材格式问题记成产品 QML 错误。
+        if (JmWebp::IsWebp(bytes)) {
+            const QImage image = JmWebp::Decode(bytes);
+            if (!image.isNull() && image.save(target, "PNG"))
+                ++copied;
+            continue;
+        }
+
+        QFile out(target);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            && out.write(bytes) == bytes.size())
+            ++copied;
+    }
+    return copied;
 }
 
 QString Regression::tempDir(const QString &name) const
@@ -241,9 +379,26 @@ QVariantMap Regression::boundsViolations(QQuickItem *root, int maxDepth) const
                 return;
 
             const QByteArray cls = it->metaObject()->className();
-            // 自己排版并裁剪的视图：整棵子树跳过
-            if (cls.startsWith("QQuickListView") || cls.startsWith("QQuickGridView"))
+            // 自己排版并裁剪的视图：位置检查整棵子树跳过，但委托宽度必须单独查。
+            // 否则 fixed-width 卡片在窄屏下溢出永远抓不到（D6）。
+            if (cls.startsWith("QQuickListView") || cls.startsWith("QQuickGridView")) {
+                QObject *co = it->property("contentItem").value<QObject *>();
+                if (auto *content = qobject_cast<QQuickItem *>(co)) {
+                    for (QQuickItem *d : content->childItems()) {
+                        if (!d || !d->isVisible() || d->width() <= 0)
+                            continue;
+                        if (d->width() > it->width() + 1.0) {
+                            rightOver << QStringLiteral("%1[%2] delegate width=%3 > view=%4")
+                                             .arg(QString::fromLatin1(d->metaObject()->className()),
+                                                  d->objectName().isEmpty() ? QStringLiteral("-")
+                                                                            : d->objectName())
+                                             .arg(d->width(), 0, 'f', 1)
+                                             .arg(it->width(), 0, 'f', 1);
+                        }
+                    }
+                }
                 return;
+            }
 
             // 显式豁免（例如 Skeleton 的微光条会故意从左侧移入）
             if (it->property("regressIgnore").toBool())

@@ -497,8 +497,6 @@ class Checks:
         spread_ok = is_red(left) and is_blue(right)
         single_ok = is_green(whole)
         ok = on and step == expected - self._page_no(p_two) and spread_ok and single_ok
-        if not on or step != 2:
-            ok = False
         self.add("F6", "双页与末页退化",
                  "2-up 并排（左红右蓝）；步进 2 页；末页单页（绿）",
                  f"{p_before} →2-up:{p_two} →Next:{p_next}（step={step}）；"

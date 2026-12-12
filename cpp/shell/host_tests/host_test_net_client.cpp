@@ -8,6 +8,7 @@
 #include <QHostAddress>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QNetworkProxy>
 #include <QTimer>
 #include <QVector>
 
@@ -50,6 +51,7 @@ public:
     {
         return QStringLiteral("http://127.0.0.1:%1").arg(server_.serverPort());
     }
+    int Port() const { return server_.serverPort(); }
     static int ClosedPort()
     {
         QTcpServer tmp;
@@ -75,6 +77,11 @@ private:
         if (headEnd < 0)
             return;  // 头还没收全
 
+        // TLS ClientHello 不是 HTTP 请求：直接断开，模拟 TLS 握手失败。
+        if (!req.startsWith("GET ") && !req.startsWith("POST ")) {
+            sock->abort();
+            return;
+        }
         const QList<QByteArray> parts = req.left(headEnd).split(' ');
         const QString path = (parts.size() > 1) ? QString::fromUtf8(parts.at(1)) : QString();
         const QByteArray body = req.mid(headEnd + 4);
@@ -87,7 +94,20 @@ private:
             Reply(sock, 200, QByteArray(5000, 'x'));
         else if (path == QLatin1String("/echo"))
             Reply(sock, 200, body);
-        else
+        else if (path == QLatin1String("/drip")) {
+            // 慢消费者/背压：头声明 1000B，实际每 50ms 只发 10B（总共 5s）。
+            const QByteArray head = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n";
+            sock->write(head);
+            auto *t = new QTimer(sock);
+            t->setInterval(50);
+            QObject::connect(t, &QTimer::timeout, sock, [sock, t] {
+                if (sock->state() != QAbstractSocket::ConnectedState) { t->stop(); return; }
+                sock->write(QByteArray(10, 'd'));
+                static int n = 0;
+                if (++n >= 100) { t->stop(); sock->disconnectFromHost(); }
+            });
+            t->start();
+        } else
             Reply(sock, 404, "not found");
     }
 
@@ -118,6 +138,8 @@ struct Case
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
+    // 宿主可能配置了系统代理；DNS/TLS 失败用例必须直连才能得到真实错误。
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::NoProxy));
 
     CannedServer server;
     if (!server.Start()) {
@@ -204,7 +226,48 @@ int main(int argc, char *argv[])
         return !r.ok && transport && r.attempts == 2;
     };
 
-    cases << ok200 << nf404 << slow << big << post << retry;
+    Case drip;
+    drip.name = QStringLiteral("慢速滴灌 -> TimeOut（背压）");
+    drip.action = [&] {
+        NetRequest req;
+        req.url = QUrl(base + "/drip");
+        req.timeoutMs = 700;
+        req.retries = 0;
+        return net.Send(req);
+    };
+    drip.check = [](const NetResult &r) {
+        return !r.ok && r.errorCode == QLatin1String("TimeOut") && r.attempts == 1;
+    };
+
+    Case dns;
+    dns.name = QStringLiteral("DNS 失败 -> DnsError");
+    dns.action = [&] {
+        NetRequest req;
+        req.url = QUrl(QStringLiteral("http://jmcomic-regress.invalid/x"));
+        req.timeoutMs = 4000;
+        req.retries = 0;
+        return net.Send(req);
+    };
+    dns.check = [](const NetResult &r) {
+        return !r.ok && r.errorCode == QLatin1String("DnsError");
+    };
+
+    Case tls;
+    tls.name = QStringLiteral("TLS 握手失败");
+    tls.action = [&] {
+        NetRequest req;
+        req.url = QUrl(QStringLiteral("https://127.0.0.1:%1/x").arg(server.Port()));
+        req.timeoutMs = 3000;
+        req.retries = 0;
+        return net.Send(req);
+    };
+    tls.check = [](const NetResult &r) {
+        return !r.ok && (r.errorCode == QLatin1String("SslHandshakeFailedError")
+                         || r.errorCode == QLatin1String("ConnectErr")
+                         || r.errorCode == QLatin1String("TimeOut"));
+    };
+
+    cases << ok200 << nf404 << slow << big << post << retry << drip << dns << tls;
 
     // 非法 URL：发送阶段即返回 false，同时仍要有 Finished(UserError)，不静默吞掉
     bool userErrSeen = false;
@@ -236,10 +299,16 @@ int main(int argc, char *argv[])
             Check(QStringLiteral("非法 scheme 发送被拒"), !accepted);
             Check(QStringLiteral("非法 scheme 仍发 UserError"), userErrSeen);
 
-            // 单通道：一个请求在飞时第二个必须被拒
-            net.Get(QUrl(base + "/slow"), 2000);
-            const bool second = net.Get(QUrl(base + "/ok"), 1000);
-            Check(QStringLiteral("单通道：并发请求被拒"), !second, net.GetLastError());
+            // 单通道 + 大规模并发：一个在飞时其余 31 个必须被拒。
+            int acceptedCount = 0;
+            for (int i = 0; i < 32; ++i) {
+                if (net.Get(QUrl(base + "/slow"), 2000))
+                    ++acceptedCount;
+                else
+                    net.GetLastError();
+            }
+            Check(QStringLiteral("32 并发仅接受 1 个（单通道背压）"), acceptedCount == 1,
+                  QStringLiteral("accepted=%1").arg(acceptedCount));
 
             std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
             // 允许 slow 请求自然结束，但不影响判定

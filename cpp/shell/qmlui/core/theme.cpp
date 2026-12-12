@@ -1,7 +1,19 @@
 #include "theme.h"
 
+#include <QDebug>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QTimer>
+
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#endif
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+#ifdef Q_OS_MACOS
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 #include "app_font.h"
 #include "ui_prefs.h"
@@ -11,6 +23,7 @@ namespace {
 constexpr const char *kKeyMode = "themeMode";
 constexpr const char *kKeyAccent = "themeAccent";
 constexpr const char *kKeyFontScale = "fontScale";
+constexpr const char *kKeyMotion = "motionEnabled";
 // 旧层写的是 "dark_orange" 这类整体名；继续写一份，升级回旧版本时不会退回默认主题。
 constexpr const char *kKeyLegacyTheme = "theme";
 
@@ -36,6 +49,70 @@ const AccentDef &AccentFor(const QString &name)
     return kAccents[0];
 }
 
+bool IsValidMode(const QString &mode)
+{
+    return mode == QStringLiteral("system") || mode == QStringLiteral("dark")
+        || mode == QStringLiteral("light");
+}
+
+bool IsValidAccent(const QString &name)
+{
+    for (const AccentDef &a : kAccents) {
+        if (name == QLatin1String(a.name))
+            return true;
+    }
+    return false;
+}
+
+// 系统「减少动效」：
+//   * JM_REDUCED_MOTION=1 可在任何平台强制模拟（门禁与桌面 Linux 用）；
+//   * Android 读 Settings.Global.ANIMATOR_DURATION_SCALE（0 = 动画关闭）；
+//   * Windows 读 SPI_GETCLIENTAREAANIMATION（关闭时返回 FALSE）；
+//   * macOS 读 com.apple.universalaccess/reduceMotion。
+// 其他桌面平台没有统一 API，交给应用内开关。
+bool SystemReducedMotion()
+{
+    if (qEnvironmentVariableIsSet("JM_REDUCED_MOTION"))
+        return qEnvironmentVariableIntValue("JM_REDUCED_MOTION") != 0;
+
+#ifdef Q_OS_ANDROID
+    QJniObject activity = QJniObject::callStaticObjectMethod(
+        "org/qtproject/qt/android/QtNative", "activity", "()Landroid/app/Activity;");
+    if (activity.isValid()) {
+        QJniObject resolver = activity.callObjectMethod(
+            "getContentResolver", "()Landroid/content/ContentResolver;");
+        QJniObject key = QJniObject::getStaticObjectField(
+            "android/provider/Settings$Global", "ANIMATOR_DURATION_SCALE",
+            "Ljava/lang/String;");
+        if (resolver.isValid() && key.isValid()) {
+            const jfloat scale = QJniObject::callStaticMethod<jfloat>(
+                "android/provider/Settings$Global", "getFloat",
+                "(Landroid/content/ContentResolver;Ljava/lang/String;)F",
+                resolver.object(), key.object());
+            return scale <= 0.0f;
+        }
+    }
+#endif
+
+#ifdef Q_OS_WIN
+    BOOL animations = TRUE;
+    if (::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0))
+        return animations == FALSE;
+#endif
+
+#ifdef Q_OS_MACOS
+    CFPropertyListRef value = CFPreferencesCopyAppValue(
+        CFSTR("reduceMotion"), CFSTR("com.apple.universalaccess"));
+    const bool reduced = value && CFGetTypeID(value) == CFBooleanGetTypeID()
+        && CFBooleanGetValue(static_cast<CFBooleanRef>(value));
+    if (value)
+        CFRelease(value);
+    return reduced;
+#endif
+
+    return false;
+}
+
 }  // namespace
 
 Theme &Theme::I()
@@ -50,7 +127,11 @@ void Theme::Init()
     if (mode_ != QStringLiteral("dark") && mode_ != QStringLiteral("light"))
         mode_ = QStringLiteral("system");
     accentName_ = UiPrefs::GetString(QString::fromLatin1(kKeyAccent), QStringLiteral("orange"));
+    if (!IsValidAccent(accentName_))
+        accentName_ = QStringLiteral("orange");   // 手工改坏的 accent 不进入内存/落盘
     fontScale_ = qBound(0.85, UiPrefs::GetInt(QString::fromLatin1(kKeyFontScale), 100) / 100.0, 1.5);
+    motionEnabledPref_ = UiPrefs::GetInt(QString::fromLatin1(kKeyMotion), 1) != 0;
+    systemReducedMotion_ = SystemReducedMotion();
 
     // 旧配置只有整体主题名（dark_orange…）：没有新键时按它还原。
     if (!UiPrefs::GetString(QString::fromLatin1(kKeyMode), QString()).isEmpty()) {
@@ -71,6 +152,14 @@ void Theme::Init()
         fontFamily_ = AppFont::I().ResolvedFamily();
         emit changed();
     });
+
+    // 系统「减少动效」不是启动时一次性的：用户在系统里改完回到应用，2s 内生效。
+    if (!motionPoll_) {
+        motionPoll_ = new QTimer(this);
+        motionPoll_->setInterval(2000);
+        connect(motionPoll_, &QTimer::timeout, this, &Theme::RefreshSystemMotion);
+        motionPoll_->start();
+    }
 
     SyncSystemScheme();
     Rebuild();
@@ -96,6 +185,10 @@ QString Theme::themeName() const
 
 void Theme::setMode(const QString &mode)
 {
+    if (!IsValidMode(mode)) {
+        qWarning("theme: 忽略非法 mode '%s'", qPrintable(mode));
+        return;
+    }
     if (mode == mode_)
         return;
     mode_ = mode;
@@ -106,6 +199,10 @@ void Theme::setMode(const QString &mode)
 
 void Theme::setAccentName(const QString &name)
 {
+    if (!IsValidAccent(name)) {
+        qWarning("theme: 忽略非法 accent '%s'", qPrintable(name));
+        return;
+    }
     if (name == accentName_)
         return;
     accentName_ = name;
@@ -123,13 +220,40 @@ void Theme::setFontScale(qreal scale)
     Persist();
 }
 
+bool Theme::motionEnabled() const
+{
+    return !forceMotionDisabled_ && motionEnabledPref_ && !systemReducedMotion_;
+}
+
+void Theme::setMotionEnabled(bool on)
+{
+    if (on == motionEnabledPref_)
+        return;
+    motionEnabledPref_ = on;
+    Persist();
+    // 所有 duration* 都以 changed 为 NOTIFY：一次 emit 足以让绑定重新求值。
+    emit changed();
+}
+
+void Theme::RefreshSystemMotion()
+{
+    const bool reduced = SystemReducedMotion();
+    if (reduced == systemReducedMotion_)
+        return;
+    systemReducedMotion_ = reduced;
+    emit changed();
+}
+
 void Theme::applyThemeName(const QString &name)
 {
     const QStringList parts = name.split(QLatin1Char('_'));
     if (parts.size() != 2)
         return;
-    mode_ = parts.at(0) == QStringLiteral("light") ? QStringLiteral("light")
-                                                  : QStringLiteral("dark");
+    const QString mode = parts.at(0) == QStringLiteral("light") ? QStringLiteral("light")
+                                                                : QStringLiteral("dark");
+    if (!IsValidAccent(parts.at(1)))
+        return;
+    mode_ = mode;
     accentName_ = parts.at(1);
     SyncSystemScheme();
     Rebuild();
@@ -153,6 +277,7 @@ void Theme::Persist() const
     UiPrefs::Set(QString::fromLatin1(kKeyMode), mode_);
     UiPrefs::Set(QString::fromLatin1(kKeyAccent), accentName_);
     UiPrefs::Set(QString::fromLatin1(kKeyFontScale), qRound(fontScale_ * 100));
+    UiPrefs::Set(QString::fromLatin1(kKeyMotion), motionEnabledPref_ ? 1 : 0);
     UiPrefs::Set(QString::fromLatin1(kKeyLegacyTheme), themeName());
 }
 
