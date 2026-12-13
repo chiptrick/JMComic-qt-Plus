@@ -16,6 +16,9 @@ struct Comic {
     QString title;
     QString author;
     QStringList tags;
+    // 列表接口的分类字段（/latest、/search、/favorite 的 category）。
+    // 与 tags 分开存：屏蔽词的「分类」粒度按整体相等比对，「标签」粒度按 tags 比对。
+    QString category;
     QString status;      // 连载中 / 已完结
     QString desc;
     // 章节数。0 = **未知**（列表接口 /latest、/search、/promote、/favorite 都不返回

@@ -78,6 +78,7 @@ class Theme : public QObject
     Q_PROPERTY(bool systemReducedMotion READ systemReducedMotion NOTIFY changed)
     Q_PROPERTY(bool lowPerformance READ lowPerformance NOTIFY changed)
     Q_PROPERTY(bool shimmerEnabled READ shimmerEnabled NOTIFY changed)
+    Q_PROPERTY(bool autoDegradeEnabled READ autoDegradeEnabled CONSTANT)
     Q_PROPERTY(qreal motionScale READ motionScale NOTIFY changed)
     Q_PROPERTY(int durationFast READ durationFast NOTIFY changed)
     Q_PROPERTY(int durationBase READ durationBase NOTIFY changed)
@@ -153,10 +154,14 @@ public:
     bool motionEnabled() const;
     bool systemReducedMotion() const { return systemReducedMotion_; }
     bool lowPerformance() const { return lowPerformance_; }
+    bool autoDegradeEnabled() const { return autoDegradeEnabled_; }
     // 低性能档关闭微光/自旋等纯装饰循环，但保留必要的位移动画（时长减半）。
     bool shimmerEnabled() const { return motionEnabled() && !lowPerformance_; }
     void setMotionEnabled(bool on);
-    void SetLowPerformance(bool on) { lowPerformance_ = on; }
+    void SetLowPerformance(bool on);
+    void SetAutoDegradeEnabled(bool on) { autoDegradeEnabled_ = on; }
+    // QML 帧率探针在持续掉帧时运行期降档。
+    Q_INVOKABLE void EnableLowPerformance() { SetLowPerformance(true); }
     // 全局时长倍率（DPR/刷新率/低性能档之外的微调），必须在 Init() 前设置。
     qreal motionScale() const { return motionScale_; }
     void SetMotionScale(qreal scale) { motionScale_ = qBound(0.5, scale, 2.0); }
@@ -198,6 +203,7 @@ private:
     bool systemReducedMotion_ = false;
     bool forceMotionDisabled_ = false;   // --no-anim
     bool lowPerformance_ = false;        // 启动时按环境/渲染后端判定
+    bool autoDegradeEnabled_ = true;
     qreal motionScale_ = 1.0;
     QTimer *motionPoll_ = nullptr;        // 系统设置可能在运行中变化
 

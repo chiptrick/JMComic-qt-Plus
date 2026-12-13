@@ -214,3 +214,63 @@ void SrVm::poll()
     Rebuild();
     emit stateChanged();
 }
+
+int SrVm::gpuDevice() const { return SrEngine::GpuDevicePreference(); }
+int SrVm::cpuThreads() const { return SrEngine::CpuThreads(); }
+bool SrVm::vulkanEnabled() const { return SrEngine::VulkanEnabled(); }
+
+void SrVm::refreshGpuDevices()
+{
+    gpuDevices_.clear();
+    const QVector<SrEngine::BenchHw> hw = SrEngine::BenchHardware();
+    for (const SrEngine::BenchHw &h : hw) {
+        // 只列 GPU：NPU / CPU 不在「GPU 设备」这个下拉里
+        if (!h.id.startsWith(QLatin1String("gpu")))
+            continue;
+        gpuDevices_.append(QVariantMap{
+            {QStringLiteral("id"), h.id},
+            {QStringLiteral("label"), h.label},
+            {QStringLiteral("available"), h.available},
+            {QStringLiteral("note"), h.note},
+        });
+    }
+    emit changed();
+}
+
+bool SrVm::setGpuDevice(int index)
+{
+    if (!SrEngine::SetGpuDevicePreference(index)) {
+        emit toast(QStringLiteral("GPU 设备设置未生效"), QStringLiteral("danger"));
+        return false;
+    }
+    Rebuild();
+    emit toast(index < 0 ? QStringLiteral("已恢复自动挑选 GPU")
+                         : QStringLiteral("已指定 GPU %1（下次推理生效）").arg(index),
+               QStringLiteral("success"));
+    return true;
+}
+
+bool SrVm::setCpuThreads(int n)
+{
+    if (!SrEngine::SetCpuThreads(n)) {
+        emit toast(QStringLiteral("CPU 线程数设置未生效"), QStringLiteral("danger"));
+        return false;
+    }
+    Rebuild();
+    emit toast(n <= 0 ? QStringLiteral("已恢复自动线程数")
+                      : QStringLiteral("CPU 线程数已设为 %1").arg(n),
+               QStringLiteral("success"));
+    return true;
+}
+
+bool SrVm::setVulkanEnabled(bool on)
+{
+    if (!SrEngine::SetVulkanEnabled(on)) {
+        emit toast(QStringLiteral("Vulkan 开关设置未生效"), QStringLiteral("danger"));
+        return false;
+    }
+    Rebuild();
+    emit toast(on ? QStringLiteral("Vulkan 加速已开启") : QStringLiteral("Vulkan 加速已关闭"),
+               QStringLiteral("success"));
+    return true;
+}

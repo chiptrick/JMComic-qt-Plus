@@ -89,6 +89,82 @@ Item {
                         onClicked: logoutConfirm.open()
                     }
                 }
+
+                // 补签：额度由服务端下发（makeup_limit / makeup_used），
+                // 没有可补的日子或额度用完时按钮禁用，不做「点了没反应」的假按钮。
+                Row {
+                    spacing: Theme.spaceSm
+
+                    AppButton {
+                        text: qsTr("补签（%1/%2）").arg(App.makeupUsed).arg(App.makeupLimit)
+                        variant: "secondary"
+                        enabled: App.canSignAgain && !App.busy
+                        onClicked: App.signAgain()
+                    }
+
+                    AppButton {
+                        text: qsTr("刷新签到信息")
+                        variant: "ghost"
+                        enabled: !App.busy
+                        onClicked: App.refreshDaily()
+                    }
+                }
+
+                AppText {
+                    text: qsTr("本月签到：%1").arg(page.signSummary())
+                    variant: "caption"
+                    tone: "dim"
+                    wrap: true
+                    width: parent.width
+                    visible: App.signRecord.length > 0
+                }
+            }
+        }
+
+        // ------------------------------------------------------ 多账号
+        AppCard {
+            width: parent.width
+            visible: App.accounts.length > 0
+            height: acctCol.implicitHeight + Theme.spaceLg * 2
+
+            Column {
+                id: acctCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceXs
+
+                AppText { text: qsTr("已保存的账号（最多 5 个）"); variant: "subtitle" }
+
+                Repeater {
+                    model: App.accounts
+                    delegate: AppListRow {
+                        required property var modelData
+                        width: acctCol.width
+                        iconName: modelData.active ? "check" : "user"
+                        title: modelData.name
+                        subtitle: qsTr("%1 · Lv.%2 · J Coins %3")
+                                   .arg(modelData.title).arg(modelData.level).arg(modelData.coins)
+
+                        Row {
+                            spacing: Theme.spaceXs
+
+                            AppButton {
+                                text: modelData.active ? qsTr("当前") : qsTr("切换")
+                                variant: "secondary"
+                                enabled: !modelData.active && !App.busy
+                                onClicked: App.switchAccount(modelData.name)
+                            }
+                            AppIconButton {
+                                iconName: "trash"
+                                accessibleName: qsTr("删除账号")
+                                onClicked: {
+                                    removeTarget.name = modelData.name
+                                    removeAccountConfirm.open()
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -353,6 +429,15 @@ Item {
     }
     }
 
+    function signSummary() {
+        var out = []
+        for (var i = 0; i < App.signRecord.length; ++i) {
+            var r = App.signRecord[i]
+            out.push(r.day + (r.signed ? "✓" : "✗"))
+        }
+        return out.join(" ")
+    }
+
     function submit() {
         page.error = ""
         if (page.mode === 0) {
@@ -386,6 +471,20 @@ Item {
         confirmText: qsTr("退出")
         danger: true
         onConfirmed: App.logout()
+    }
+
+    QtObject {
+        id: removeTarget
+        property string name: ""
+    }
+
+    ConfirmDialog {
+        id: removeAccountConfirm
+        title: qsTr("删除账号")
+        message: qsTr("将删除账号「%1」保存在本机的凭证，下次需要重新登录。").arg(removeTarget.name)
+        confirmText: qsTr("删除")
+        danger: true
+        onConfirmed: App.removeAccount(removeTarget.name)
     }
 
     Connections {

@@ -14,6 +14,8 @@ Item {
 
     property bool selecting: false
     property var selected: ({})
+    // 删除时是否连磁盘上的图片一起删：确认框的文案与实际动作都由它决定
+    property bool removeFiles: true
 
     readonly property int selectedCount: Object.keys(selected).length
 
@@ -57,7 +59,87 @@ Item {
                     NumberAnimation { duration: Theme.durationBase; easing.type: Easing.OutCubic }
                 }
                 enabled: page.selectedCount > 0
-                onClicked: removeConfirm.open()
+                onClicked: {
+                    page.removeFiles = true
+                    removeConfirm.open()
+                }
+            }
+
+            AppButton {
+                text: qsTr("仅删记录（%1）").arg(page.selectedCount)
+                variant: "ghost"
+                opacity: page.selecting ? 1 : 0
+                visible: opacity > 0
+                enabled: page.selectedCount > 0
+                onClicked: {
+                    page.removeFiles = false
+                    removeConfirm.open()
+                }
+            }
+        }
+
+        // 转换格式：下载完成后自动入队，也可以在这里手动把所选任务送进转换队列
+        Row {
+            spacing: Theme.spaceSm
+            visible: Downloads.totalCount > 0
+
+            AppText {
+                text: qsTr("下载后转换")
+                variant: "caption"
+                tone: "dim"
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Repeater {
+                model: [
+                    { label: qsTr("不转换"), value: "" },
+                    { label: "PNG", value: "png" },
+                    { label: "WebP", value: "webp" }
+                ]
+                delegate: AppChip {
+                    required property var modelData
+                    text: modelData.label
+                    selected: Downloads.convertFormat === modelData.value
+                    onClicked: Downloads.convertFormat = modelData.value
+                }
+            }
+        }
+
+        // 转换队列（独立于下载队列）
+        Column {
+            width: parent.width
+            spacing: Theme.spaceXs
+            visible: Downloads.convertTasks.length > 0
+
+            SectionHeader {
+                width: parent.width
+                text: qsTr("转换队列（%1）").arg(Downloads.convertTasks.length)
+                actionText: qsTr("清除已结束")
+                onActionClicked: Downloads.clearFinishedConverts()
+            }
+
+            ListView {
+                id: convertList
+                width: parent.width
+                height: Math.min(contentHeight, 132)
+                model: Downloads.convertTasks
+                clip: true
+                spacing: Theme.spaceXs
+
+                delegate: AppListRow {
+                    required property var modelData
+                    width: convertList.width
+                    iconName: modelData.state === 2 ? "check" : (modelData.state === 3 ? "info" : "refresh")
+                    title: qsTr("→ %1 · %2/%3").arg(modelData.toFmt).arg(modelData.done)
+                                                     .arg(modelData.total)
+                    subtitle: modelData.error
+                    AppButton {
+                        text: qsTr("取消")
+                        variant: "ghost"
+                        visible: modelData.state === 0 || modelData.state === 1
+                        onClicked: Downloads.cancelConvert(modelData.id)
+                    }
+                }
             }
         }
 
@@ -177,8 +259,50 @@ Item {
                                     page.selected = ({})
                                     page.selected[modelData.key] = true
                                     page.selected = page.selected
+                                    page.removeFiles = true
                                     removeConfirm.open()
                                 }
+                            }
+                        }
+                    }
+
+                    // 逐行能力补齐：复制 ID / 打开目录 / 导入本地库 / 转换 / 仅删记录。
+                    // 单独一行（而不是塞进上面的图标行），窄屏下不会把进度行撑出右边界。
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.spaceXs
+                        visible: !page.selecting
+
+                        AppButton {
+                            text: qsTr("复制 ID")
+                            variant: "ghost"
+                            onClicked: Downloads.copyAlbumId(modelData.key)
+                        }
+                        AppButton {
+                            text: qsTr("打开目录")
+                            variant: "ghost"
+                            onClicked: Downloads.openDir(modelData.key)
+                        }
+                        AppButton {
+                            text: qsTr("导入本地库")
+                            variant: "ghost"
+                            onClicked: Downloads.importToLibrary(modelData.key)
+                        }
+                        AppButton {
+                            text: qsTr("转换格式")
+                            variant: "ghost"
+                            enabled: modelData.state === 4
+                            onClicked: Downloads.enqueueConvert(modelData.key, "")
+                        }
+                        AppButton {
+                            text: qsTr("仅删记录")
+                            variant: "ghost"
+                            onClicked: {
+                                page.selected = ({})
+                                page.selected[modelData.key] = true
+                                page.selected = page.selected
+                                page.removeFiles = false
+                                removeConfirm.open()
                             }
                         }
                     }
@@ -222,13 +346,15 @@ Item {
 
     ConfirmDialog {
         id: removeConfirm
-        title: qsTr("删除下载任务")
-        message: qsTr("将删除所选任务及其已下载的图片文件，且无法恢复。")
+        title: page.removeFiles ? qsTr("删除任务与文件") : qsTr("仅删除记录")
+        message: page.removeFiles
+                 ? qsTr("将删除所选任务及其已下载的图片文件，且无法恢复。")
+                 : qsTr("只删除队列里的记录，磁盘上已下载的图片会保留。")
         confirmText: qsTr("删除")
-        danger: true
+        danger: page.removeFiles
         onConfirmed: {
             var keys = Object.keys(page.selected)
-            Downloads.removeMany(keys, true)
+            Downloads.removeMany(keys, page.removeFiles)
             page.selected = ({})
             page.selecting = false
         }

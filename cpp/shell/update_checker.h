@@ -59,6 +59,11 @@ public:
     QStringList Bases() const { return bases_; }
     void SetBases(const QStringList &bases);
 
+    // Beta 通道：置 true 时检查 /version_pre.txt，并按预发布口径比较版本
+    // （第四段参与比较）。环境变量 JM_UPDATE_PRERELEASE=1 仍然有效，两者取或。
+    void SetPreRelease(bool on);
+    bool PreRelease() const { return preRelease_; }
+
     // 纯函数，供单测/回归直接调用
     static int VersionWeight(const QString &version, bool preRelease = false);
     static bool IsNewer(const QString &remote, const QString &local, bool preRelease = false);
@@ -127,4 +132,5 @@ private:
     int baseIndex_ = 0;
     Config config_;
     bool checking_ = false;
+    bool preRelease_ = false;
 };

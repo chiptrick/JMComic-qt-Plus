@@ -123,6 +123,16 @@ Item {
                                     input.forceActiveFocus()
                                 }
                             }
+
+                            // 子评论独立页：点进去看全部回复（内联只显示前几条）
+                            AppButton {
+                                text: qsTr("查看 %1 条回复").arg(modelData.replies
+                                                                ? modelData.replies.length : 0)
+                                variant: "ghost"
+                                iconName: "layers"
+                                visible: modelData.replies && modelData.replies.length > 0
+                                onClicked: Nav.push("subComments", { commentId: modelData.id })
+                            }
                         }
 
                         // 子评论（/forum 的 replys）：回复成功后服务端把它挂在父评论下，

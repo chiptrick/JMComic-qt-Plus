@@ -29,6 +29,7 @@
 #include "core/vm_about.h"
 #include "core/vm_accountops.h"
 #include "core/vm_app.h"
+#include "core/vm_batchadd.h"
 #include "core/vm_batchsr.h"
 #include "core/vm_category.h"
 #include "core/vm_comments.h"
@@ -48,6 +49,10 @@
 #include "data_migrator.h"
 #include "proxy_config.h"
 #include "session.h"
+#include "single_instance.h"
+#ifndef Q_OS_ANDROID
+#include "tray_icon.h"
+#endif
 #include "ui_log.h"
 #include "ui_prefs.h"
 
@@ -69,6 +74,7 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Proxy", &ProxyVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Sr", &SrVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "BatchSr", &BatchSrVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "BatchAdd", &BatchAddVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Category", &CategoryVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Comments", &CommentsVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "MyComments", &MyCommentsVm::I());
@@ -141,9 +147,18 @@ int main(int argc, char *argv[])
                                           QStringLiteral("只跑作品网格计算列数/实际排布一致性检查，打印 PASS/FAIL 后退出"));
     const QCommandLineOption noAnimOpt(QStringLiteral("no-anim"),
                                        QStringLiteral("本次运行关闭全部动效（不写设置）"));
+    const QCommandLineOption lowPerfOpt(QStringLiteral("low-perf"),
+                                        QStringLiteral("强制低性能动效档（关闭 shimmer/自旋，时长减半）"));
+    const QCommandLineOption motionScaleOpt(QStringLiteral("motion-scale"),
+                                            QStringLiteral("动效时长倍率 0.5..2.0"),
+                                            QStringLiteral("factor"));
     const QCommandLineOption suiteOpt(QStringLiteral("regress-suite"),
-                                      QStringLiteral("只跑指定的回归套件（reader-autoscroll / reader-zoom / "
-                                                     "reader-fullscreen / reader-gif），其余用例不加载"),
+                                      QStringLiteral("只跑指定的回归套件（reader-autoscroll / "
+                                                     "reader-zoom / reader-fullscreen / reader-gif / "
+                                                     "detail-chapters / popup-wheel / login-request / "
+                                                     "reader-help / proxy-type / hide-words / "
+                                                     "settings-new / downloads-actions / detail-extras / "
+                                                     "back-key），其余用例不加载"),
                                       QStringLiteral("id"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
@@ -152,6 +167,8 @@ int main(int argc, char *argv[])
     parser.addOption(gridCheckOpt);
     parser.addOption(sizeOpt);
     parser.addOption(noAnimOpt);
+    parser.addOption(lowPerfOpt);
+    parser.addOption(motionScaleOpt);
     parser.addOption(suiteOpt);
 
     // Android 没有命令行：回归/取证参数通过 intent extra "jm.args" 传进来，
@@ -205,9 +222,25 @@ int main(int argc, char *argv[])
     // 统一用 Basic 才是"桌面与移动同一套前端"的前提（外观完全由 Theme 决定）。
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
+    // 单实例：第二个进程把「显示主窗口」发给已有实例后直接退出。
+    // 回归门禁 / 冒烟必须每次都能跑（它们用隔离配置目录），所以不做判定。
+    if (!regressMode && !parser.isSet(smokeOpt)) {
+        QString siErr;
+        if (SingleInstance::TryActivateExisting(800, &siErr)) {
+            qInfo("single-instance: 已有实例在运行，已请求显示主窗口");
+            return 0;
+        }
+    }
+
     // 升级迁移 + 损坏隔离：必须先于任何读写 ui.ini / session.ini 的分支。
     DataMigrator::Run();
     JmLog::Init();
+    // 日志等级要在第一条日志之前生效：SettingsVm 构造时会再设一次，
+    // 但那之前启动期的日志（迁移、i18n）也要按用户选的等级过滤。
+    JmLog::SetLevelByName(UiPrefs::GetString(QStringLiteral("logLevel")).trimmed().toLower());
+    // 回归门禁的 PASS/FAIL 行走 qInfo：按用户等级过滤会把结论吞掉，门禁必须全量。
+    if (regressMode)
+        JmLog::SetLevel(2);
 
     AppFont::I().Init();
     app.setFont(AppFont::I().Build());
@@ -219,13 +252,18 @@ int main(int argc, char *argv[])
 
     // 低性能档：软件渲染或显式 JM_LOW_PERF=1。关闭 shimmer/自旋并把动效时长减半，
     // 保留必要的位移动画，避免低端机上动画预算挤压布局与滚动。
-    const bool lowPerf = qEnvironmentVariableIntValue("JM_LOW_PERF") > 0
+    const bool lowPerf = parser.isSet(lowPerfOpt)
+        || qEnvironmentVariableIntValue("JM_LOW_PERF") > 0
         || qEnvironmentVariable("QSG_RHI_BACKEND").compare("software", Qt::CaseInsensitive) == 0
         || qEnvironmentVariable("QT_QUICK_BACKEND").compare("software", Qt::CaseInsensitive) == 0;
     Theme::I().SetLowPerformance(lowPerf);
+    Theme::I().SetAutoDegradeEnabled(!parser.isSet(regressOpt));
     // 可选全局时长倍率：DPR/刷新率差异或用户偏好可在启动时微调。
     bool scaleOk = false;
-    const double motionScale = qEnvironmentVariable("JM_MOTION_SCALE", "1.0").toDouble(&scaleOk);
+    double motionScale = qEnvironmentVariable("JM_MOTION_SCALE", "1.0").toDouble(&scaleOk);
+    if (parser.isSet(motionScaleOpt)) {
+        motionScale = parser.value(motionScaleOpt).toDouble(&scaleOk);
+    }
     if (scaleOk)
         Theme::I().SetMotionScale(motionScale);
 
@@ -281,6 +319,38 @@ int main(int argc, char *argv[])
         return -1;
 
     QObject *root = engine.rootObjects().first();
+
+    // 唤醒主窗口（单实例的第二条进程 / 托盘点击共用）
+    auto showMainWindow = [root] {
+        if (auto *win = qobject_cast<QQuickWindow *>(root)) {
+            win->show();
+            win->raise();
+            win->requestActivate();
+        }
+    };
+
+    if (!regressMode && !parser.isSet(smokeOpt)) {
+        QString siErr;
+        if (!SingleInstance::StartServer(showMainWindow, &siErr))
+            qWarning("single-instance: 无法监听 %s：%s",
+                     qPrintable(SingleInstance::ServerName()), qPrintable(siErr));
+
+#ifndef Q_OS_ANDROID
+        // 系统托盘：设置里打开且系统真的支持时才装（门禁/冒烟不装）
+        if (UiPrefs::GetBool(QStringLiteral("trayEnabled"), false) && TrayIcon::Supported()) {
+            TrayIcon::Setup(QStringLiteral("JMComic"), showMainWindow,
+                            [] { QCoreApplication::quit(); });
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, &app,
+                             [] { TrayIcon::Shutdown(); SingleInstance::Stop(); });
+        } else {
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, &app,
+                             [] { SingleInstance::Stop(); });
+        }
+#else
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &app,
+                         [] { SingleInstance::Stop(); });
+#endif
+    }
 
     if (parser.isSet(sizeOpt)) {
         const QStringList wh = parser.value(sizeOpt).split(QLatin1Char('x'));

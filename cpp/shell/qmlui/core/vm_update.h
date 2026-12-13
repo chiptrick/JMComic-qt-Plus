@@ -46,6 +46,14 @@ class UpdateVm : public QObject
     Q_PROPERTY(double received READ received NOTIFY stateChanged)
     Q_PROPERTY(double total READ total NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
+    // ---- 检查更新 / 更新配置文件 / Beta 通道 ----
+    Q_PROPERTY(bool checking READ checking NOTIFY stateChanged)
+    Q_PROPERTY(bool hasUpdate READ hasUpdate NOTIFY stateChanged)
+    Q_PROPERTY(QString newVersion READ newVersion NOTIFY stateChanged)
+    Q_PROPERTY(QString changelog READ changelog NOTIFY stateChanged)
+    Q_PROPERTY(QString checkError READ checkError NOTIFY stateChanged)
+    Q_PROPERTY(QString configSummary READ configSummary NOTIFY stateChanged)
+    Q_PROPERTY(bool preRelease READ preRelease NOTIFY stateChanged)
 
 public:
     static UpdateVm &I();
@@ -66,6 +74,13 @@ public:
     double received() const { return received_; }
     double total() const { return total_; }
     QString error() const { return error_; }
+    bool checking() const { return checking_; }
+    bool hasUpdate() const { return hasUpdate_; }
+    QString newVersion() const { return newVersion_; }
+    QString changelog() const { return changelog_; }
+    QString checkError() const { return checkError_; }
+    QString configSummary() const { return configSummary_; }
+    bool preRelease() const { return preRelease_; }
 
     // 重新读取配置（ui.ini / 环境变量可能变了）
     Q_INVOKABLE void reload();
@@ -74,6 +89,9 @@ public:
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool openDir();
     Q_INVOKABLE bool openPage();
+    // 检查更新（version.txt / version_pre.txt）與更新配置文件（config.txt）
+    Q_INVOKABLE void check();
+    Q_INVOKABLE void fetchConfig();
 
 signals:
     void stateChanged();
@@ -97,6 +115,14 @@ private:
     double received_ = 0;
     double total_ = 0;
     QString error_;
+
+    bool checking_ = false;
+    bool hasUpdate_ = false;
+    QString newVersion_;
+    QString changelog_;
+    QString checkError_;
+    QString configSummary_;
+    bool preRelease_ = false;
 
     // 每次开始下载换一个新令牌：迟到的进度回调靠它丢弃，避免覆盖终态。
     quint64 token_ = 0;

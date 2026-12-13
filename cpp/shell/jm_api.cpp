@@ -17,6 +17,7 @@
 namespace {
 
 // 与 jmcomic 的 APP_HEADERS_TEMPLATE 一致：服务端会按 UA 决定返回哪套数据。
+// 外壳注册了 UA 池（SetUserAgentProvider）后由池子决定用哪一条。
 const char *kUserAgent =
     "Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36";
@@ -50,6 +51,22 @@ int JInt(const QJsonObject &o, const char *key)
     if (v.isString())
         return v.toString().toInt();
     return 0;
+}
+
+// 布尔也可能是字符串 / 数字（purchased、is_favorite 在不同响应里形态不一）
+bool JBool(const QJsonObject &o, const char *key)
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (v.isBool())
+        return v.toBool();
+    if (v.isDouble())
+        return v.toDouble() != 0;
+    if (v.isString()) {
+        const QString s = v.toString().trimmed().toLower();
+        return s == QLatin1String("true") || s == QLatin1String("1")
+               || s == QLatin1String("yes");
+    }
+    return false;
 }
 
 QStringList JStrList(const QJsonObject &o, const char *key)
@@ -240,6 +257,11 @@ QString JmApi::Ts() const
     return QString::number(QDateTime::currentSecsSinceEpoch());
 }
 
+void JmApi::SetUserAgentProvider(UaProvider provider)
+{
+    uaProvider_ = std::move(provider);
+}
+
 void JmApi::ClearSession()
 {
     avs_.clear();
@@ -247,6 +269,12 @@ void JmApi::ClearSession()
     userName_.clear();
     signedToday_ = false;
     pendingSign_ = false;
+    // 换账号后补签额度与签到记录都属于上一个账号，必须一起清掉，
+    // 否则新账号会看到「本月补签 3/5」这种别人的状态。
+    dailyId_ = 0;
+    makeupLimit_ = 0;
+    makeupUsed_ = 0;
+    signRecord_.clear();
 }
 
 void JmApi::RestoreSession(const QByteArray &avs, const QString &userName)
@@ -340,7 +368,8 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
         req.timeoutMs = 15000;
         req.retries = 1;
         req.maxBytes = maxBytes;
-        req.headers.insert(QStringLiteral("User-Agent"), QString::fromLatin1(kUserAgent));
+        req.headers.insert(QStringLiteral("User-Agent"),
+                           uaProvider_ ? uaProvider_() : QString::fromLatin1(kUserAgent));
         // 和封面请求保持一致：部分边缘节点对缺 Referer 的请求会直接断连/超时
         // （真机实测同样 curl 2.9s、Qt 连续 20s 超时，加上后明显稳定）。
         req.headers.insert(QStringLiteral("Referer"),
@@ -517,16 +546,24 @@ void JmApi::FetchSetting()
     });
 }
 
-void JmApi::Search(const QString &keyword, int page, const QString &orderBy, int token)
+void JmApi::Search(const QString &keyword, int page, const QString &orderBy, int token,
+                   const QString &searchType, const QString &year, const QString &month)
 {
-    Enqueue([this, keyword, page, orderBy, token] {
-        const QVector<QPair<QString, QString>> q = {
+    Enqueue([this, keyword, page, orderBy, token, searchType, year, month] {
+        QVector<QPair<QString, QString>> q = {
             {QStringLiteral("main_tag"), QStringLiteral("0")},
             {QStringLiteral("search_query"), keyword},
             {QStringLiteral("page"), QString::number(page)},
             {QStringLiteral("o"), orderBy},
             {QStringLiteral("t"), QStringLiteral("a")},
         };
+        // 高级筛选：与 Python GetSearchReq2 一致——只有非空才带参数。
+        if (!searchType.isEmpty())
+            q.append({QStringLiteral("search_type"), searchType});
+        if (!year.isEmpty())
+            q.append({QStringLiteral("y"), year});
+        if (!month.isEmpty())
+            q.append({QStringLiteral("m"), month});
         Request(QStringLiteral("/search"), q, [this, keyword, page, token](const NetResult &r, const QString &ts) {
             QString err;
             const QByteArray plain = Unwrap(r, ts, &err);
@@ -652,6 +689,15 @@ JmAlbum JmApi::ParseAlbumPayload(const QByteArray &plain, const QString &albumId
     album.tags = JStrList(o, "tags");
     album.totalPhotos = JInt(o, "total_photos");
     album.chapters = JSeries(o);
+    // 详情页扩展信息（Python ToolUtil.ParseBookInfo2 的同名字段）
+    album.likes = JInt(o, "likes");
+    album.views = JInt(o, "total_views");
+    album.commentTotal = JInt(o, "comment_total");
+    album.price = JInt(o, "price");
+    album.purchased = JBool(o, "purchased");
+    album.favorite = JBool(o, "is_favorite");
+    album.works = JStrList(o, "works");
+    album.actors = JStrList(o, "actors");
 
     if (album.chapters.isEmpty() && !album.id.isEmpty()) {
         // 单章节作品：整本只有一张 photo，/album 的 series 是空数组
@@ -852,6 +898,8 @@ void JmApi::FetchDailySign()
     if (avs_.isEmpty() || uid_ == 0) {
         emit DailyReady(false, false, 0, QString(),
                         QStringLiteral("未登录或缺少用户 id"));
+        emit DailyDetailReady(false, 0, 0, 0, QMap<int, bool>(),
+                              QStringLiteral("未登录或缺少用户 id"));
         return;
     }
     Enqueue([this] {
@@ -863,27 +911,40 @@ void JmApi::FetchDailySign()
                     if (plain.isEmpty()) {
                         emit Log(QStringLiteral("daily fail: %1").arg(err));
                         emit DailyReady(false, false, 0, QString(), err);
+                        emit DailyDetailReady(false, 0, 0, 0, QMap<int, bool>(), err);
                         return;
                     }
                     const QJsonObject o = QJsonDocument::fromJson(plain).object();
                     dailyId_ = o.value(QLatin1String("daily_id")).toInt();
+                    // 补签额度（Python GetSignDailyBack：makeup_limit / makeup_used）
+                    makeupLimit_ = JInt(o, "makeup_limit");
+                    makeupUsed_ = JInt(o, "makeup_used");
                     const int today = QDate::currentDate().day();
                     bool signedNow = false;
+                    signRecord_.clear();
                     // record 是"周 -> [ {date, signed} ]"的二维数组（见 Python GetSignDailyBack）
                     for (const QJsonValue &week : o.value(QLatin1String("record")).toArray()) {
                         for (const QJsonValue &item : week.toArray()) {
                             const QJsonObject rec = item.toObject();
                             const QJsonValue dv = rec.value(QLatin1String("date"));
                             const int day = dv.isString() ? dv.toString().toInt() : dv.toInt();
+                            if (day <= 0)
+                                continue;
+                            const bool signedDay = JBool(rec, "signed");
+                            signRecord_.insert(day, signedDay);
                             if (day == today)
-                                signedNow = rec.value(QLatin1String("signed")).toBool();
+                                signedNow = signedDay;
                         }
                     }
                     signedToday_ = signedNow;
-                    emit Log(QStringLiteral("daily ok id=%1 signed=%2")
+                    emit Log(QStringLiteral("daily ok id=%1 signed=%2 makeup=%3/%4")
                                  .arg(dailyId_)
-                                 .arg(int(signedNow)));
+                                 .arg(int(signedNow))
+                                 .arg(makeupUsed_)
+                                 .arg(makeupLimit_));
                     emit DailyReady(true, signedNow, dailyId_, QString(), QString());
+                    emit DailyDetailReady(true, dailyId_, makeupLimit_, makeupUsed_, signRecord_,
+                                          QString());
                     if (pendingSign_) {
                         pendingSign_ = false;
                         if (!signedNow)
@@ -894,8 +955,7 @@ void JmApi::FetchDailySign()
 }
 
 void JmApi::SignDaily()
-{
-    if (avs_.isEmpty() || uid_ == 0) {
+{    if (avs_.isEmpty() || uid_ == 0) {
         emit SignReady(false, QString(), QStringLiteral("未登录或缺少用户 id"));
         return;
     }
@@ -933,6 +993,110 @@ void JmApi::SignDaily()
                     emit Log(QStringLiteral("sign ok msg=%1").arg(msg));
                     emit SignReady(true, msg.isEmpty() ? QStringLiteral("打卡成功") : msg,
                                    QString());
+                },
+                true, form.toString(QUrl::FullyEncoded).toLatin1());
+    });
+}
+
+int JmApi::PickMakeupDay(const QMap<int, bool> &record, int today)
+{
+    // 与 Python ReSign 同语义：按日期升序挑最早一个「未签且不晚于今天」的日子
+    int best = 0;
+    for (auto it = record.constBegin(); it != record.constEnd(); ++it) {
+        const int day = it.key();
+        if (day <= 0 || day > today || it.value())
+            continue;
+        if (best == 0 || day < best)
+            best = day;
+    }
+    return best;
+}
+
+QString JmApi::MakeupDate(int year, int month, int day)
+{
+    return QStringLiteral("%1-%2-%3")
+        .arg(year, 4, 10, QLatin1Char('0'))
+        .arg(month, 2, 10, QLatin1Char('0'))
+        .arg(day, 2, 10, QLatin1Char('0'));
+}
+
+void JmApi::SignDailyAgain(const QString &date)
+{
+    if (avs_.isEmpty() || uid_ == 0) {
+        emit SignAgainReady(false, QString(), QStringLiteral("未登录或缺少用户 id"));
+        return;
+    }
+    if (date.trimmed().isEmpty()) {
+        emit SignAgainReady(false, QString(), QStringLiteral("补签日期为空"));
+        return;
+    }
+    if (dailyId_ == 0) {
+        emit SignAgainReady(false, QString(), QStringLiteral("还没有签到信息，请先刷新"));
+        return;
+    }
+    if (makeupLimit_ > 0 && makeupUsed_ >= makeupLimit_) {
+        emit SignAgainReady(false, QStringLiteral("本月补签次数已用完（%1/%2）")
+                                            .arg(makeupUsed_).arg(makeupLimit_),
+                            QString());
+        return;
+    }
+    EnqueueFront([this, date] {
+        QUrlQuery form;
+        form.addQueryItem(QStringLiteral("user_id"), QString::number(uid_));
+        form.addQueryItem(QStringLiteral("daily_id"), QString::number(dailyId_));
+        form.addQueryItem(QStringLiteral("date"), date);
+        Request(QStringLiteral("/daily_chk"), {},
+                [this](const NetResult &r, const QString &ts) {
+                    QString err;
+                    const QByteArray plain = Unwrap(r, ts, &err);
+                    if (plain.isEmpty()) {
+                        if (err == QLatin1String("empty data")) {
+                            ++makeupUsed_;
+                            emit SignAgainReady(true, QStringLiteral("补签成功"), QString());
+                            return;
+                        }
+                        emit Log(QStringLiteral("resign fail: %1").arg(err));
+                        emit SignAgainReady(false, QString(), err);
+                        return;
+                    }
+                    const QJsonObject o = QJsonDocument::fromJson(plain).object();
+                    const QString msg = JStr(o, "msg");
+                    ++makeupUsed_;
+                    emit Log(QStringLiteral("resign ok msg=%1").arg(msg));
+                    emit SignAgainReady(true, msg.isEmpty() ? QStringLiteral("补签成功") : msg,
+                                        QString());
+                },
+                true, form.toString(QUrl::FullyEncoded).toLatin1());
+    });
+}
+
+void JmApi::BuyAlbum(const QString &albumId)
+{
+    if (albumId.trimmed().isEmpty()) {
+        emit BuyReady(false, QString(), QStringLiteral("作品 id 为空"));
+        return;
+    }
+    if (avs_.isEmpty()) {
+        emit BuyReady(false, QString(), QStringLiteral("未登录"));
+        return;
+    }
+    EnqueueFront([this, albumId] {
+        QUrlQuery form;
+        form.addQueryItem(QStringLiteral("id"), albumId);
+        Request(QStringLiteral("/coin_buy_comics"), {},
+                [this](const NetResult &r, const QString &ts) {
+                    QString err;
+                    const QByteArray plain = Unwrap(r, ts, &err);
+                    if (plain.isEmpty()) {
+                        emit Log(QStringLiteral("buy fail: %1").arg(err));
+                        emit BuyReady(false, QString(), err);
+                        return;
+                    }
+                    const QJsonObject o = QJsonDocument::fromJson(plain).object();
+                    const QString msg = JStr(o, "msg");
+                    emit Log(QStringLiteral("buy ok msg=%1").arg(msg));
+                    emit BuyReady(true, msg.isEmpty() ? QStringLiteral("购买成功") : msg,
+                                  QString());
                 },
                 true, form.toString(QUrl::FullyEncoded).toLatin1());
     });
@@ -1491,6 +1655,38 @@ void JmApi::FetchComments(const QString &albumId, int page)
                     emit Log(QStringLiteral("forum aid=%1 page=%2 items=%3 total=%4")
                                  .arg(aid).arg(page).arg(items.size()).arg(total));
                     emit CommentsReady(true, items, total, page, aid, QString());
+                });
+    });
+}
+
+void JmApi::FetchForum(int page, const QString &mode)
+{
+    // 全站评论：与 FetchComments 的唯一区别是**不带 aid**（Python GetCommentReq2
+    // 在 bookId 为空时同样不写 aid）。公开接口，不需要 401 收口。
+    const QString m = mode.trimmed().isEmpty() ? QStringLiteral("all") : mode.trimmed();
+    Enqueue([this, page, m] {
+        Request(QStringLiteral("/forum"),
+                {{QStringLiteral("mode"), m},
+                 {QStringLiteral("page"), QString::number(qMax(1, page))},
+                 {QStringLiteral("lang"), QStringLiteral("cn")}},
+                [this, page, m](const NetResult &r, const QString &ts) {
+                    QString err;
+                    const QByteArray plain = Unwrap(r, ts, &err);
+                    if (plain.isEmpty()) {
+                        emit ForumReady(false, {}, 0, page, m, err);
+                        return;
+                    }
+                    int total = 0;
+                    bool parsed = false;
+                    const QVector<JmComment> items = ParseCommentListPayload(plain, &total, &parsed);
+                    if (!parsed) {
+                        emit ForumReady(false, {}, 0, page, m,
+                                        QStringLiteral("响应格式不符（缺少 list）"));
+                        return;
+                    }
+                    emit Log(QStringLiteral("forum mode=%1 page=%2 items=%3 total=%4")
+                                 .arg(m).arg(page).arg(items.size()).arg(total));
+                    emit ForumReady(true, items, total, page, m, QString());
                 });
     });
 }

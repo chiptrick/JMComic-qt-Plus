@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageWriter>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -25,7 +26,9 @@
 #include "../jm_crypto.h"
 #include "../jm_webp.h"
 #include "app_paths.h"
+#include "comicinfo.h"
 #include "node_http.h"
+#include "path_template.h"
 #include "proxy_config.h"
 #include "ui_prefs.h"
 
@@ -100,13 +103,24 @@ QString ReadMetaPath(const QString &dir)
     return QDir(dir).filePath(QString::fromLatin1(kMetaName));
 }
 
-// 目录里已有的页（续传）：00001.jpg ...
+// 页图后缀：文件名模板改成 {chapter}_{index} 之后就不能再靠 "[0-9]*" 过滤了，
+// 统一按图片后缀识别（.part 半成品与 ComicInfo.xml 都不在其中）。
+QStringList ImageSuffixFilters()
+{
+    return {QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.png"),
+            QStringLiteral("*.webp")};
+}
+
+QStringList ImageFiles(const QString &dir)
+{
+    return QDir(dir).entryList(ImageSuffixFilters(), QDir::Files, QDir::Name);
+}
+
+// 目录里已有的页（续传）：完整页 = 图片后缀且 > 1024 字节
 int CountExistingPages(const QString &dir)
 {
-    const QStringList names =
-        QDir(dir).entryList({QStringLiteral("[0-9]*.jpg"), QStringLiteral("[0-9]*.png")},
-                            QDir::Files);
     int n = 0;
+    const QStringList names = ImageFiles(dir);
     for (const QString &f : names) {
         if (QFileInfo(QDir(dir).filePath(f)).size() > 1024)
             ++n;
@@ -181,6 +195,44 @@ bool DownloadManager::SetRoot(const QString &dir)
     if (!AppPaths::IsWritable(dir))
         return false;
     UiPrefs::Set(QStringLiteral("downloadDir"), QDir(dir).absolutePath());
+    return true;
+}
+
+QString DownloadManager::DirTemplate()
+{
+    const QString t = UiPrefs::GetString(QStringLiteral("savePathFormat")).trimmed();
+    return PathTemplate::Validate(t, nullptr) ? t : PathTemplate::DefaultDirTemplate();
+}
+
+bool DownloadManager::SetDirTemplate(const QString &tpl)
+{
+    const QString t = tpl.trimmed();
+    if (t.isEmpty()) {
+        UiPrefs::Set(QStringLiteral("savePathFormat"), QString());
+        return true;
+    }
+    if (!PathTemplate::Validate(t, nullptr))
+        return false;
+    UiPrefs::Set(QStringLiteral("savePathFormat"), t);
+    return true;
+}
+
+QString DownloadManager::FileTemplate()
+{
+    const QString t = UiPrefs::GetString(QStringLiteral("fileNameFormat")).trimmed();
+    return PathTemplate::Validate(t, nullptr) ? t : PathTemplate::DefaultFileTemplate();
+}
+
+bool DownloadManager::SetFileTemplate(const QString &tpl)
+{
+    const QString t = tpl.trimmed();
+    if (t.isEmpty()) {
+        UiPrefs::Set(QStringLiteral("fileNameFormat"), QString());
+        return true;
+    }
+    if (!PathTemplate::Validate(t, nullptr))
+        return false;
+    UiPrefs::Set(QStringLiteral("fileNameFormat"), t);
     return true;
 }
 
@@ -287,6 +339,11 @@ void DownloadManager::SaveTask(const DownloadTask &t)
     o.insert(QStringLiteral("chapterId"), t.chapterId);
     o.insert(QStringLiteral("chapterName"), t.chapterName);
     o.insert(QStringLiteral("coverUrl"), t.coverUrl);
+    o.insert(QStringLiteral("author"), t.author);
+    QJsonArray tagArr;
+    for (const QString &tag : t.tags)
+        tagArr.append(tag);
+    o.insert(QStringLiteral("tags"), tagArr);
     o.insert(QStringLiteral("dir"), t.dir);
     o.insert(QStringLiteral("total"), t.total);
     o.insert(QStringLiteral("done"), t.done);
@@ -336,6 +393,10 @@ void DownloadManager::LoadPersisted()
         t.albumTitle = o.value(QStringLiteral("albumTitle")).toString();
         t.chapterName = o.value(QStringLiteral("chapterName")).toString();
         t.coverUrl = o.value(QStringLiteral("coverUrl")).toString();
+        t.author = o.value(QStringLiteral("author")).toString();
+        t.tags.clear();
+        for (const QJsonValue &v : o.value(QStringLiteral("tags")).toArray())
+            t.tags << v.toString();
         t.dir = QFileInfo(meta).absolutePath();
         t.total = o.value(QStringLiteral("total")).toInt();
         t.done = o.value(QStringLiteral("done")).toInt();
@@ -372,7 +433,8 @@ void DownloadManager::LoadPersisted()
 // ============================================================ 入队
 void DownloadManager::EnqueueChapters(const QString &albumId, const QString &albumTitle,
                                       const QStringList &chapterIds,
-                                      const QStringList &chapterNames, const QString &coverUrl)
+                                      const QStringList &chapterNames, const QString &coverUrl,
+                                      const QString &author, const QStringList &tags)
 {
     if (albumId.isEmpty())
         return;
@@ -402,9 +464,23 @@ void DownloadManager::EnqueueChapters(const QString &albumId, const QString &alb
                             ? QStringLiteral("第 %1 话").arg(i + 1)
                             : chapterNames.at(i);
         t.coverUrl = coverUrl;
-        // 目录：<root>/<作品>/<章节>；同名章节（"第 1 话"重复）用章节 id 消歧
-        const QString albumDir = QDir(Root()).filePath(SafeName(t.albumTitle));
-        QString dir = QDir(albumDir).filePath(SafeName(t.chapterName));
+        t.author = author;
+        t.tags = tags;
+        // 目录：按保存路径模板渲染（默认 <root>/<作品>/<章节>）。
+        // 模板非法或渲染为空时回退默认布局，绝不落一个空目录。
+        PathTemplate::Vars vars;
+        vars.album = t.albumTitle;
+        vars.albumId = albumId;
+        vars.author = author;
+        vars.chapter = t.chapterName;
+        vars.chapterId = cid;
+        QString rel = PathTemplate::RenderDir(DirTemplate(), vars);
+        if (rel.isEmpty())
+            rel = PathTemplate::RenderDir(PathTemplate::DefaultDirTemplate(), vars);
+        if (rel.isEmpty())
+            rel = SafeName(t.albumTitle) + QLatin1Char('/') + SafeName(t.chapterName);
+        QString dir = QDir(Root()).filePath(rel);
+        // 同名章节（"第 1 话"重复）用章节 id 消歧
         if (QFileInfo::exists(ReadMetaPath(dir))) {
             QFile f(ReadMetaPath(dir));
             if (f.open(QIODevice::ReadOnly)) {
@@ -412,7 +488,7 @@ void DownloadManager::EnqueueChapters(const QString &albumId, const QString &alb
                     QJsonDocument::fromJson(f.readAll()).object().value(QStringLiteral("chapterId")).toString();
                 f.close();
                 if (!other.isEmpty() && other != cid)
-                    dir = QDir(albumDir).filePath(SafeName(t.chapterName) + QLatin1Char('-') + cid);
+                    dir = dir + QLatin1Char('-') + cid;
             }
         }
         t.dir = dir;
@@ -700,6 +776,17 @@ void DownloadManager::FinishTask(bool ok, const QString &message)
         t.state = DownloadTask::Done;
         t.error.clear();
         t.done = t.total > 0 ? t.total : t.done;
+        // 元数据：Kavita / Komga 之类靠 ComicInfo.xml 认作品。写失败只记日志，
+        // 不影响「下载完成」这个结论（图片已经落盘了）。
+        ComicInfo::Data info;
+        info.title = t.chapterName;
+        info.series = t.albumTitle;
+        info.writer = t.author;
+        info.tags = t.tags;
+        info.pageCount = t.total;
+        QString infoErr;
+        if (!ComicInfo::Write(t.dir, info, &infoErr))
+            qWarning("download: ComicInfo.xml 写入失败：%s", qPrintable(infoErr));
     } else {
         t.state = DownloadTask::Failed;
         t.error = message.isEmpty() ? QStringLiteral("下载失败") : message;
@@ -799,11 +886,11 @@ void DownloadManager::Remove(const QString &key, bool deleteFiles)
     QFile::remove(ReadMetaPath(dir));
     if (deleteFiles) {
         QDir d(dir);
-        // 只删我们自己写的文件（页图 + meta），不递归删用户目录
-        const QStringList pages =
-            d.entryList({QStringLiteral("[0-9]*.jpg"), QStringLiteral("[0-9]*.png")}, QDir::Files);
+        // 只删我们自己写的文件（页图 + meta + ComicInfo.xml），不递归删用户目录
+        const QStringList pages = ImageFiles(dir);
         for (const QString &p : pages)
             QFile::remove(d.filePath(p));
+        QFile::remove(d.filePath(QStringLiteral("ComicInfo.xml")));
         QDir().rmdir(dir);   // 空目录才删得掉
         const QString parent = QFileInfo(dir).absolutePath();
         QDir().rmdir(parent);
@@ -878,8 +965,17 @@ bool DownloadManager::WaitIdle(int timeoutMs)
 
 QString DownloadManager::OutPath(const DownloadTask &t, int index) const
 {
-    return QDir(t.dir).filePath(
-        QStringLiteral("%1.%2").arg(index + 1, 5, 10, QLatin1Char('0')).arg(PageSuffix()));
+    PathTemplate::Vars vars;
+    vars.album = t.albumTitle;
+    vars.albumId = t.albumId;
+    vars.author = t.author;
+    vars.chapter = t.chapterName;
+    vars.chapterId = t.chapterId;
+    vars.index = index + 1;
+    QString name = PathTemplate::RenderFileName(FileTemplate(), vars);
+    if (name.isEmpty())
+        name = QStringLiteral("%1").arg(index + 1, 5, 10, QLatin1Char('0'));
+    return QDir(t.dir).filePath(name + QLatin1Char('.') + PageSuffix());
 }
 
 QString DownloadManager::WithImageDomain(const QString &url, const QString &domain)

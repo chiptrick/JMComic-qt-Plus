@@ -1,5 +1,7 @@
 #include "vm_search.h"
 
+#include <algorithm>
+
 #include "appcontext.h"
 #include "comicmodel.h"
 #include "jm_api.h"
@@ -76,6 +78,8 @@ int SearchVm::beginSearchForTest(const QString &keyword)
     loading_ = true;
     loadingMore_ = false;
     error_.clear();
+    lastQuery_ = QStringLiteral("o=%1;type=%2;y=%3;m=%4")
+                     .arg(order_, searchType_, year_, month_);
     emit stateChanged();
     return token;
 }
@@ -98,6 +102,51 @@ void SearchVm::setOrder(const QString &order)
     emit orderChanged();
 }
 
+void SearchVm::setSearchType(const QString &type)
+{
+    // 只接受 Python GetSearchReq2 注释里列出的 5 种；其它值一律当「不筛选」。
+    static const QStringList kTypes = {QStringLiteral("site"), QStringLiteral("work"),
+                                       QStringLiteral("author"), QStringLiteral("tag"),
+                                       QStringLiteral("character")};
+    const QString t = kTypes.contains(type) ? type : QString();
+    if (t == searchType_)
+        return;
+    searchType_ = t;
+    emit filterChanged();
+}
+
+void SearchVm::setYear(const QString &year)
+{
+    // 年份只接受 4 位数字；脏值（"abc" / "20x4" / 超长）一律按「不限」处理，
+    // 不能把脏值原样发给服务端。
+    const QString y = year.trimmed();
+    const bool ok = y.size() == 4 && std::all_of(y.cbegin(), y.cend(),
+                                                 [](QChar c) { return c.isDigit(); });
+    const QString next = ok ? y : QString();
+    if (next == year_)
+        return;
+    year_ = next;
+    emit filterChanged();
+}
+
+void SearchVm::setMonth(const QString &month)
+{
+    // 月份只接受 1..12（可带前导零）；其余按「不限」处理。
+    const QString m = month.trimmed();
+    bool ok = false;
+    const int v = m.toInt(&ok);
+    const QString next = (ok && v >= 1 && v <= 12) ? QString::number(v) : QString();
+    if (next == month_)
+        return;
+    month_ = next;
+    emit filterChanged();
+}
+
+QString SearchVm::lastQueryForTest() const
+{
+    return lastQuery_;
+}
+
 void SearchVm::search(const QString &keyword)
 {
     const QString kw = keyword.trimmed();
@@ -113,8 +162,10 @@ void SearchVm::search(const QString &keyword)
     loading_ = true;
     loadingMore_ = false;
     error_.clear();
+    lastQuery_ = QStringLiteral("o=%1;type=%2;y=%3;m=%4")
+                     .arg(order_, searchType_, year_, month_);
     emit stateChanged();
-    AppContext::I().api()->Search(kw, 1, order_, token);
+    AppContext::I().api()->Search(kw, 1, order_, token, searchType_, year_, month_);
 }
 
 void SearchVm::loadMore()
@@ -123,7 +174,8 @@ void SearchVm::loadMore()
         return;
     loadingMore_ = true;
     emit stateChanged();
-    AppContext::I().api()->Search(query_, page_ + 1, order_, generation_);
+    AppContext::I().api()->Search(query_, page_ + 1, order_, generation_, searchType_, year_,
+                                  month_);
 }
 
 void SearchVm::clearHistory()

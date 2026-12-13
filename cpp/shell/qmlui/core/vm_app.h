@@ -2,7 +2,9 @@
 #pragma once
 
 #include <QObject>
+#include <QMap>
 #include <QString>
+#include <QVariantList>
 
 class AppVm : public QObject
 {
@@ -19,6 +21,15 @@ class AppVm : public QObject
     Q_PROPERTY(QString proxyName READ proxyName NOTIFY userChanged)
     Q_PROPERTY(QString proxyImgName READ proxyImgName NOTIFY userChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // ---- 多账号 ----
+    // [{name, title, level, coins, active}]
+    Q_PROPERTY(QVariantList accounts READ accounts NOTIFY userChanged)
+    // ---- 补签 ----
+    Q_PROPERTY(int makeupLimit READ makeupLimit NOTIFY userChanged)
+    Q_PROPERTY(int makeupUsed READ makeupUsed NOTIFY userChanged)
+    // [{day, signed}]（按日升序）
+    Q_PROPERTY(QVariantList signRecord READ signRecord NOTIFY userChanged)
+    Q_PROPERTY(bool canSignAgain READ canSignAgain NOTIFY userChanged)
 
 public:
     static AppVm &I();
@@ -35,11 +46,21 @@ public:
     QString proxyName() const;
     QString proxyImgName() const;
     bool busy() const { return busy_; }
+    QVariantList accounts() const;
+    int makeupLimit() const;
+    int makeupUsed() const;
+    QVariantList signRecord() const;
+    bool canSignAgain() const;
 
     Q_INVOKABLE void login(const QString &user, const QString &password);
     Q_INVOKABLE void logout();
     Q_INVOKABLE void sign();
     Q_INVOKABLE void refreshDaily();
+    // 补签：自动挑最早一个未签且不晚于今天的日子
+    Q_INVOKABLE void signAgain();
+    // 多账号：切换 / 删除（切换会写回 session.ini 并重新拉签到信息）
+    Q_INVOKABLE bool switchAccount(const QString &name);
+    Q_INVOKABLE bool removeAccount(const QString &name);
 
 signals:
     void userChanged();
@@ -53,4 +74,9 @@ private:
     void Wire();
 
     bool busy_ = false;
+    // 补签额度与签到记录：由 /daily 的 DailyDetailReady 带回后缓存在这里
+    // （界面读属性时不再去问内核，测试也能直接喂信号驱动）
+    int makeupLimit_ = 0;
+    int makeupUsed_ = 0;
+    QMap<int, bool> signRecord_;
 };

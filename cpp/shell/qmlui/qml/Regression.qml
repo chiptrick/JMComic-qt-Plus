@@ -90,6 +90,13 @@ Item {
     TestDetailChapters { id: suiteDetail }
     TestPopupWheel { id: suitePopup }
     TestLoginRequest { id: suiteLogin }
+    TestReaderHelp { id: suiteHelp }
+    TestProxyType { id: suiteProxyType }
+    TestHideWords { id: suiteHideWords }
+    TestSettingsNew { id: suiteSettingsNew }
+    TestDownloadsActions { id: suiteDownloadsActions }
+    TestDetailExtras { id: suiteDetailExtras }
+    TestBackKey { id: suiteBackKey }
 
     Connections {
         target: Proxy
@@ -129,6 +136,10 @@ Item {
             return
         }
         pageIds = host.pageIds()
+        // 阅读器套件要往页面上注入真实点击 / 滚轮：首次进入的帮助浮层会盖住整页并
+        // 吞掉这些事件，所以整轮门禁先把它置为「不再提示」，由 reader-help 套件自己
+        // 显式置 false 去测首次进入的行为（该套件结束时同样恢复成 true）。
+        Reader.helpShown = true
         saved = {
             themeMode: Theme.mode,
             accentName: Theme.accentName,
@@ -288,9 +299,23 @@ Item {
             suitePopup.build(root)
         else if (id === "login-request")
             suiteLogin.build(root)
+        else if (id === "reader-help")
+            suiteHelp.build(root)
+        else if (id === "proxy-type")
+            suiteProxyType.build(root)
+        else if (id === "hide-words")
+            suiteHideWords.build(root)
+        else if (id === "settings-new")
+            suiteSettingsNew.build(root)
+        else if (id === "downloads-actions")
+            suiteDownloadsActions.build(root)
+        else if (id === "detail-extras")
+            suiteDetailExtras.build(root)
+        else if (id === "back-key")
+            suiteBackKey.build(root)
         else
             Regress.check(false, "未知回归套件 " + id,
-                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / detail-chapters / popup-wheel / login-request",
+                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / detail-chapters / popup-wheel / login-request / reader-help / proxy-type / hide-words / settings-new / downloads-actions / detail-extras / back-key",
                           id)
     }
 
@@ -408,7 +433,10 @@ Item {
                               "GridView + 第一行 delegate", r.ok ? "ok" : r.reason)
                 if (!r.ok)
                     return
-                var expected = Math.max(2, Math.floor(w / (r.minCellWidth + r.spacing)))
+                // 窄屏（<600dp）单列；其余宽度至少两列
+                var expected = w < 600
+                               ? 1
+                               : Math.max(2, Math.floor(w / (r.minCellWidth + r.spacing)))
                 Regress.check(r.columns === expected,
                               "[GRID] " + w + "dp 计算列数",
                               String(expected), String(r.columns))
@@ -1542,6 +1570,20 @@ Item {
         buildSuite("reader-fullscreen")
         Regress.note("== 6.10 P1-15 GIF 动图播放")
         buildSuite("reader-gif")
+        Regress.note("== 6.11 P1-18 首次进入阅读器帮助浮层")
+        buildSuite("reader-help")
+        Regress.note("== 6.12 P2-19/21 代理类型 / 自定义域名 / 节点筛选与优选")
+        buildSuite("proxy-type")
+        Regress.note("== 6.13 P2-20 屏蔽词")
+        buildSuite("hide-words")
+        Regress.note("== 6.14 P2-25 / P3-28/29/31/33/34/41/43 设置页新增项")
+        buildSuite("settings-new")
+        Regress.note("== 6.15 P2-22/23 下载项能力与格式转换队列")
+        buildSuite("downloads-actions")
+        Regress.note("== 6.16 P3-44 详情扩展信息 / P3-38 窄屏单列")
+        buildSuite("detail-extras")
+        Regress.note("== 6.17 P3-38 返回键层级")
+        buildSuite("back-key")
 
         Regress.note("== 7. 离线不可判定项（记 SKIP，不冒充通过）")
         addStep("SKIP 汇总", function() {}, function() {

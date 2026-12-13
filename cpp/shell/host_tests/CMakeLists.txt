@@ -280,6 +280,10 @@ add_executable(host_test_download
     ../tls/tls_channel.h
     ../ui/download_manager.cpp
     ../ui/download_manager.h
+    ../ui/path_template.cpp
+    ../ui/path_template.h
+    ../ui/comicinfo.cpp
+    ../ui/comicinfo.h
     ../ui/proxy_config.cpp
     ../ui/config_lock.cpp
     ../ui/config_lock.h
@@ -489,11 +493,33 @@ set(JM_VM_BASE_SOURCES
     ../ui/ui_log.h
     ../ui/ui_prefs.cpp
     ../ui/ui_prefs.h
+    # ---- P2/P3 新增模块 ----
+    ../qmlui/core/hidewords.cpp
+    ../qmlui/core/hidewords.h
+    ../ui/path_template.cpp
+    ../ui/path_template.h
+    ../ui/comicinfo.cpp
+    ../ui/comicinfo.h
+    ../ui/cache_manager.cpp
+    ../ui/cache_manager.h
+    ../ui/ua_pool.cpp
+    ../ui/ua_pool.h
+    ../ui/account_store.cpp
+    ../ui/account_store.h
+    ../ui/single_instance.cpp
+    ../ui/single_instance.h
+    ../ui/saf_picker.cpp
+    ../ui/saf_picker.h
+    ../ui/convert_queue.cpp
+    ../ui/convert_queue.h
 )
 set(JM_VM_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../ui
     ${CMAKE_CURRENT_SOURCE_DIR}/../qmlui/core
+    # vm_library.cpp 用 QZipReader（QtCore 私有头）做本地库 zip 导入
+    "${Qt6_DIR}/../../../include/QtCore/6.12.0"
+    "${Qt6_DIR}/../../../include/QtCore/6.12.0/QtCore"
 )
 
 add_executable(test_qml_viewmodels
@@ -503,6 +529,8 @@ add_executable(test_qml_viewmodels
     ../qmlui/core/vm_accountops.h
     ../qmlui/core/vm_app.cpp
     ../qmlui/core/vm_app.h
+    ../qmlui/core/vm_batchadd.cpp
+    ../qmlui/core/vm_batchadd.h
     ../qmlui/core/vm_category.cpp
     ../qmlui/core/vm_category.h
     ../qmlui/core/vm_comments.cpp
@@ -511,8 +539,16 @@ add_executable(test_qml_viewmodels
     ../qmlui/core/vm_library.h
     ../qmlui/core/vm_mycomments.cpp
     ../qmlui/core/vm_mycomments.h
+    ../qmlui/core/vm_search.cpp
+    ../qmlui/core/vm_search.h
     ../qmlui/core/vm_settings.cpp
     ../qmlui/core/vm_settings.h
+    ../qmlui/core/vm_downloads.cpp
+    ../qmlui/core/vm_downloads.h
+    ../qmlui/core/vm_detail.cpp
+    ../qmlui/core/vm_detail.h
+    ../qmlui/core/vm_proxy.cpp
+    ../qmlui/core/vm_proxy.h
 )
 target_include_directories(test_qml_viewmodels PRIVATE ${JM_VM_INCLUDE_DIRS})
 target_link_libraries(test_qml_viewmodels PRIVATE

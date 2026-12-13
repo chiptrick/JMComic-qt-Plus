@@ -235,6 +235,14 @@ void Theme::setMotionEnabled(bool on)
     emit changed();
 }
 
+void Theme::SetLowPerformance(bool on)
+{
+    if (on == lowPerformance_)
+        return;
+    lowPerformance_ = on;
+    emit changed();
+}
+
 void Theme::RefreshSystemMotion()
 {
     const bool reduced = SystemReducedMotion();

@@ -41,6 +41,17 @@ ComboBox {
         }
     }
 
+    // 外部把 optionValue 改成别的值（例如 VM 刷新后回落默认值）时同步选中项：
+    // 只在 Component.onCompleted 里同步的话，绑定值变了下拉还停在旧选项上。
+    onOptionValueChanged: {
+        for (var i = 0; i < options.length; ++i) {
+            if (options[i].value === optionValue) {
+                currentIndex = i
+                break
+            }
+        }
+    }
+
     background: Rectangle {
         radius: Theme.radiusMd
         color: control.enabled ? Theme.surface : Theme.surfaceAlt

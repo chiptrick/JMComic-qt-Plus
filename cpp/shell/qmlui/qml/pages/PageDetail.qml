@@ -17,6 +17,9 @@ Item {
     property bool selecting: false
     property var selected: ({})
 
+    // 窄屏（<600dp）单列布局：封面在上、信息在下；宽屏保持左右两栏
+    readonly property bool narrow: width < 600
+
     Component.onCompleted: {
         if (params && params.id)
             Detail.open(params.id)
@@ -40,7 +43,9 @@ Item {
             width: flick.width
             spacing: Theme.spaceMd
 
-            Row {
+            // 用 Flow 而不是 Row：窄屏下信息列整宽放不下，会自动换到封面下面一行，
+            // 不需要为两种布局各写一份。
+            Flow {
                 x: Theme.spaceMd
                 width: parent.width - Theme.spaceMd * 2
                 spacing: Theme.spaceLg
@@ -61,7 +66,8 @@ Item {
                 }
 
                 Column {
-                    width: parent.width - 120 - Theme.spaceLg
+                    width: page.narrow ? parent.width
+                                       : parent.width - 120 - Theme.spaceLg
                     spacing: Theme.spaceXs
 
                     AppText {
@@ -92,7 +98,67 @@ Item {
                         }
                     }
 
-                    Row {
+                    // 扩展信息：/album 的 likes / total_views / comment_total / price
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: Detail.likes > 0 || Detail.views > 0
+                                 || Detail.commentTotal > 0 || Detail.price > 0
+
+                        AppText {
+                            text: qsTr("点赞 %1").arg(Detail.likes)
+                            variant: "caption"
+                            tone: "dim"
+                        }
+                        AppText {
+                            text: qsTr("浏览 %1").arg(Detail.views)
+                            variant: "caption"
+                            tone: "dim"
+                        }
+                        AppText {
+                            text: qsTr("评论 %1").arg(Detail.commentTotal)
+                            variant: "caption"
+                            tone: "dim"
+                        }
+                        AppText {
+                            text: Detail.price > 0 ? qsTr("Jcoin %1").arg(Detail.price)
+                                                   : qsTr("免费")
+                            variant: "caption"
+                            tone: "dim"
+                        }
+                        AppText {
+                            text: qsTr("已购买")
+                            variant: "caption"
+                            tone: "accent"
+                            visible: Detail.purchased
+                        }
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.spaceXs
+                        visible: Detail.works.length > 0 || Detail.actors.length > 0
+
+                        Repeater {
+                            model: Detail.works
+                            delegate: AppChip {
+                                required property string modelData
+                                text: modelData
+                                onClicked: Nav.push("search", { keyword: modelData })
+                            }
+                        }
+                        Repeater {
+                            model: Detail.actors
+                            delegate: AppChip {
+                                required property string modelData
+                                text: modelData
+                                onClicked: Nav.push("search", { keyword: modelData })
+                            }
+                        }
+                    }
+
+                    Flow {
+                        width: parent.width
                         spacing: Theme.spaceSm
 
                         AppButton {
@@ -125,6 +191,21 @@ Item {
                                 page.selecting = !page.selecting
                                 page.selected = ({})
                             }
+                        }
+
+                        AppButton {
+                            text: Detail.buying ? qsTr("购买中…") : qsTr("购买")
+                            variant: "secondary"
+                            visible: Detail.price > 0 && !Detail.purchased
+                            enabled: !Detail.buying && Detail.albumId !== ""
+                            onClicked: buyConfirm.open()
+                        }
+
+                        AppButton {
+                            text: qsTr("清缓存")
+                            variant: "ghost"
+                            enabled: Detail.chapters.length > 0
+                            onClicked: cacheConfirm.open()
                         }
                     }
                 }
@@ -226,7 +307,7 @@ Item {
             }
 
 
-            Row {
+            Flow {
                 objectName: "detailActions"
                 x: Theme.spaceMd
                 width: parent.width - Theme.spaceMd * 2
@@ -391,6 +472,41 @@ Item {
         tone: "danger"
         actionText: qsTr("重试")
         onActionClicked: Detail.open(page.params.id)
+    }
+
+    // 屏蔽词命中：默认盖一层「已屏蔽」，点「仍然查看」才放行（不破坏用户的屏蔽意图）
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.bg
+        visible: Detail.hidden && !Detail.revealed
+        z: 10
+
+        EmptyState {
+            anchors.centerIn: parent
+            width: parent.width
+            iconName: "info"
+            title: qsTr("已按屏蔽词隐藏")
+            description: qsTr("这部作品命中了你设置的屏蔽词。")
+            actionText: qsTr("仍然查看")
+            onActionClicked: Detail.reveal()
+        }
+    }
+
+    ConfirmDialog {
+        id: buyConfirm
+        title: qsTr("购买本作品")
+        message: qsTr("将花费 %1 Jcoin 购买《%2》，购买后即可阅读全部章节。")
+                 .arg(Detail.price).arg(Detail.title)
+        confirmText: qsTr("购买")
+        onConfirmed: Detail.buy()
+    }
+
+    ConfirmDialog {
+        id: cacheConfirm
+        title: qsTr("清理本作品缓存")
+        message: qsTr("将删除本作品全部章节的页缓存，下次阅读时重新下载。")
+        confirmText: qsTr("清理")
+        onConfirmed: Detail.clearCache()
     }
 
     Connections {

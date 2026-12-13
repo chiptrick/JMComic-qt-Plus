@@ -20,6 +20,9 @@ Item {
     property string pendingCacheDir: ""
     property string pendingDownloadDir: ""
 
+    // 占用统计要扫盘：进入设置页时算一次，之后只有改动/清理才重算
+    Component.onCompleted: Settings.refreshCacheUsage()
+
     FolderDialog {
         id: cacheDialog
         title: qsTr("选择缓存目录")
@@ -373,6 +376,441 @@ Item {
                 }
             }
 
+            // ------------------------------------------------------ 列表外观
+            SectionHeader { width: parent.width; text: qsTr("列表外观") }
+
+            AppCard {
+                width: parent.width
+                height: listCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: listCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText { text: qsTr("封面宽度") }
+                    AppSlider {
+                        width: parent.width
+                        from: 96
+                        to: 240
+                        stepSize: 8
+                        value: Settings.coverSize
+                        unit: "dp"
+                        onEdited: function(v) { Settings.coverSize = v }
+                    }
+
+                    AppText { text: qsTr("标题行数") }
+                    Row {
+                        spacing: Theme.spaceSm
+                        Repeater {
+                            model: [
+                                { label: qsTr("隐藏"), value: 0 },
+                                { label: "1", value: 1 },
+                                { label: "2", value: 2 },
+                                { label: "3", value: 3 },
+                                { label: qsTr("不限"), value: 4 }
+                            ]
+                            delegate: AppChip {
+                                required property var modelData
+                                text: modelData.label
+                                selected: Settings.titleLines === modelData.value
+                                onClicked: Settings.titleLines = modelData.value
+                            }
+                        }
+                    }
+
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("显示分类")
+                        subtitle: qsTr("卡片上显示分类标签")
+                        AppSwitch {
+                            checked: Settings.showCategory
+                            onToggled: Settings.showCategory = checked
+                        }
+                    }
+
+                    AppText { text: qsTr("分类字号") }
+                    AppSlider {
+                        width: parent.width
+                        from: 9
+                        to: 16
+                        stepSize: 1
+                        value: Settings.categorySize
+                        unit: "px"
+                        onEdited: function(v) { Settings.categorySize = v }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 屏蔽词
+            SectionHeader { width: parent.width; text: qsTr("屏蔽词") }
+
+            AppCard {
+                width: parent.width
+                height: hideCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: hideCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText {
+                        text: qsTr("每行一个词。分类 / 标签按整体相等命中，标题按包含命中。")
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    TextArea {
+                        id: hideField
+                        Accessible.name: qsTr("屏蔽词")
+                        width: parent.width
+                        height: 120
+                        text: Settings.hideWordsText
+                        color: Theme.text
+                        font.pixelSize: Theme.fontBody
+                        wrapMode: TextArea.Wrap
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: hideField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                    }
+
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("按分类屏蔽")
+                        AppSwitch {
+                            checked: Settings.hideCategory
+                            onToggled: Settings.hideCategory = checked
+                        }
+                    }
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("按标签屏蔽")
+                        AppSwitch {
+                            checked: Settings.hideTag
+                            onToggled: Settings.hideTag = checked
+                        }
+                    }
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("按标题屏蔽")
+                        AppSwitch {
+                            checked: Settings.hideTitle
+                            onToggled: Settings.hideTitle = checked
+                        }
+                    }
+
+                    Row {
+                        spacing: Theme.spaceSm
+
+                        AppButton {
+                            text: qsTr("保存屏蔽词")
+                            onClicked: Settings.saveHideWords(hideField.text)
+                        }
+                        AppButton {
+                            text: qsTr("清空")
+                            variant: "ghost"
+                            onClicked: hideClearConfirm.open()
+                        }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 缓存管理
+            SectionHeader { width: parent.width; text: qsTr("缓存管理") }
+
+            AppCard {
+                width: parent.width
+                height: cacheCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: cacheCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText {
+                        text: qsTr("当前占用：%1（%2 个文件）")
+                              .arg(Settings.cacheUsage).arg(Settings.cacheFiles)
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppText { text: qsTr("容量上限（0 = 不限）") }
+                    AppSlider {
+                        width: parent.width
+                        from: 0
+                        to: 10240
+                        stepSize: 128
+                        value: Settings.cacheMaxMb
+                        unit: "MB"
+                        onEdited: function(v) { Settings.cacheMaxMb = v }
+                    }
+
+                    AppText { text: qsTr("保留天数（0 = 不限）") }
+                    AppSlider {
+                        width: parent.width
+                        from: 0
+                        to: 90
+                        stepSize: 1
+                        value: Settings.cacheMaxDays
+                        unit: qsTr("天")
+                        onEdited: function(v) { Settings.cacheMaxDays = v }
+                    }
+
+                    Row {
+                        spacing: Theme.spaceSm
+
+                        AppButton {
+                            text: qsTr("立即清理")
+                            variant: "secondary"
+                            onClicked: cacheCleanConfirm.open()
+                        }
+                        AppButton {
+                            text: qsTr("重新统计")
+                            variant: "ghost"
+                            onClicked: Settings.refreshCacheUsage()
+                        }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 保存路径
+            SectionHeader { width: parent.width; text: qsTr("保存路径格式") }
+
+            AppCard {
+                width: parent.width
+                height: pathCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: pathCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText {
+                        text: qsTr("可用占位符：{album} {albumId} {author} {chapter} {chapterId} {index}")
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppText { text: qsTr("目录模板") }
+                    TextField {
+                        id: dirTplField
+                        Accessible.name: qsTr("目录模板")
+                        width: parent.width
+                        height: Theme.touchMin
+                        text: Settings.savePathFormat
+                        color: Theme.text
+                        selectByMouse: true
+                        font.pixelSize: Theme.fontBody
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: dirTplField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                        onEditingFinished: {
+                            if (text !== Settings.savePathFormat)
+                                Settings.setSavePathFormat(text)
+                        }
+                    }
+
+                    AppText { text: qsTr("文件名模板") }
+                    TextField {
+                        id: fileTplField
+                        Accessible.name: qsTr("文件名模板")
+                        width: parent.width
+                        height: Theme.touchMin
+                        text: Settings.fileNameFormat
+                        color: Theme.text
+                        selectByMouse: true
+                        font.pixelSize: Theme.fontBody
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: fileTplField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                        onEditingFinished: {
+                            if (text !== Settings.fileNameFormat)
+                                Settings.setFileNameFormat(text)
+                        }
+                    }
+
+                    AppText {
+                        text: qsTr("预览：%1")
+                              .arg(Settings.previewSavePath(qsTr("作品名"), qsTr("作者名"),
+                                                            qsTr("第 1 话")))
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppButton {
+                        text: qsTr("恢复默认模板")
+                        variant: "ghost"
+                        onClicked: Settings.resetPathTemplates()
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 高级
+            SectionHeader { width: parent.width; text: qsTr("高级") }
+
+            AppCard {
+                width: parent.width
+                height: advCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: advCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText { text: qsTr("日志等级") }
+                    Row {
+                        spacing: Theme.spaceSm
+                        Repeater {
+                            model: [
+                                { label: qsTr("警告"), value: "warn" },
+                                { label: qsTr("信息"), value: "info" },
+                                { label: qsTr("调试"), value: "debug" }
+                            ]
+                            delegate: AppChip {
+                                required property var modelData
+                                text: modelData.label
+                                selected: Settings.logLevel === modelData.value
+                                onClicked: Settings.logLevel = modelData.value
+                            }
+                        }
+                    }
+                    AppText {
+                        text: qsTr("日志文件：%1").arg(Settings.logPath)
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppText { text: qsTr("UA 池") }
+                    Row {
+                        spacing: Theme.spaceSm
+                        Repeater {
+                            model: [
+                                { label: qsTr("固定"), value: "fixed" },
+                                { label: qsTr("轮询"), value: "round" },
+                                { label: qsTr("随机"), value: "random" }
+                            ]
+                            delegate: AppChip {
+                                required property var modelData
+                                text: modelData.label
+                                selected: Settings.uaMode === modelData.value
+                                onClicked: Settings.uaMode = modelData.value
+                            }
+                        }
+                    }
+                    TextArea {
+                        id: uaField
+                        Accessible.name: qsTr("UA 列表")
+                        width: parent.width
+                        height: 96
+                        text: Settings.uaPoolText
+                        color: Theme.text
+                        font.pixelSize: Theme.fontBody
+                        wrapMode: TextArea.Wrap
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: uaField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                    }
+                    AppButton {
+                        text: qsTr("保存 UA 池")
+                        onClicked: Settings.saveUaPool(uaField.text)
+                    }
+
+                    AppText { text: qsTr("更新通道") }
+                    Row {
+                        spacing: Theme.spaceSm
+                        Repeater {
+                            model: [
+                                { label: qsTr("正式"), value: "stable" },
+                                { label: qsTr("测试"), value: "beta" }
+                            ]
+                            delegate: AppChip {
+                                required property var modelData
+                                text: modelData.label
+                                selected: Settings.updateChannel === modelData.value
+                                onClicked: Settings.updateChannel = modelData.value
+                            }
+                        }
+                    }
+
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("无边框标题栏")
+                        subtitle: qsTr("重启后生效")
+                        AppSwitch {
+                            checked: Settings.frameless
+                            onToggled: Settings.frameless = checked
+                        }
+                    }
+
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("系统托盘图标")
+                        subtitle: qsTr("重启后生效")
+                        AppSwitch {
+                            checked: Settings.trayEnabled
+                            onToggled: Settings.trayEnabled = checked
+                        }
+                    }
+
+                    // Android SAF：桌面没有这个能力，整块不显示（不给点不动的按钮）
+                    Column {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: Settings.safSupported
+
+                        AppText { text: qsTr("系统目录授权（SAF）") }
+                        AppText {
+                            text: Settings.safTreeName !== ""
+                                  ? qsTr("已授权：%1").arg(Settings.safTreeName)
+                                  : qsTr("尚未授权目录")
+                            variant: "caption"
+                            tone: "dim"
+                            wrap: true
+                            width: parent.width
+                        }
+                        Row {
+                            spacing: Theme.spaceSm
+                            AppButton {
+                                text: qsTr("选择目录")
+                                variant: "secondary"
+                                onClicked: Settings.pickSafTree()
+                            }
+                            AppButton {
+                                text: qsTr("取消授权")
+                                variant: "ghost"
+                                onClicked: Settings.clearSafTree()
+                            }
+                        }
+                    }
+                }
+            }
+
             // ------------------------------------------------------ 入口
             SectionHeader { width: parent.width; text: qsTr("更多") }
 
@@ -404,6 +842,27 @@ Item {
                 }
             }
         }
+    }
+
+    ConfirmDialog {
+        id: hideClearConfirm
+        title: qsTr("清空屏蔽词")
+        message: qsTr("将清空全部屏蔽词，列表不再隐藏任何作品。")
+        confirmText: qsTr("清空")
+        danger: true
+        onConfirmed: {
+            Settings.resetHideWords()
+            hideField.text = Qt.binding(function() { return Settings.hideWordsText })
+        }
+    }
+
+    ConfirmDialog {
+        id: cacheCleanConfirm
+        title: qsTr("立即清理缓存")
+        message: qsTr("将按当前上限与保留天数删除缓存文件（最久未修改的先删），无法恢复。")
+        confirmText: qsTr("清理")
+        danger: true
+        onConfirmed: Settings.cleanCache()
     }
 
     ConfirmDialog {

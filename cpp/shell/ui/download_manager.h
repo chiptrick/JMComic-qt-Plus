@@ -40,6 +40,8 @@ struct DownloadTask {
     QString chapterId;
     QString chapterName;
     QString coverUrl;
+    QString author;       // 作品作者（写 ComicInfo.xml 用）
+    QStringList tags;     // 作品标签（写 ComicInfo.xml 用）
     QString dir;          // 落盘目录（绝对路径）
     int total = 0;        // 总页数（拿到 /chapter 后才有值）
     int done = 0;         // 已成功页数（含续传命中的）
@@ -66,13 +68,22 @@ public:
     static bool SetRoot(const QString &dir);
     static QString DefaultRoot();
 
+    // 保存路径模板（落 ui.ini）。非法模板写入失败返回 false，磁盘上的旧值不变。
+    // 默认：目录 "{album}/{chapter}"、文件名 "{index}"（与改造前逐字节一致）。
+    static QString DirTemplate();
+    static bool SetDirTemplate(const QString &tpl);
+    static QString FileTemplate();
+    static bool SetFileTemplate(const QString &tpl);
+
     // 启动时从磁盘恢复：没跑完的任务标成 Interrupted，已完成的保持 Done。
     void LoadPersisted();
 
     // 入队：一次可给多章（详情页"下载全部"）。重复入队会合并（已有任务不动）。
+    // author / tags 只用于生成 ComicInfo.xml，可为空。
     void EnqueueChapters(const QString &albumId, const QString &albumTitle,
                          const QStringList &chapterIds, const QStringList &chapterNames,
-                         const QString &coverUrl);
+                         const QString &coverUrl, const QString &author = QString(),
+                         const QStringList &tags = QStringList());
 
     // 每条任务的操作
     void Pause(const QString &key);

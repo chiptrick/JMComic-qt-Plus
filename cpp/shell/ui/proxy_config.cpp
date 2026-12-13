@@ -11,6 +11,8 @@
 #include <QDir>
 #include <QHash>
 #include <QHostAddress>
+#include <QNetworkProxy>
+#include <QNetworkProxyFactory>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
@@ -97,6 +99,14 @@ struct State {
     QStringList proxyIpLastList;
     QString region;
     int mode = 0;
+    // 代理服务器（Python HttpProxy / Sock5Proxy 拆成主机 + 端口 + 凭据）
+    QString proxyHost;
+    int proxyPort = 0;
+    QString proxyUser;
+    QString proxyPass;
+    // 自定义域名（Python HostApiDomain / HostImgDomain）
+    QString customApiDomain;
+    QString customImgDomain;
     // Python ProxySetting 三项；dohEnabled 是 C++ 侧「把 DoH 结果用于真实流量」的开关
     QString dohAddress = QString::fromLatin1(kDefaultDohAddress);
     bool dohEnabled = false;
@@ -889,6 +899,13 @@ void Load()
     S().proxyIpLastList = s.value(QStringLiteral("proxy/proxyIpLastList")).toStringList();
     S().region = s.value(QStringLiteral("proxy/region")).toString();
     S().mode = qBound(0, s.value(QStringLiteral("proxy/mode"), 0).toInt(), 3);
+    S().proxyHost = s.value(QStringLiteral("proxy/proxyHost")).toString().trimmed();
+    S().proxyPort = qBound(0, s.value(QStringLiteral("proxy/proxyPort"), 0).toInt(), 65535);
+    // 凭据走 base64：ini 里明文容易被截图/同步工具带走，也避免特殊字符被 QSettings 吃掉
+    S().proxyUser = Dec(s.value(QStringLiteral("proxy/proxyUser")).toString());
+    S().proxyPass = Dec(s.value(QStringLiteral("proxy/proxyPass")).toString());
+    S().customApiDomain = s.value(QStringLiteral("proxy/customApiDomain")).toString().trimmed();
+    S().customImgDomain = s.value(QStringLiteral("proxy/customImgDomain")).toString().trimmed();
     // Python ProxySetting 的三项配置（DohAddress / EnableEch / IsOpenHTTP3）
     S().dohAddress = s.value(QStringLiteral("proxy/dohAddress"),
                              QString::fromLatin1(kDefaultDohAddress)).toString();
@@ -967,6 +984,12 @@ void Save()
     s.setValue(QStringLiteral("proxy/proxyIpLastList"), S().proxyIpLastList);
     s.setValue(QStringLiteral("proxy/region"), S().region);
     s.setValue(QStringLiteral("proxy/mode"), S().mode);
+    s.setValue(QStringLiteral("proxy/proxyHost"), S().proxyHost);
+    s.setValue(QStringLiteral("proxy/proxyPort"), S().proxyPort);
+    s.setValue(QStringLiteral("proxy/proxyUser"), Enc(S().proxyUser));
+    s.setValue(QStringLiteral("proxy/proxyPass"), Enc(S().proxyPass));
+    s.setValue(QStringLiteral("proxy/customApiDomain"), S().customApiDomain);
+    s.setValue(QStringLiteral("proxy/customImgDomain"), S().customImgDomain);
     s.setValue(QStringLiteral("proxy/dohAddress"), S().dohAddress);
     s.setValue(QStringLiteral("proxy/dohEnabled"), S().dohEnabled);
     s.setValue(QStringLiteral("proxy/enableEch"), S().echEnabled);
@@ -1006,6 +1029,187 @@ void Save()
         DataMigrator::RollingBackup(path);   // 写成功才滚动备份
     else
         qWarning("proxy-config: 写入失败 status=%d", int(s.status()));
+}
+
+namespace {
+
+// 进程级代理工厂：QNetworkAccessManager 每次请求都会来问一次，所以改配置
+// 立刻生效，不需要重建任何 NAM。
+class JmProxyFactory : public QNetworkProxyFactory
+{
+public:
+    QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
+    {
+        switch (ProxyConfig::Mode()) {
+        case HttpProxyMode::System:
+            return QNetworkProxyFactory::systemProxyForQuery(query);
+        case HttpProxyMode::Http:
+        case HttpProxyMode::Sock5: {
+            const QString host = ProxyConfig::ProxyHost();
+            const int port = ProxyConfig::ProxyPort();
+            if (host.isEmpty() || port <= 0)
+                return {QNetworkProxy(QNetworkProxy::NoProxy)};
+            QNetworkProxy p(ProxyConfig::Mode() == HttpProxyMode::Sock5
+                                ? QNetworkProxy::Socks5Proxy
+                                : QNetworkProxy::HttpProxy,
+                            host, quint16(port), ProxyConfig::ProxyUser(),
+                            ProxyConfig::ProxyPass());
+            return {p};
+        }
+        case HttpProxyMode::None:
+        default:
+            return {QNetworkProxy(QNetworkProxy::NoProxy)};
+        }
+    }
+};
+
+QString NormalizeBase(const QString &domain, const QString &fallback)
+{
+    QString host = domain.trimmed();
+    while (host.startsWith(QLatin1Char('/')))
+        host.remove(0, 1);
+    while (host.endsWith(QLatin1Char('/')))
+        host.chop(1);
+    if (host.isEmpty())
+        return fallback;
+    if (host.startsWith(QLatin1String("http://")) || host.startsWith(QLatin1String("https://")))
+        return host;
+    return QStringLiteral("https://") + host;
+}
+
+}  // namespace
+
+QString ProxyHost() { Load(); return S().proxyHost; }
+void SetProxyHost(const QString &host) { Load(); S().proxyHost = host.trimmed(); }
+int ProxyPort() { Load(); return S().proxyPort; }
+void SetProxyPort(int port) { Load(); S().proxyPort = qBound(0, port, 65535); }
+QString ProxyUser() { Load(); return S().proxyUser; }
+void SetProxyUser(const QString &user) { Load(); S().proxyUser = user; }
+QString ProxyPass() { Load(); return S().proxyPass; }
+void SetProxyPass(const QString &pass) { Load(); S().proxyPass = pass; }
+
+QString ProxySummary()
+{
+    Load();
+    switch (Mode()) {
+    case HttpProxyMode::System:
+        return QStringLiteral("系统代理");
+    case HttpProxyMode::Http:
+        return QStringLiteral("HTTP %1:%2").arg(S().proxyHost).arg(S().proxyPort);
+    case HttpProxyMode::Sock5:
+        return QStringLiteral("Socks5 %1:%2").arg(S().proxyHost).arg(S().proxyPort);
+    case HttpProxyMode::None:
+    default:
+        return QStringLiteral("直连");
+    }
+}
+
+void ApplyNetworkProxy()
+{
+    // 工厂的所有权交给 Qt（setApplicationProxyFactory 会 delete 旧工厂），
+    // 所以：堆分配 + **整个进程只装一次**。重复安装同一个指针会被 Qt 先 delete
+    // 再赋值，之后每个请求都跑在已释放的对象上（实测直接崩）。
+    // 工厂每次查询都重新读 ProxyConfig，因此改配置不需要重新安装。
+    static bool installed = false;
+    if (installed)
+        return;
+    installed = true;
+    QNetworkProxyFactory::setApplicationProxyFactory(new JmProxyFactory);
+}
+
+QString CustomApiDomain() { Load(); return S().customApiDomain; }
+void SetCustomApiDomain(const QString &domain)
+{
+    Load();
+    S().customApiDomain = domain.trimmed();
+}
+QString CustomImgDomain() { Load(); return S().customImgDomain; }
+void SetCustomImgDomain(const QString &domain)
+{
+    Load();
+    S().customImgDomain = domain.trimmed();
+}
+
+QString EffectiveApiBase(int index)
+{
+    Load();
+    return NormalizeBase(S().customApiDomain, LineAt(index).apiBase);
+}
+
+QString EffectiveImgBase(int index)
+{
+    Load();
+    return NormalizeBase(S().customImgDomain, LineAt(index).imgBase);
+}
+
+QVector<NodeResult> FilterByRegion(const QVector<NodeResult> &nodes, const QString &region)
+{
+    const QString want = region.trimmed();
+    if (want.isEmpty())
+        return nodes;
+    QVector<NodeResult> out;
+    for (const NodeResult &r : nodes) {
+        const QString shortName = RegionCode::ShortName(r.country);
+        if (shortName.compare(want, Qt::CaseInsensitive) == 0
+            || r.country.contains(want, Qt::CaseInsensitive))
+            out.append(r);
+    }
+    return out;
+}
+
+QVector<NodeResult> FilterByAsn(const QVector<NodeResult> &nodes, const QString &asn)
+{
+    const QString want = asn.trimmed();
+    if (want.isEmpty())
+        return nodes;
+    QVector<NodeResult> out;
+    for (const NodeResult &r : nodes) {
+        if (r.asn.trimmed().compare(want, Qt::CaseInsensitive) == 0)
+            out.append(r);
+    }
+    return out;
+}
+
+QStringList AsnList(const QVector<NodeResult> &nodes)
+{
+    QStringList out;
+    QSet<QString> seen;
+    for (const NodeResult &r : nodes) {
+        const QString a = r.asn.trimmed();
+        if (a.isEmpty() || seen.contains(a))
+            continue;
+        seen.insert(a);
+        out << a;
+    }
+    out.sort();
+    return out;
+}
+
+QVector<NodeResult> PickTop(const QVector<NodeResult> &nodes, int n, NodeSortMode mode)
+{
+    if (n <= 0 || nodes.isEmpty())
+        return {};
+    QVector<NodeResult> sorted = nodes;
+    SortResults(sorted, QString(), mode);
+    if (n < sorted.size())
+        sorted.resize(n);
+    return sorted;
+}
+
+int KeepBestNodes(int n)
+{
+    Load();
+    const QVector<NodeResult> all = Results();
+    if (all.isEmpty() || n <= 0)
+        return 0;
+    const QVector<NodeResult> top = PickTop(all, n, NodeSortMode::Smart);
+    QStringList ips;
+    for (const NodeResult &r : top)
+        ips << r.ip;
+    SetResults(top);
+    SetProxyIpLastList(ips);
+    Save();
+    return top.size();
 }
 
 }  // namespace ProxyConfig

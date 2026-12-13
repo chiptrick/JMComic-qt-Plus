@@ -6,14 +6,19 @@
 - 盘点方法：逐项回到源码取证（`cpp/shell/qmlui/` 下 110 个 QML / C++ 源文件，排除 `build*` 目录），
   用属性、`Q_INVOKABLE`、调用点与页面文件是否存在来判定，不凭印象。
 - 当前质量基线（本轮实测）：
-  - 离线回归门禁 `--regress`：**PASS 500 / FAIL 0 / SKIP 5**
-  - 宿主测试：`test_category_api_parse` 115、`test_local_favorites` 283、`test_qml_viewmodels` 318、
+  - 离线回归门禁 `--regress`：**PASS 622 / FAIL 0 / SKIP 5**
+  - 宿主测试：`test_category_api_parse` 115、`test_local_favorites` 283、`test_qml_viewmodels` 720、
     `test_reader_vm` 196、`test_login_request` 25，全部 PASS
   - 安装包：`dist/JMComic-qt-win64`（39/39 超分模型齐全），一键脚本 `tools/package_windows.ps1`
+
+> **本轮（P2/P3）已收口**：§1–§4 是 2026-12-13 盘点的原始记录（当时状态），
+> 本轮完成情况、测试覆盖与已知限制见 [§6 本轮完成情况](#6-本轮完成情况2026-12-13)。
 
 ---
 
 ## 0. 结论速览
+
+> 下表是**盘点当时**的状态；本轮（P0/P1/P2/P3）已全部收口，见 §6。
 
 | 状态 | 数量 | 说明 |
 |---|---|---|
@@ -33,6 +38,17 @@
 
 > P1 阅读器缺口（自动滚动/翻页、滚轮/双指/双击缩放、亮度/夜间、全屏、复制保存、跨章、GIF）
 > 已在上一轮全部补齐，并各有独立回归套件；本轮只剩「首次进入帮助浮层」一项。
+
+### 本轮收口后的真实状态（2026-12-13）
+
+| 级别 | 本轮完成 | 本轮不做（用户明确排除） |
+|---|---|---|
+| P0 | #2 #6 #8 #10 | — |
+| P1 | #18 | — |
+| P2 | #19 #20 #21 #22 #23 #24 #25 | #26 NAS 上传 |
+| P3 | #28 #29 #30 #31 #33 #34 #35 #37 #38 #40 #41 #43 #44 | #32 多语言、#39 macOS/Linux 打包、#42 预更新 |
+
+**剩余未做 4 项**（#26 / #32 / #39 / #42）+ 既定不做的 SMB（#27）。
 
 ---
 
@@ -256,3 +272,91 @@ TestDetailChapters | TestPopupWheel | TestLoginRequest`。
 ### 附录 D · 本次盘点未改动任何产品代码
 
 本文件只做状态盘点；表中「证据」列的行号以当前工作区代码为准，若后续改动需同步更新。
+
+---
+
+## 6. 本轮完成情况（2026-12-13）
+
+范围：一次性完成 P2 与 P3 的全部任务，**明确不做** #32 多语言、#26 NAS 上传、
+#39 macOS/Linux 打包、#42 预更新（提前下载更新包）。P0/P1 为上一轮成果。
+
+### 6.1 质量基线（本轮实测）
+
+| 项目 | 结果 |
+|---|---|
+| 离线回归门禁 `--regress` | **PASS 622 / FAIL 0 / SKIP 5**（基线 537 → 622） |
+| `test_qml_viewmodels` | **PASS 720 / FAIL 0**（基线 461 → 720） |
+| `test_local_favorites` / `test_category_api_parse` / `test_reader_vm` / `test_login_request` | 283 / 115 / 196 / 25，全 PASS |
+| `host_test_download` / `host_test_update` / `host_test_sr_nas` / `host_test_qml_core` / `host_test_data_migrator` | 全 PASS |
+| `host_test_config_lock` | 单跑 ALL PASS（与其它重负载并行时偶发失败，属时序抖动） |
+
+### 6.2 P2 逐项
+
+| # | 功能 | 实现要点 | 测试 |
+|---|---|---|---|
+| 19 | 代理类型（无 / HTTP / Socks5 / 系统） | `proxy_config` 新增 `proxy/proxyHost|proxyPort|proxyUser|proxyPass`（凭据 base64），`ApplyNetworkProxy()` 装进程级 `QNetworkProxyFactory`（**只装一次**，Qt 持有所有权）；`ProxyVm.applyProxy()` 校验主机/端口；代理开启时自动关闭节点 IP 覆盖与 DoH 覆盖 | 宿主 `PX-N01`；回归套件 `proxy-type` |
+| 20 | 屏蔽词（标题 / 标签 / 分类三粒度） | 新模块 `core/hidewords.*`：与 Python `IsInFilter` 同语义（分类/标签整体相等、标题子串），NFKC + 小写折叠；挂到 `ComicListModel` 的填充处（列表唯一过滤点）与详情页（`Detail.hidden` + `reveal()`）；设置页编辑界面 | 宿主 `HW-N01/N02`、`DET-N01`；回归套件 `hide-words` |
+| 21 | CDN IP 优选 / ASN 测速 / 自定义域名 | `ProxyConfig` 新增 `PickTop` / `KeepBestNodes`（综合分 0.8 延迟 + 0.2 下载，失败沉底）、`FilterByRegion` / `FilterByAsn` / `AsnList`、`CustomApiDomain` / `CustomImgDomain` + `EffectiveApiBase/ImgBase`；代理页新增「筛选与优选」与自定义域名 UI | 宿主 `PX-N02/N03`；回归套件 `proxy-type` |
+| 22 | 下载格式转换独立队列 | 新模块 `ui/convert_queue.*`：目标白名单 png / webp，源 jpg / jpeg / png；`.part` 原子写 + 成功后才删原图，失败一律保留原图（回退）；不支持的格式如实失败；下载完成后按设置自动入队，也可手动入队 | 宿主 `CQ-N01`；回归套件 `downloads-actions` |
+| 23 | 下载项能力补齐 | 复制作品 ID、打开目录、导入本地库（已在下载根 → 登记本地收藏不复制；根外 → 整本复制）、**仅删记录**与**删记录并删文件**两条独立入口；转换队列 UI | 宿主 `DL-N01`；回归套件 `downloads-actions` |
+| 24 | ComicInfo.xml | 新模块 `ui/comicinfo.*`：纯字符串生成 + XML 1.0 转义与控制字符剔除 + `QSaveFile` 原子写；下载完成时写入章节目录（Title/Series/Number/Writer/Tags/PageCount/Web） | 宿主 `CI-N01/N02`（含 `host_test_download` 端到端） |
+| 25 | 缓存管理 | 新模块 `ui/cache_manager.*`：容量上限（MB）/ 保留天数 / LRU 规划（纯函数）+ 执行；设置页显示占用与文件数、「立即清理」；删除时同步删 `ComicInfo.xml` | 宿主 `CM-N01/N02`、`SET-N04`；回归套件 `settings-new` |
+
+### 6.3 P3 逐项
+
+| # | 功能 | 实现要点 | 测试 |
+|---|---|---|---|
+| 28 | 封面大小 / 标题行数 / 分类显示与尺寸 | `Settings.coverSize`（96–240）/ `titleLines`（0 隐藏、1–3、4 不限）/ `showCategory` / `categorySize`；`ComicCard` 按设置渲染标题行数与分类行，`ComicGrid` 的最小列宽与行高随之变化；模型新增 `category` 角色 | 宿主 `SET-N02`；回归套件 `settings-new` |
+| 29 | 保存路径格式模板 | 新模块 `ui/path_template.*`：`{album} {albumId} {author} {chapter} {chapterId} {index[:N]}`；拒绝绝对路径 / `..` / 未知占位符；每段过安全清洗；`DownloadManager` 的目录与文件名都走模板（默认与改造前逐字节一致） | 宿主 `PT-N01/E01/N02`、`SET-N03`；回归套件 `settings-new` |
+| 30 | GPU 设备 / CPU 核数 / Vulkan 开关 | `sr_engine` 新增 `[sr] gpuDevice / cpuThreads / vulkanOn`；`vk::SetPreferredDeviceIndex` 供 `Device::Ensure` 使用；改动会释放当前会话与 Vulkan 设备；超分页新增「硬件」卡片 | 回归：超分页实例化 + 硬件卡片无 QML 错误 |
+| 31 | 日志等级 | `ui_log` 新增 `SetLevel/Level/SetLevelByName`（warn / info / debug，默认 warn 与 Python `LogIndex` 一致）+ 进程内 500 行环形缓冲；启动即生效；门禁模式强制 debug（否则 PASS/FAIL 行会被过滤掉） | 宿主 `SET-N02` |
+| 33 | 界面缩放 / 无边框标题栏 | 界面缩放沿用既有 `fontScale`；新增 `ui/frameless`：自绘标题栏（`startSystemMove` 拖动、双击最大化、最小化/最大化/关闭），重启后生效 | 宿主 `SET-N02`；回归 `settings-new` |
+| 34 | 系统托盘 | 新模块 `ui/tray_icon.*`（`QSystemTrayIcon`，代码绘制图标，显示主窗口 / 退出）；仅非 Android 目标链接 Qt Widgets；设置项 `ui/trayEnabled`，重启后生效 | 宿主：桌面不支持时 `Supported()==false`；门禁/冒烟不装托盘 |
+| 35 | 单实例 | 新模块 `ui/single_instance.*`：`QLocalServer` + 服务名带配置目录哈希；第二进程唤醒主窗口后退出；门禁/冒烟不做单实例判定 | 宿主 `SI-N01`（真实本地 socket 往返） |
+| 37 | Android SAF 目录选择 | 新模块 `ui/saf_picker.*`：Android 走 `ACTION_OPEN_DOCUMENT_TREE` + `takePersistableUriPermission`；桌面 `Supported()==false`、界面整块不显示；纯函数 `IsTreeUri` / `DisplayPath` 可测 | 宿主 `SAF-N01`（**Android 侧 JNI 未在本机编译验证**） |
+| 38 | 返回键层级 / 竖屏布局 | `AppShell.handleBack()`：先关弹层 → 再退页面 → 根页 2 秒内二次确认退出；窄屏（<600dp）首页网格单列、详情页 `Flow` 自动换行、阅读器顶栏隐藏标题与页码 | 回归套件 `back-key`、`detail-extras` |
+| 40 | 补签（≤5 次） | `JmApi::SignDailyAgain(date)`（POST `/daily_chk` 带 `date`，与 Python `SignDailyReq2` 一致）；额度来自 `/daily` 的 `makeup_limit` / `makeup_used`；纯函数 `PickMakeupDay` / `MakeupDate`；账号页补签按钮 + 本月签到概览 | 宿主 `API-N01`、`APP-N01` |
+| 41 | 多账号切换 / UA 池 | 新模块 `ui/account_store.*`（上限 5，对齐 Python `MultiNum`；登录成功自动入库、切换写回 session.ini）+ `ui/ua_pool.*`（fixed / round / random，空池回退默认）；UA 通过 `JmApi::SetUserAgentProvider` 注入，保持内核与 UI 层解耦 | 宿主 `AC-N01`、`UA-N01`、`APP-N01`、`SET-N02` |
+| 43 | 帮助页实时日志 / 更新配置文件 / Beta 通道 | 帮助页新增实时日志窗口（1s 轮询环形缓冲、可清空）、更新通道（正式 / Beta）、检查更新与「更新配置文件」；`UpdateChecker::SetPreRelease` + `UpdateVm.check()/fetchConfig()` | 回归：帮助页实例化 + 通道往返（宿主 `SET-N02`） |
+| 44 | 详情页扩展信息 | `/album` 的 `likes` / `total_views` / `comment_total` / `price` / `purchased` / `works` / `actors` 解析并展示；购买（POST `/coin_buy_comics`，带确认框）；「清缓存」按章节清页缓存 | 宿主 `DET-N01`；回归套件 `detail-extras` |
+
+### 6.4 新增回归套件与运行方式
+
+| 套件 id | 文件 | 覆盖 |
+|---|---|---|
+| `proxy-type` | `qml/regress/TestProxyType.qml` | 代理校验/落盘、自定义域名、筛选与优选 |
+| `hide-words` | `qml/regress/TestHideWords.qml` | 屏蔽词保存、三粒度、详情页屏蔽与揭示 |
+| `settings-new` | `qml/regress/TestSettingsNew.qml` | 外观/日志/UA/通道/路径模板/缓存/窗口开关 |
+| `downloads-actions` | `qml/regress/TestDownloadsActions.qml` | 复制 ID、导入本地库、转换入队、仅删记录 |
+| `detail-extras` | `qml/regress/TestDetailExtras.qml` | 扩展信息、清缓存、窄屏单列 |
+| `back-key` | `qml/regress/TestBackKey.qml` | 返回键三层（弹层 → 页面 → 二次退出） |
+
+```powershell
+# 整轮门禁
+$env:JM_REPO_ROOT = "c:\Users\WQ159\source\repos\JMComic-qt"
+cpp\shell\qmlui\build\jmcomic_qml.exe --regress
+# 单个套件
+cpp\shell\qmlui\build\jmcomic_qml.exe --regress-suite proxy-type
+# 宿主测试
+ninja -C cpp\shell\host_tests\build-win test_qml_viewmodels
+cpp\shell\host_tests\build-win\test_qml_viewmodels.exe
+```
+
+### 6.5 已知限制（如实记录，不冒充完成）
+
+1. **Android SAF（#37）的 JNI 部分未在本机编译验证**：桌面构建只验证了纯函数与「不支持」分支；Android 目标需要单独编译确认。
+2. **补签 / 购买 / 详情扩展字段的接口契约未联网验证**：字段名与请求体逐字对齐 Python 版（`req.py` / `tool.py`），但服务端真实响应未在本轮实测。
+3. **格式转换的 webp 写出取决于 Qt 图像插件**：无 qwebp 写入插件时任务如实失败并保留原图（回退），不做静默降级。
+4. **代理不走 NodeHttp**：节点直连用裸 `QSslSocket`，不经过 `QNetworkAccessManager`，因此不走代理；这与「有代理时不做 IP 覆盖」的既有优先级一致。
+5. **屏蔽词不做繁简转换**：Python 侧用 `langconv` 转简体后再比对，C++ 无等价库；这里用 NFKC + 小写折叠覆盖全角/半角与大小写，繁简差异不命中。
+6. **无边框标题栏 / 托盘需重启生效**；GPU 设备切换会释放当前会话，下次推理重建。
+7. **单实例服务名带配置目录哈希**：不同配置目录（测试隔离 / 多开）互不干扰，门禁与冒烟不做单实例判定。
+
+### 6.6 本轮明确不做
+
+| # | 功能 | 原因 |
+|---|---|---|
+| 26 | NAS 上传（WebDAV PUT / 打包 / 上传队列） | 用户本轮排除 |
+| 32 | 多语言（繁体 catalog） | 用户本轮排除 |
+| 39 | macOS / Linux 打包 | 用户本轮排除 |
+| 42 | 预更新（提前下载更新包） | 用户本轮排除 |

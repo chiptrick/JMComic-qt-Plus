@@ -100,7 +100,17 @@ void ProxyVm::Rebuild()
     nodes_.clear();
     const QString sel = ProxyConfig::SelectedIp();
     const QVector<NodeResult> all = ProxyConfig::Results();
-    for (const NodeResult &n : all) {
+    nodeTotal_ = all.size();
+    regions_ = ProxyConfig::RegionNames(all);
+    asns_ = ProxyConfig::AsnList(all);
+    // 地区 / ASN 筛选只影响展示：测速结果与选中节点都原样保留，
+    // 否则用户一筛就把自己选中的节点筛没了。
+    QVector<NodeResult> shown = all;
+    if (!regionFilter_.isEmpty())
+        shown = ProxyConfig::FilterByRegion(shown, regionFilter_);
+    if (!asnFilter_.isEmpty())
+        shown = ProxyConfig::FilterByAsn(shown, asnFilter_);
+    for (const NodeResult &n : shown) {
         nodes_.append(QVariantMap{
             {QStringLiteral("ip"), n.ip},
             {QStringLiteral("name"), n.name},
@@ -127,6 +137,14 @@ bool ProxyVm::http3Enabled() const { return ProxyConfig::Http3Enabled(); }
 bool ProxyVm::dohEnabled() const { return ProxyConfig::DohEnabled(); }
 QString ProxyVm::dohAddress() const { return ProxyConfig::DohAddress(); }
 int ProxyVm::speedThreads() const { return ProxyConfig::SpeedThreads(); }
+int ProxyVm::proxyMode() const { return int(ProxyConfig::Mode()); }
+QString ProxyVm::proxyHost() const { return ProxyConfig::ProxyHost(); }
+int ProxyVm::proxyPort() const { return ProxyConfig::ProxyPort(); }
+QString ProxyVm::proxyUser() const { return ProxyConfig::ProxyUser(); }
+QString ProxyVm::proxyPass() const { return ProxyConfig::ProxyPass(); }
+QString ProxyVm::proxySummary() const { return ProxyConfig::ProxySummary(); }
+QString ProxyVm::customApiDomain() const { return ProxyConfig::CustomApiDomain(); }
+QString ProxyVm::customImgDomain() const { return ProxyConfig::CustomImgDomain(); }
 
 void ProxyVm::setApiLine(int index)
 {
@@ -267,4 +285,92 @@ bool ProxyVm::applyCustomIps(const QString &text)
     emit toast(QStringLiteral("自定义节点已保存（%1 个）").arg(parts.size()),
                QStringLiteral("success"));
     return true;
+}
+
+bool ProxyVm::applyProxy(int mode, const QString &host, int port, const QString &user,
+                         const QString &pass)
+{
+    if (mode < 0 || mode > 3) {
+        emit toast(QStringLiteral("代理类型无效"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString h = host.trimmed();
+    // HTTP / Socks5 必须真的给得出代理服务器，否则「选了类型但没生效」，
+    // 用户会以为软件坏了。
+    if ((mode == 1 || mode == 2) && (h.isEmpty() || port <= 0 || port > 65535)) {
+        emit toast(QStringLiteral("请填写代理主机与端口（1-65535）"), QStringLiteral("danger"));
+        return false;
+    }
+    ProxyConfig::SetMode(mode);
+    ProxyConfig::SetProxyHost(h);
+    ProxyConfig::SetProxyPort(port);
+    ProxyConfig::SetProxyUser(user.trimmed());
+    ProxyConfig::SetProxyPass(pass);
+    ProxyConfig::Save();
+    AppContext::I().ApplyProxySettings();
+    Rebuild();
+    emit toast(QStringLiteral("代理已更新：%1").arg(ProxyConfig::ProxySummary()),
+               QStringLiteral("success"));
+    return true;
+}
+
+bool ProxyVm::applyCustomDomains(const QString &api, const QString &img)
+{
+    const QString a = api.trimmed();
+    const QString i = img.trimmed();
+    // 只接受「域名或带 scheme 的域名」：带路径/空格/协议外的怪东西一律拒绝，
+    // 避免把请求引到构造出来的奇怪 URL 上。
+    static const QRegularExpression ok(
+        QStringLiteral("^(https?://)?[A-Za-z0-9._\\-]+(:\\d+)?$"));
+    if (!a.isEmpty() && !ok.match(a).hasMatch()) {
+        emit toast(QStringLiteral("接口域名格式不对：%1").arg(a), QStringLiteral("danger"));
+        return false;
+    }
+    if (!i.isEmpty() && !ok.match(i).hasMatch()) {
+        emit toast(QStringLiteral("图床域名格式不对：%1").arg(i), QStringLiteral("danger"));
+        return false;
+    }
+    ProxyConfig::SetCustomApiDomain(a);
+    ProxyConfig::SetCustomImgDomain(i);
+    ProxyConfig::Save();
+    AppContext::I().ApplyProxySettings();
+    Rebuild();
+    emit toast(a.isEmpty() && i.isEmpty()
+                   ? QStringLiteral("已恢复线路域名")
+                   : QStringLiteral("自定义域名已生效"),
+               QStringLiteral("success"));
+    return true;
+}
+
+void ProxyVm::setRegionFilter(const QString &region)
+{
+    const QString r = region.trimmed();
+    if (r == regionFilter_)
+        return;
+    regionFilter_ = r;
+    Rebuild();
+}
+
+void ProxyVm::setAsnFilter(const QString &asn)
+{
+    const QString a = asn.trimmed();
+    if (a == asnFilter_)
+        return;
+    asnFilter_ = a;
+    Rebuild();
+}
+
+int ProxyVm::keepBest(int n)
+{
+    const int kept = ProxyConfig::KeepBestNodes(n);
+    if (kept <= 0) {
+        emit toast(QStringLiteral("没有可优选的节点（先跑一次节点测速）"), QStringLiteral("text"));
+        return 0;
+    }
+    // 优选后原来的筛选条件可能把全部节点都筛掉：一并清掉，避免界面突然空了
+    regionFilter_.clear();
+    asnFilter_.clear();
+    Rebuild();
+    emit toast(QStringLiteral("已保留综合分最好的 %1 个节点").arg(kept), QStringLiteral("success"));
+    return kept;
 }

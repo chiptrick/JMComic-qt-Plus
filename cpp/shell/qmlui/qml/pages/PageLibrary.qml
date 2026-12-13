@@ -10,6 +10,7 @@
 // 收藏夹**重命名没有入口**：Python 版没有对应接口。
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import JmUi
 
 Item {
@@ -22,6 +23,14 @@ Item {
     property int tab: 0
     readonly property var tabTitles: [qsTr("收藏"), qsTr("本地"), qsTr("观看记录"),
                                        qsTr("本地收藏"), qsTr("历史")]
+
+    // Qt 在 Android 上没有目录 / 文件选择器：不给点不动的按钮，改成手填路径
+    readonly property bool noFilePicker: Qt.platform.os === "android"
+
+    // 本地收藏的多选模式（批量移动 / 批量移除）
+    property bool localSelecting: false
+    property var localSelected: ({})
+    readonly property int localSelectedCount: Object.keys(localSelected).length
 
     // 收藏夹选项：「全部」由界面补，folder_id 传 "0"（与 Python GetFavoritesReq2 一致）
     readonly property var folderItems: {
@@ -45,6 +54,19 @@ Item {
     property string localDeleteTargetName: ""
     property string localMoveTargetId: ""
 
+    FolderDialog {
+        id: importDirDialog
+        title: qsTr("选择要导入的目录")
+        onAccepted: Library.importDir(Library.urlToPath(selectedFolder.toString()))
+    }
+
+    FileDialog {
+        id: importZipDialog
+        title: qsTr("选择要导入的 zip")
+        nameFilters: [qsTr("漫画压缩包 (*.zip *.cbz)")]
+        onAccepted: Library.importZip(Library.urlToPath(selectedFile.toString()))
+    }
+
     Component.onCompleted: {
         Library.reloadLocal()
         if (App.loggedIn) {
@@ -58,13 +80,18 @@ Item {
             Library.loadFavorites()
         if (tab === 2 && App.loggedIn && Library.watchList.count === 0)
             Library.loadWatchList()
+        if (tab !== 3) {
+            page.localSelecting = false
+            page.localSelected = ({})
+        }
     }
     Column {
         anchors.fill: parent
         anchors.margins: Theme.spaceMd
         spacing: Theme.spaceMd
 
-        Row {
+        Flow {
+            width: parent.width
             spacing: Theme.spaceSm
             Repeater {
                 model: page.tabTitles
@@ -215,41 +242,130 @@ Item {
                 enabled: Theme.motionEnabled
                 NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
             }
-            EmptyState {
-                anchors.centerIn: parent
+
+            // 导入区：目录 / zip / 拖放。没有选择器的平台改用手填路径。
+            Column {
+                id: importCol
                 width: parent.width
-                opacity: Library.local.length === 0 ? 1 : 0
-                visible: opacity > 0
-                Behavior on opacity {
-                    enabled: Theme.motionEnabled
-                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                spacing: Theme.spaceSm
+
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+
+                    AppButton {
+                        text: qsTr("导入目录")
+                        iconName: "folder"
+                        variant: "secondary"
+                        visible: !page.noFilePicker
+                        onClicked: importDirDialog.open()
+                    }
+                    AppButton {
+                        text: qsTr("导入 zip")
+                        iconName: "plus"
+                        variant: "secondary"
+                        visible: !page.noFilePicker
+                        onClicked: importZipDialog.open()
+                    }
+                    AppButton {
+                        text: qsTr("重新扫描")
+                        variant: "ghost"
+                        onClicked: Library.reloadLocal()
+                    }
                 }
-                iconName: "folder"
-                title: qsTr("没有已下载的作品")
-                description: qsTr("在作品详情页点「下载」后会出现在这里。")
+
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+                    visible: page.noFilePicker
+
+                    TextField {
+                        id: importPathField
+                        Accessible.name: qsTr("导入路径")
+                        width: parent.width - importPathBtn.width - Theme.spaceSm
+                        height: Theme.touchMin
+                        placeholderText: qsTr("本地目录或 zip 的完整路径")
+                        color: Theme.text
+                        font.pixelSize: Theme.fontBody
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: importPathField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                        onAccepted: page.importFromField()
+                    }
+
+                    AppButton {
+                        id: importPathBtn
+                        text: qsTr("导入")
+                        enabled: importPathField.text.trim() !== ""
+                        onClicked: page.importFromField()
+                    }
+                }
+
+                AppText {
+                    width: parent.width
+                    text: qsTr("也可以把目录或 zip 直接拖到这里。")
+                    variant: "caption"
+                    tone: "faint"
+                    wrap: true
+                    visible: !page.noFilePicker
+                }
             }
 
-            ListView {
-                id: localList
-                anchors.fill: parent
-                opacity: Library.local.length > 0 ? 1 : 0
-                visible: opacity > 0
-                Behavior on opacity {
-                    enabled: Theme.motionEnabled
-                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
-                }
-                model: Library.local
-                clip: true
-                spacing: Theme.spaceXs
+            Item {
+                id: localBox
+                width: parent.width
+                height: parent.height - importCol.height - Theme.spaceSm
+                anchors.top: importCol.bottom
+                anchors.topMargin: Theme.spaceSm
 
-                delegate: AppListRow {
-                    required property var modelData
-                    width: ListView.view.width
+                EmptyState {
+                    anchors.centerIn: parent
+                    width: parent.width
+                    opacity: Library.local.length === 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
                     iconName: "folder"
-                    title: modelData.title
-                    subtitle: qsTr("%1 话").arg(modelData.chapters.length)
-                    clickable: true
-                    onClicked: page.openLocalAlbum(modelData)
+                    title: qsTr("没有已下载的作品")
+                    description: qsTr("在作品详情页点「下载」后会出现在这里；也可以用上面的入口导入。")
+                }
+
+                ListView {
+                    id: localList
+                    anchors.fill: parent
+                    opacity: Library.local.length > 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
+                    model: Library.local
+                    clip: true
+                    spacing: Theme.spaceXs
+
+                    delegate: AppListRow {
+                        required property var modelData
+                        width: ListView.view.width
+                        iconName: "folder"
+                        title: modelData.title
+                        subtitle: qsTr("%1 话").arg(modelData.chapters.length)
+                        clickable: true
+                        onClicked: page.openLocalAlbum(modelData)
+                    }
+                }
+            }
+
+            // 拖放导入：drop.urls 是 file:// URL 列表，交给 Library 逐个判断目录 / zip
+            DropArea {
+                anchors.fill: parent
+                onDropped: function(drop) {
+                    if (drop.hasUrls)
+                        Library.importPaths(drop.urls.map(function(u) { return u.toString() }))
                 }
             }
         }
@@ -365,6 +481,36 @@ Item {
                     }
                 }
 
+                // 多选模式：批量移动 / 批量移出（单条操作仍然保留在每一行上）
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+                    visible: Library.localFavorites.length > 0
+
+                    AppButton {
+                        text: page.localSelecting ? qsTr("取消选择") : qsTr("选择")
+                        variant: "ghost"
+                        onClicked: {
+                            page.localSelecting = !page.localSelecting
+                            page.localSelected = ({})
+                        }
+                    }
+                    AppButton {
+                        text: qsTr("移动所选（%1）").arg(page.localSelectedCount)
+                        variant: "secondary"
+                        visible: page.localSelecting
+                        enabled: page.localSelectedCount > 0
+                        onClicked: localBatchMoveSheet.open()
+                    }
+                    AppButton {
+                        text: qsTr("移出所选（%1）").arg(page.localSelectedCount)
+                        variant: "danger"
+                        visible: page.localSelecting
+                        enabled: page.localSelectedCount > 0
+                        onClicked: localBatchRemoveConfirm.open()
+                    }
+                }
+
                 Item {
                     width: parent.width
                     height: parent.height - y
@@ -400,16 +546,31 @@ Item {
                         delegate: AppListRow {
                             required property var modelData
                             width: ListView.view.width
-                            iconName: "bookmark"
+                            readonly property bool isSelected: page.localSelected[modelData.id] === true
+                            iconName: page.localSelecting
+                                      ? (isSelected ? "check" : "plus")
+                                      : "bookmark"
                             title: modelData.title !== "" ? modelData.title
                                                           : qsTr("作品 %1").arg(modelData.id)
                             subtitle: modelData.author
                             clickable: true
-                            onClicked: Nav.push("detail", { id: modelData.id })
+                            onClicked: {
+                                if (page.localSelecting) {
+                                    var s = page.localSelected
+                                    if (s[modelData.id])
+                                        delete s[modelData.id]
+                                    else
+                                        s[modelData.id] = true
+                                    page.localSelected = s
+                                } else {
+                                    Nav.push("detail", { id: modelData.id })
+                                }
+                            }
 
                             AppIconButton {
                                 iconName: "folder"
                                 accessibleName: qsTr("移动到收藏夹")
+                                visible: !page.localSelecting
                                 onClicked: {
                                     page.localMoveTargetId = modelData.id
                                     localMoveSheet.open()
@@ -420,6 +581,7 @@ Item {
                                 iconName: "trash"
                                 accessibleName: qsTr("移出本地收藏")
                                 iconColor: Theme.danger
+                                visible: !page.localSelecting
                                 onClicked: Library.removeLocalFavorite(modelData.id)
                             }
                         }
@@ -524,6 +686,13 @@ Item {
     function openLocalAlbum(album) {
         localSheet.album = album
         localSheet.open()
+    }
+
+    function importFromField() {
+        var p = importPathField.text.trim()
+        if (p === "")
+            return
+        Library.importPaths([p])
     }
 
     function createFolder() {
@@ -947,6 +1116,78 @@ Item {
                 variant: "ghost"
                 onClicked: localMoveSheet.close()
             }
+        }
+    }
+
+    // ------------------------------------------------------------ 批量移动本地收藏
+    Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
+        id: localBatchMoveSheet
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            width: localBatchMoveSheet.availableWidth
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("把所选 %1 本移动到").arg(page.localSelectedCount)
+                variant: "subtitle"
+            }
+
+            ListView {
+                width: parent.width
+                height: Math.min(280, contentHeight)
+                model: page.localFolderItems
+                clip: true
+                spacing: Theme.spaceXs
+
+                delegate: AppListRow {
+                    required property var modelData
+                    width: ListView.view.width
+                    iconName: "folder"
+                    title: modelData.name
+                    clickable: true
+                    onClicked: {
+                        localBatchMoveSheet.close()
+                        Library.moveLocalFavorites(Object.keys(page.localSelected), modelData.id)
+                        page.localSelected = ({})
+                        page.localSelecting = false
+                    }
+                }
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("取消")
+                variant: "ghost"
+                onClicked: localBatchMoveSheet.close()
+            }
+        }
+    }
+
+    ConfirmDialog {
+        id: localBatchRemoveConfirm
+        title: qsTr("移出本地收藏")
+        message: qsTr("将把所选 %1 本移出本地收藏，此操作无法撤销。")
+                 .arg(page.localSelectedCount)
+        confirmText: qsTr("移出")
+        danger: true
+        onConfirmed: {
+            Library.removeLocalFavorites(Object.keys(page.localSelected))
+            page.localSelected = ({})
+            page.localSelecting = false
         }
     }
 

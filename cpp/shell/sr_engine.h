@@ -108,6 +108,19 @@ bool SetTilePreference(int tile);   // 0 表示恢复自动
 // 保证验收 CLI 与生产链路一致。
 int TileForCurrentModel();
 
+// ---- GPU 设备 / CPU 核数 / Vulkan 总开关（ui.ini [sr] 分组）----
+// 对齐 Python 的 SelectEncodeGpu / Waifu2xCpuCore / IsOpenVulkan。
+//   gpuDevice  -1 = 自动（独显优先）；0..15 = 指定物理设备序号
+//   cpuThreads 0  = 自动（沿用 idealThreadCount/2，上限 4）；>0 = 显式线程数
+//   vulkanOn   Vulkan 加速总开关，关掉后即使后端偏好是 vulkan/auto 也只用 CPU
+// 三个 setter 都会释放当前会话与设备，保证下一次推理按新配置重建。
+int GpuDevicePreference();
+bool SetGpuDevicePreference(int index);
+int CpuThreads();
+bool SetCpuThreads(int n);
+bool VulkanEnabled();
+bool SetVulkanEnabled(bool on);
+
 // 性能测试的一行结果（同步阻塞，调用方自行放到工作线程；内部持有引擎锁，
 // 测试期间其它推理会排队）。测试会重建 Vulkan 会话，结束时恢复当前模型。
 struct SrPerfRow {

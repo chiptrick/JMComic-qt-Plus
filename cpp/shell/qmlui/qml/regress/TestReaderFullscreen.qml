@@ -58,6 +58,10 @@ Item {
 
     function build(ctx) {
         suite.ctx = ctx
+        if (Qt.platform.os === "android") {
+            Regress.skip("P1-12 全屏阅读套件", "Android 无桌面窗口化/全屏语义")
+            return
+        }
         suite.dir = Regress.tempDir("fullscreen-pages")
         suite.copied = Regress.seedReaderImages(suite.dir)
         if (suite.copied < 1) {
@@ -228,8 +232,11 @@ Item {
 
         ctx.addStep("FS-09 窗口化下改变窗口尺寸", function() {
             suite.got.w0 = suite.item.width
-            ctx.host.width = 900
-            ctx.host.height = 600
+            // 按当前窗口比例缩小，保证在 360/400 等窄视口矩阵中也是“缩小”而不是放大。
+            suite.got.fsW = Math.max(320, Math.floor(ctx.host.width * 0.7))
+            suite.got.fsH = Math.max(480, Math.floor(ctx.host.height * 0.75))
+            ctx.host.width = suite.got.fsW
+            ctx.host.height = suite.got.fsH
         }, function() {
             var warn = Regress.takeWarnings()
             Regress.check(suite.item.width > 0 && suite.item.width <= ctx.host.width

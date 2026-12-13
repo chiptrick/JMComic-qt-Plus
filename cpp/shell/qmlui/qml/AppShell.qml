@@ -14,6 +14,10 @@ Item {
     id: shell
 
     readonly property bool compact: width < 900
+    // 窄屏（<600dp）：页面自己据此切单列布局
+    readonly property bool narrow: width < 600
+    // 根页「再按一次返回键退出」的时间戳
+    property double lastBackAt: 0
     // 每个页面最近一次获得焦点的控件；pop 回去时优先恢复它。
     property var focusMemory: ({})
     // 过渡中再次切换顶层页签：记下最后一次意图，等过渡结束再执行。
@@ -44,20 +48,25 @@ Item {
         Component { id: cProxy; PageProxy {} }
         Component { id: cSr; PageSr {} }
         Component { id: cBatchSr; PageBatchSr {} }
+        Component { id: cBatchAdd; PageBatchAdd {} }
         Component { id: cAccount; PageAccount {} }
         Component { id: cHelp; PageHelp {} }
         Component { id: cAbout; PageAbout {} }
         Component { id: cNas; PageNas {} }
         Component { id: cComments; PageComments {} }
         Component { id: cMyComments; PageMyComments {} }
+        Component { id: cAllComments; PageAllComments {} }
+        Component { id: cSubComments; PageSubComments {} }
 
         Component.onCompleted: map = {
             "home": cHome, "category": cCategory, "library": cLibrary,
             "downloads": cDownloads, "me": cMe, "search": cSearch,
             "detail": cDetail, "reader": cReader, "settings": cSettings,
-            "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "account": cAccount,
+            "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "batchAdd": cBatchAdd,
+            "account": cAccount,
             "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments,
-            "myComments": cMyComments
+            "myComments": cMyComments, "allComments": cAllComments,
+            "subComments": cSubComments
         }
     }
 
@@ -86,8 +95,12 @@ Item {
         case "myComments":
         case "reader":
             return "home"
+        case "allComments":
+            return "me"
         case "proxy":
         case "sr":
+        case "batchSr":
+        case "batchAdd":
         case "account":
         case "help":
         case "about":
@@ -193,6 +206,55 @@ Item {
         rememberFocus()
         stack.pop()
         syncNav()
+    }
+
+    // ------------------------------------------------------------ 返回键层级
+    // 找出当前页里所有打开着的弹层（确认框 / 下载面板…）。Popup 不是 QQuickItem
+    // 子项，但会作为 QObject 进入父 Item 的 data 列表，所以遍历 data 而不是 children。
+    function openDialogs(item, depth) {
+        var out = []
+        if (!item || depth > 6)
+            return out
+        var d = item.data
+        if (!d)
+            return out
+        for (var i = 0; i < d.length; ++i) {
+            var c = d[i]
+            if (!c || c === item)
+                continue
+            // 弹层判据：可见 + 有 close() + 是模态框或确认框。
+            // 只认 visible/close 的话，普通 Item 也可能被误判成弹层。
+            if (c.visible !== undefined && c.close !== undefined
+                    && (c.modal !== undefined || c.confirmText !== undefined)) {
+                if (c.visible)
+                    out.push(c)
+                continue
+            }
+            if (c.children !== undefined)
+                out = out.concat(shell.openDialogs(c, depth + 1))
+        }
+        return out
+    }
+
+    // 返回键的三层：先关弹层 → 再退页面 → 根页 2 秒内再按一次才退出。
+    // Android 上误触返回键直接退出应用是用户最常抱怨的一点。
+    function handleBack() {
+        var dlgs = shell.openDialogs(stack.currentItem, 0)
+        if (dlgs.length > 0) {
+            dlgs[dlgs.length - 1].close()
+            return
+        }
+        if (Nav.canGoBack()) {
+            Nav.pop()
+            return
+        }
+        var now = Date.now()
+        if (shell.lastBackAt > 0 && now - shell.lastBackAt < 2000) {
+            Qt.quit()
+            return
+        }
+        shell.lastBackAt = now
+        Toasts.show(qsTr("再按一次返回键退出"), { tone: "text" })
     }
 
     Connections {
@@ -442,16 +504,9 @@ Item {
     // ------------------------------------------------------------ 键盘 / 返回键
     focus: true
     Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Escape) {
-            if (Nav.canGoBack()) {
-                Nav.pop()
-                event.accepted = true
-            }
-        } else if (event.key === Qt.Key_Back) {
-            if (Nav.canGoBack()) {
-                Nav.pop()
-                event.accepted = true
-            }
+        if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
+            shell.handleBack()
+            event.accepted = true
         } else if ((event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier))
                    || event.key === Qt.Key_Slash) {
             Nav.push("search", { autoFocus: true })

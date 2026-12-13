@@ -6,7 +6,22 @@
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include "appcontext.h"
 #include "update_checker.h"
+
+namespace {
+
+QString SummarizeConfig(const UpdateChecker::Config &cfg)
+{
+    return QStringLiteral("Ver %1（%2）· 接口域名 %3 条 · 图床 %4 条 · HeaderVer %5")
+        .arg(cfg.ver)
+        .arg(cfg.verTime.isEmpty() ? QStringLiteral("-") : cfg.verTime)
+        .arg(cfg.apiUrls.size())
+        .arg(cfg.imageUrls.size())
+        .arg(cfg.headerVer.isEmpty() ? QStringLiteral("-") : cfg.headerVer);
+}
+
+}  // namespace
 
 UpdateVm &UpdateVm::I()
 {
@@ -17,6 +32,57 @@ UpdateVm &UpdateVm::I()
 UpdateVm::UpdateVm()
 {
     ApplyPackage();
+
+    if (UpdateChecker *uc = AppContext::I().updates()) {
+        preRelease_ = uc->PreRelease();
+        connect(uc, &UpdateChecker::CheckFinished, this,
+                [this](bool ok, bool hasUpdate, const QString &ver, const QString &err) {
+                    checking_ = false;
+                    hasUpdate_ = ok && hasUpdate;
+                    newVersion_ = ver;
+                    checkError_ = ok ? QString() : err;
+                    if (!hasUpdate_)
+                        changelog_.clear();
+                    emit stateChanged();
+                    if (!ok)
+                        emit toast(QStringLiteral("检查更新失败：%1").arg(err),
+                                   QStringLiteral("danger"));
+                    else
+                        emit toast(hasUpdate_ ? QStringLiteral("发现新版本 %1").arg(ver)
+                                              : QStringLiteral("已是最新（%1）").arg(ver),
+                                   hasUpdate_ ? QStringLiteral("success") : QStringLiteral("text"));
+                });
+        connect(uc, &UpdateChecker::ChangelogReady, this,
+                [this](bool ok, const QString &, const QString &text, const QString &err) {
+                    changelog_ = ok ? text : QStringLiteral("（更新日志获取失败：%1）").arg(err);
+                    emit stateChanged();
+                });
+        connect(uc, &UpdateChecker::ConfigReady, this,
+                [this](bool ok, const UpdateChecker::Config &cfg, const QString &err) {
+                    configSummary_ = ok ? SummarizeConfig(cfg)
+                                        : QStringLiteral("配置拉取失败：%1").arg(err);
+                    emit stateChanged();
+                    emit toast(ok ? QStringLiteral("更新配置文件已同步") : configSummary_,
+                               ok ? QStringLiteral("success") : QStringLiteral("danger"));
+                });
+    }
+}
+
+void UpdateVm::check()
+{
+    UpdateChecker *uc = AppContext::I().updates();
+    if (!uc || checking_)
+        return;
+    checking_ = true;
+    checkError_.clear();
+    emit stateChanged();
+    uc->Check();
+}
+
+void UpdateVm::fetchConfig()
+{
+    if (UpdateChecker *uc = AppContext::I().updates())
+        uc->FetchConfig();
 }
 
 void UpdateVm::ApplyPackage()
@@ -45,6 +111,8 @@ QString UpdateVm::installNote() const
 void UpdateVm::reload()
 {
     ApplyPackage();
+    if (UpdateChecker *uc = AppContext::I().updates())
+        preRelease_ = uc->PreRelease();
     emit stateChanged();
 }
 

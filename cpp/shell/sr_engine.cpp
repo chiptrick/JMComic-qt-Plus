@@ -2112,6 +2112,12 @@ bool EnsureModel(const QString &want)
     const QString prefWanted = PrefBackend();
     const int tileForModel = TileForModel(spec, true);
     auto tryVulkan = [&]() -> bool {
+        if (!SrEngine::VulkanEnabled()) {
+            // 总开关关掉：即使偏好是 vulkan / auto 也不碰 GPU（省电、排查驱动问题）
+            s.backendNote = QStringLiteral("Vulkan 已在设置里关闭");
+            return false;
+        }
+        vk::SetPreferredDeviceIndex(SrEngine::GpuDevicePreference());
         if (!s.vk)
             s.vk = new SrVk::Session;
         QString why;
@@ -2240,7 +2246,12 @@ bool EnsureModel(const QString &want)
 #endif
     }
 
-    const int threads = qBound(1, QThread::idealThreadCount() / 2, 4);
+    // CPU 线程数：设置里显式指定时按指定值（上限 = 逻辑核数 ×2），
+    // 否则沿用原来的自动档（核数一半，上限 4）。
+    const int threadPref = SrEngine::CpuThreads();
+    const int threads = threadPref > 0
+                            ? qBound(1, threadPref, qMax(1, QThread::idealThreadCount() * 2))
+                            : qBound(1, QThread::idealThreadCount() / 2, 4);
 
     // 建会话：QNN 档位从高到低，最后 CPU。每次尝试都要全新的 SessionOptions
     // （EP 是挂在 options 上的，失败后复用同一个 options 会带上半初始化的 EP 状态）。
@@ -2889,6 +2900,92 @@ bool SetBackendPreference(const QString &pref, bool persist)
     s.backendNote.clear();
     s.err.clear();
     qInfo("sr: backend preference -> %s", qPrintable(v));
+    return true;
+}
+
+namespace {
+
+QString SrIniFile()
+{
+#ifdef JM_SR_HAS_APPPATHS
+    const QString p = AppPaths::ConfigFile(QStringLiteral("ui.ini"));
+    if (!p.isEmpty())
+        return p;
+#endif
+    const QString env = qEnvironmentVariable("JM_UI_CONFIG");
+    if (!env.isEmpty())
+        return QDir(env).filePath(QStringLiteral("ui.ini"));
+    return QDir(AppDir()).filePath(QStringLiteral("config/ui.ini"));
+}
+
+int SrIniInt(const char *key, int def)
+{
+    const QString path = SrIniFile();
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return def;
+    QSettings ini(path, QSettings::IniFormat);
+    bool ok = false;
+    const int v = ini.value(QLatin1String(key)).toInt(&ok);
+    return ok ? v : def;
+}
+
+void SrIniWrite(const char *key, const QVariant &value)
+{
+    const QString path = SrIniFile();
+    if (path.isEmpty())
+        return;
+    QSettings out(path, QSettings::IniFormat);
+    out.setValue(QLatin1String(key), value);
+    out.sync();
+}
+
+}  // namespace
+
+int GpuDevicePreference()
+{
+    const int v = SrIniInt("sr/gpuDevice", -1);
+    return v < 0 ? -1 : qMin(v, 15);
+}
+
+bool SetGpuDevicePreference(int index)
+{
+    if (index < -1 || index > 15)
+        return false;
+    SrIniWrite("sr/gpuDevice", index);
+    vk::SetPreferredDeviceIndex(index < 0 ? -1 : index);
+    // 换设备必须把当前会话与 Vulkan 设备一起放掉：权重/管线都绑在旧设备上。
+    ReleaseForIdle();
+    qInfo("sr: gpu device preference -> %d", index);
+    return true;
+}
+
+int CpuThreads()
+{
+    return qBound(0, SrIniInt("sr/cpuThreads", 0), 64);
+}
+
+bool SetCpuThreads(int n)
+{
+    if (n < 0 || n > 64)
+        return false;
+    SrIniWrite("sr/cpuThreads", n);
+    // 线程数挂在 SessionOptions 上：放掉会话，下次推理按新值重建
+    ReleaseForIdle();
+    qInfo("sr: cpu threads -> %d", n);
+    return true;
+}
+
+bool VulkanEnabled()
+{
+    return SrIniInt("sr/vulkanOn", 1) != 0;
+}
+
+bool SetVulkanEnabled(bool on)
+{
+    SrIniWrite("sr/vulkanOn", on ? 1 : 0);
+    if (!on)
+        ReleaseForIdle();   // 正在跑 GPU 的会话必须重建，否则会继续用 GPU
+    qInfo("sr: vulkan %s", on ? "on" : "off");
     return true;
 }
 

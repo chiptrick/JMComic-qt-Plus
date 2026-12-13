@@ -106,10 +106,26 @@ Item {
                 AppListRow {
                     width: parent.width
                     iconName: "layers"
+                    title: qsTr("全站评论")
+                    subtitle: qsTr("所有 / 漫画 / 闲聊三个板块的最新评论")
+                    clickable: true
+                    onClicked: Nav.push("allComments", {})
+                }
+                AppListRow {
+                    width: parent.width
+                    iconName: "layers"
                     title: qsTr("批量超分")
                     subtitle: qsTr("对本地目录里的图片逐张超分")
                     clickable: true
                     onClicked: Nav.push("batchSr", {})
+                }
+                AppListRow {
+                    width: parent.width
+                    iconName: "download"
+                    title: qsTr("批量下载")
+                    subtitle: qsTr("粘贴 JM 号批量导入并整本入队")
+                    clickable: true
+                    onClicked: Nav.push("batchAdd", {})
                 }
                 AppListRow {
                     width: parent.width

@@ -271,6 +271,46 @@ void SyncDohClient();            // 把当前配置推给 DohClient（幂等）
 RoutePlan ResolveRoute(const QUrl &url, bool isApi);
 bool NodeUsable(const QString &ip);      // 选中节点是否在结果里 ping 通过
 
+// ---------------- 代理类型（无 / HTTP / Socks5 / 系统）----------------
+// Mode() 即 Python Setting.IsHttpProxy；这里补上代理服务器本身。
+// 语义：
+//   * None   —— 强制直连（同时禁用节点 IP 覆盖与 DoH 覆盖，见 ResolveRoute）；
+//   * Http / Sock5 —— 全部 QNetworkAccessManager 请求走这台代理；
+//   * System —— 用系统代理配置。
+// 注意：NodeHttp（节点直连用的裸 QSslSocket）不经过 QNetworkAccessManager，
+// 因此不走代理；这也是为什么「有代理时不做 IP 覆盖」必须成立。
+QString ProxyHost();
+void SetProxyHost(const QString &host);
+int ProxyPort();
+void SetProxyPort(int port);
+QString ProxyUser();
+void SetProxyUser(const QString &user);
+QString ProxyPass();
+void SetProxyPass(const QString &pass);
+// 一行摘要（页面与自检共用）
+QString ProxySummary();
+// 把当前代理模式装成进程级 QNetworkProxyFactory（幂等，可重复调用）
+void ApplyNetworkProxy();
+
+// ---------------- 自定义域名（Python Setting.HostApiDomain / HostImgDomain）----------------
+QString CustomApiDomain();
+void SetCustomApiDomain(const QString &domain);
+QString CustomImgDomain();
+void SetCustomImgDomain(const QString &domain);
+// 生效的接口/图床 base：自定义域名非空时覆盖线路域名
+QString EffectiveApiBase(int index);
+QString EffectiveImgBase(int index);
+
+// ---------------- IP 优选 / 地区 / ASN ----------------
+QVector<NodeResult> FilterByRegion(const QVector<NodeResult> &nodes, const QString &region);
+QVector<NodeResult> FilterByAsn(const QVector<NodeResult> &nodes, const QString &asn);
+QStringList AsnList(const QVector<NodeResult> &nodes);
+// 按排序模式取前 n 个（n<=0 → 空；n>=size → 全部）
+QVector<NodeResult> PickTop(const QVector<NodeResult> &nodes, int n,
+                            NodeSortMode mode = NodeSortMode::Smart);
+// 只保留综合分最好的 n 个节点（写回历史列表与测速结果），返回保留数
+int KeepBestNodes(int n);
+
 void Load();
 void Save();
 

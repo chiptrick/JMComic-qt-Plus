@@ -1,6 +1,11 @@
 #include "vm_library.h"
 
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QUrl>
+
+#include <QtCore/private/qzipreader_p.h>
 
 #include "appcontext.h"
 #include "comicmodel.h"
@@ -9,6 +14,98 @@
 #include "jm_api.h"
 #include "localfavoritestore.h"
 #include "models.h"
+
+namespace {
+
+bool IsImageFile(const QString &name)
+{
+    static const QStringList kExts = {QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                                      QStringLiteral("png"), QStringLiteral("webp"),
+                                      QStringLiteral("bmp"), QStringLiteral("gif")};
+    return kExts.contains(QFileInfo(name).suffix().toLower());
+}
+
+// 目录里是否直接放着图片（没有子目录时用它决定要不要包一层章节目录）
+bool HasImages(const QDir &dir)
+{
+    const QStringList files = dir.entryList(QDir::Files, QDir::Name);
+    for (const QString &f : files) {
+        if (IsImageFile(f))
+            return true;
+    }
+    return false;
+}
+
+bool HasSubDirs(const QDir &dir)
+{
+    return !dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name).isEmpty();
+}
+
+// 递归复制目录内容；失败返回 false（调用方据此整体报失败，不留半个作品）
+bool CopyTree(const QString &src, const QString &dst)
+{
+    QDir srcDir(src);
+    if (!srcDir.exists())
+        return false;
+    if (!QDir().mkpath(dst))
+        return false;
+    const QStringList files = srcDir.entryList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &f : files) {
+        if (!QFile::copy(srcDir.filePath(f), QDir(dst).filePath(f)))
+            return false;
+    }
+    const QStringList dirs = srcDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &d : dirs) {
+        if (!CopyTree(srcDir.filePath(d), QDir(dst).filePath(d)))
+            return false;
+    }
+    return true;
+}
+
+// zip 条目路径必须落在目标目录内：拒绝绝对路径与 ".." 段（zip slip）
+bool SafeRelPath(const QString &entry, QString *out)
+{
+    QString p = entry;
+    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (p.startsWith(QLatin1Char('/')))
+        p.remove(0, 1);
+    const QStringList parts = p.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QStringList safe;
+    for (const QString &part : parts) {
+        if (part == QLatin1String(".") )
+            continue;
+        if (part == QLatin1String(".."))
+            return false;
+        safe << part;
+    }
+    if (safe.isEmpty())
+        return false;
+    *out = safe.join(QLatin1Char('/'));
+    return true;
+}
+
+// 读取一个条目的字节。QZipReader::fileData 按「条目名」查表，而它内部存的键与
+// fileInfoList() 给的 filePath 在非 ASCII 名字上并不一致（实测中文条目名直接
+// fileData(filePath) 返回空，按本机 8 位编码回转一次才能命中）。这里依次尝试
+// 几种等价写法，取第一个真的读出内容的结果；全都读不出来时返回空，由调用方按
+// 「读取失败」处理，绝不静默写出 0 字节的假页。
+QByteArray EntryData(QZipReader &reader, const QZipReader::FileInfo &info)
+{
+    const QByteArray utf8 = info.filePath.toUtf8();
+    const QStringList candidates = {
+        info.filePath,
+        QString::fromLocal8Bit(utf8),
+        QString::fromLatin1(utf8),
+    };
+    for (const QString &name : candidates) {
+        const QByteArray data = reader.fileData(name);
+        if (!data.isEmpty() || info.size <= 0)
+            return data;
+    }
+    return QByteArray();
+}
+
+}  // namespace
 
 LibraryVm &LibraryVm::I()
 {
@@ -417,6 +514,184 @@ void LibraryVm::selectLocalFolder(const QString &folderId)
         return;
     localFolderId_ = fid;
     RefreshLocalFavorites();
+}
+
+int LibraryVm::moveLocalFavorites(const QStringList &ids, const QString &folderId)
+{
+    const QString fid = folderId.trimmed();
+    int moved = 0;
+    for (const QString &id : ids) {
+        if (LocalFavoriteStore::I().moveBook(id.trimmed(), fid))
+            ++moved;
+    }
+    if (moved == 0) {
+        emit toast(QStringLiteral("没有可移动的收藏"), QStringLiteral("danger"));
+        return 0;
+    }
+    emit toast(QStringLiteral("已移动 %1 本").arg(moved), QStringLiteral("success"));
+    return moved;
+}
+
+int LibraryVm::removeLocalFavorites(const QStringList &ids)
+{
+    int removed = 0;
+    for (const QString &id : ids) {
+        if (LocalFavoriteStore::I().removeBook(id.trimmed()))
+            ++removed;
+    }
+    if (removed == 0) {
+        emit toast(QStringLiteral("没有可移除的收藏"), QStringLiteral("danger"));
+        return 0;
+    }
+    emit toast(QStringLiteral("已移出 %1 本").arg(removed), QStringLiteral("text"));
+    return removed;
+}
+
+// ============================================================ 导入
+
+QString LibraryVm::urlToPath(const QString &url) const
+{
+    const QUrl u(url);
+    return u.isLocalFile() ? u.toLocalFile() : url;
+}
+
+bool LibraryVm::importDir(const QString &srcDir)
+{
+    const QString src = srcDir.trimmed();
+    const QDir dir(src);
+    if (src.isEmpty() || !dir.exists()) {
+        emit toast(QStringLiteral("目录不存在"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString name = dir.dirName();
+    if (name.isEmpty()) {
+        emit toast(QStringLiteral("无法识别目录名"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString root = DownloadManager::Root();
+    const QString dest = QDir(root).filePath(name);
+    if (QFileInfo::exists(dest)) {
+        // 不覆盖：用户已有的作品目录里可能有下载到一半的章节
+        emit toast(QStringLiteral("已存在同名作品「%1」").arg(name), QStringLiteral("danger"));
+        return false;
+    }
+    // 本地库按「作品/章节」两级扫描：源目录只有图片时包一层同名章节目录，
+    // 否则导入后这部作品在「本地」页签里根本不会出现。
+    const bool wrap = !HasSubDirs(dir) && HasImages(dir);
+    const QString target = wrap ? QDir(dest).filePath(name) : dest;
+    if (!CopyTree(src, target)) {
+        emit toast(QStringLiteral("导入失败：无法复制到下载目录"), QStringLiteral("danger"));
+        return false;
+    }
+    reloadLocal();
+    emit toast(QStringLiteral("已导入「%1」").arg(name), QStringLiteral("success"));
+    return true;
+}
+
+bool LibraryVm::importZip(const QString &zipPath)
+{
+    const QString path = zipPath.trimmed();
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        emit toast(QStringLiteral("文件不存在"), QStringLiteral("danger"));
+        return false;
+    }
+    QZipReader reader(path);
+    if (!reader.isReadable()) {
+        emit toast(QStringLiteral("无法读取这个 zip"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString name = QFileInfo(path).completeBaseName();
+    if (name.isEmpty()) {
+        emit toast(QStringLiteral("无法识别文件名"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString root = DownloadManager::Root();
+    const QString dest = QDir(root).filePath(name);
+    if (QFileInfo::exists(dest)) {
+        emit toast(QStringLiteral("已存在同名作品「%1」").arg(name), QStringLiteral("danger"));
+        return false;
+    }
+
+    // 先看条目结构：全部在根层且都是图片 → 包一层同名章节目录
+    const QList<QZipReader::FileInfo> entries = reader.fileInfoList();
+    bool anySubDir = false;
+    bool anyFile = false;
+    for (const QZipReader::FileInfo &info : entries) {
+        if (!info.isFile)
+            continue;
+        anyFile = true;
+        if (info.filePath.contains(QLatin1Char('/')) || info.filePath.contains(QLatin1Char('\\'))) {
+            anySubDir = true;
+            break;
+        }
+    }
+    // 非 zip 文件 / 空包：QZipReader 对它们仍然 isReadable()=true 且条目数为 0，
+    // 不拦住就会「导入成功」一部空作品。
+    if (!anyFile) {
+        emit toast(QStringLiteral("这个 zip 里没有可导入的文件"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString base = anySubDir ? dest : QDir(dest).filePath(name);
+
+    for (const QZipReader::FileInfo &info : entries) {
+        if (!info.isFile)
+            continue;
+        QString rel;
+        if (!SafeRelPath(info.filePath, &rel)) {
+            // 路径穿越条目：整包拒绝，不做「跳过继续」——半个作品比不导入更糟
+            emit toast(QStringLiteral("zip 内含非法路径，已取消导入"), QStringLiteral("danger"));
+            QDir(dest).removeRecursively();
+            return false;
+        }
+        const QString outPath = QDir(base).filePath(rel);
+        if (!QDir().mkpath(QFileInfo(outPath).absolutePath())) {
+            emit toast(QStringLiteral("导入失败：无法创建目录"), QStringLiteral("danger"));
+            QDir(dest).removeRecursively();
+            return false;
+        }
+        const QByteArray data = EntryData(reader, info);
+        // 条目声明有内容却读不出字节：按读取失败处理，不能静默写出一个 0 字节的假页
+        if (data.isEmpty() && info.size > 0) {
+            emit toast(QStringLiteral("导入失败：读取条目失败"), QStringLiteral("danger"));
+            QDir(dest).removeRecursively();
+            return false;
+        }
+        QFile out(outPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || out.write(data) != data.size()) {
+            emit toast(QStringLiteral("导入失败：写入文件失败"), QStringLiteral("danger"));
+            out.close();
+            QDir(dest).removeRecursively();
+            return false;
+        }
+    }
+
+    reloadLocal();
+    emit toast(QStringLiteral("已导入「%1」").arg(name), QStringLiteral("success"));
+    return true;
+}
+
+int LibraryVm::importPaths(const QStringList &paths)
+{
+    int ok = 0;
+    for (const QString &raw : paths) {
+        const QString p = urlToPath(raw.trimmed());
+        if (p.isEmpty())
+            continue;
+        const QFileInfo fi(p);
+        if (fi.isDir()) {
+            if (importDir(p))
+                ++ok;
+        } else if (fi.suffix().compare(QStringLiteral("zip"), Qt::CaseInsensitive) == 0
+                   || fi.suffix().compare(QStringLiteral("cbz"), Qt::CaseInsensitive) == 0) {
+            if (importZip(p))
+                ++ok;
+        } else {
+            emit toast(QStringLiteral("不支持的文件：%1").arg(fi.fileName()),
+                       QStringLiteral("danger"));
+        }
+    }
+    return ok;
 }
 
 bool LibraryVm::isLocalFavorite(const QString &id) const

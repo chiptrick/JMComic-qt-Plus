@@ -85,6 +85,20 @@ quint64 BudgetMbFromEnv()
     return ok && mb > 0 ? quint64(mb) : 0;
 }
 
+namespace {
+int g_preferredDevice = -1;
+}
+
+void SetPreferredDeviceIndex(int index)
+{
+    g_preferredDevice = index < 0 ? -1 : index;
+}
+
+int PreferredDeviceIndex()
+{
+    return g_preferredDevice;
+}
+
 Device &Device::I()
 {
     if (!g_dev)
@@ -644,6 +658,8 @@ bool Device::Ensure(QString *error, int preferIndex)
 {
     if (valid())
         return true;
+    if (preferIndex < 0)
+        preferIndex = PreferredDeviceIndex();
     if (!Load()) {
         if (error)
             *error = Get().error;

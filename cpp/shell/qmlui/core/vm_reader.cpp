@@ -83,6 +83,9 @@ void ReaderVm::LoadPrefs()
     scrollMs_ = qBound(16, s.value(QStringLiteral("reader/scrollMs"), 100).toInt(), 2000);
     brightness_ = qBound(10, s.value(QStringLiteral("reader/brightness"), 100).toInt(), 100);
     nightFilter_ = s.value(QStringLiteral("reader/nightFilter"), false).toBool();
+    // 帮助浮层：默认每次进入都提示；只有用户勾了「不再提示」才落 true。
+    // 用 QSettings 的 toBool 读回，脏值按 false 处理（宁可多提示一次）。
+    helpShown_ = s.value(QStringLiteral("reader/helpShown"), false).toBool();
 }
 
 void ReaderVm::SavePref(const QString &key, const QVariant &value)
@@ -426,6 +429,15 @@ void ReaderVm::setNightFilter(bool on)
         return;
     nightFilter_ = on;
     SavePref(QStringLiteral("reader/nightFilter"), on);
+    emit prefsChanged();
+}
+
+void ReaderVm::setHelpShown(bool shown)
+{
+    if (shown == helpShown_)
+        return;
+    helpShown_ = shown;
+    SavePref(QStringLiteral("reader/helpShown"), shown);
     emit prefsChanged();
 }
 

@@ -130,6 +130,11 @@ void UpdateChecker::SetBases(const QStringList &bases)
     baseIndex_ = 0;
 }
 
+void UpdateChecker::SetPreRelease(bool on)
+{
+    preRelease_ = on;
+}
+
 int UpdateChecker::VersionWeight(const QString &version, bool preRelease)
 {
     static const QRegularExpression re(QStringLiteral("(\\d+)"));
@@ -274,7 +279,8 @@ void UpdateChecker::Check()
         return;
     checking_ = true;
     const QString local = ReleaseLine();
-    const bool pre = qEnvironmentVariable("JM_UPDATE_PRERELEASE") == QLatin1String("1");
+    const bool pre = preRelease_
+                     || qEnvironmentVariable("JM_UPDATE_PRERELEASE") == QLatin1String("1");
     const QString file = pre ? QStringLiteral("/version_pre.txt") : QStringLiteral("/version.txt");
 
     QUrlQuery q;

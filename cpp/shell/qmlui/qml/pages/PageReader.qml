@@ -27,10 +27,15 @@ Item {
     property bool chrome: true
     property int current: 0
 
+    // 窄屏（<600dp）：顶栏只留按钮，标题与页码文本让位，避免左右两组控件互相挤压溢出
+    readonly property bool narrow: width < 600
+
     // 自动滚动 / 自动翻页（滚动模式按 scrollStep/scrollMs 推进，翻页模式按 turnMs 翻页）
     property bool autoRunning: false
     // 双击缩放前的倍数，双击在「放大」与「还原」之间切
     property int zoomBeforeDoubleTap: 100
+    // 首次进入的帮助浮层：只在 Reader.helpShown 为 false 时出现
+    property bool helpVisible: false
 
     readonly property int mode: Reader.mode
     readonly property bool scrollMode: mode === 0 || mode === 4 || mode === 5 || mode === 7 || mode === 8
@@ -51,6 +56,8 @@ Item {
             Reader.recordRead(params.albumId || "", params.albumTitle || "",
                               params.chapterId, params.label || "")
         }
+        // 首次进入阅读器才弹帮助；用户勾过「不再提示」后落盘为 true，不再弹。
+        page.helpVisible = !Reader.helpShown
     }
 
     Component.onDestruction: {
@@ -337,6 +344,7 @@ Item {
             }
             AppText {
                 text: Reader.label
+                visible: !page.narrow
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -363,6 +371,7 @@ Item {
             AppText {
                 text: qsTr("%1 / %2").arg(page.current + 1).arg(Math.max(1, Reader.pages.length))
                 tone: "dim"
+                visible: !page.narrow
                 anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -838,5 +847,92 @@ Item {
         else
             return
         event.accepted = true
+    }
+
+    // ---------------------------------------------------------------- 首次进入帮助浮层
+    // 只在 Reader.helpShown 为 false 时出现；「不再提示」落盘 ui.ini 的 reader/helpShown。
+    // 用普通 Item 而不是 Popup：回归门禁要按 objectName 定位它，且它不能挡住
+    // 页面项树（Popup 不在项树里，bounds 检查与事件注入都会漏掉它）。
+    Item {
+        id: helpOverlay
+        objectName: "readerHelpOverlay"
+        anchors.fill: parent
+        visible: page.helpVisible
+        opacity: page.helpVisible ? 1 : 0
+        Behavior on opacity {
+            enabled: Theme.motionEnabled
+            NumberAnimation { duration: Theme.durationFast }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.scrim
+        }
+
+        // 盖住整页的点击：浮层打开时不让翻页/缩放手势穿透到下面的内容
+        MouseArea {
+            anchors.fill: parent
+            onClicked: page.helpVisible = false
+        }
+
+        AppCard {
+            objectName: "readerHelpCard"
+            anchors.centerIn: parent
+            width: Math.min(380, page.width - Theme.spaceXl * 2)
+
+            Column {
+                id: helpCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                AppText {
+                    width: helpCol.width
+                    text: qsTr("阅读器操作")
+                    variant: "subtitle"
+                }
+
+                Repeater {
+                    model: [
+                        qsTr("左右滑动或点击两侧翻页"),
+                        qsTr("双击放大 / 还原"),
+                        qsTr("F5 自动滚动 / 自动翻页"),
+                        qsTr("F11 全屏"),
+                        qsTr("点击中间显示 / 隐藏工具条")
+                    ]
+                    delegate: AppText {
+                        required property string modelData
+                        width: helpCol.width
+                        text: "· " + modelData
+                        tone: "dim"
+                        wrap: true
+                    }
+                }
+
+                Row {
+                    width: helpCol.width
+                    spacing: Theme.spaceSm
+                    layoutDirection: Qt.RightToLeft
+
+                    AppButton {
+                        objectName: "readerHelpNever"
+                        text: qsTr("不再提示")
+                        onClicked: {
+                            Reader.helpShown = true
+                            page.helpVisible = false
+                        }
+                    }
+
+                    AppButton {
+                        objectName: "readerHelpOk"
+                        text: qsTr("知道了")
+                        variant: "secondary"
+                        onClicked: page.helpVisible = false
+                    }
+                }
+            }
+
+            height: helpCol.implicitHeight + Theme.spaceLg * 2
+        }
     }
 }

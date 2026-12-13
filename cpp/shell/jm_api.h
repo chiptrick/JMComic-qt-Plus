@@ -13,6 +13,7 @@
 #pragma once
 
 #include <QObject>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -146,6 +147,15 @@ struct JmAlbum
     // /album 的 total_photos：单章节作品的页数只在这里有，series 是空数组。
     // 仅用于日志与"是否真的是空本子"的判定，不参与界面排版。
     int totalPhotos = 0;
+    // ---- 详情页扩展信息（字段名与 Python ToolUtil.ParseBookInfo2 逐字对齐）----
+    int likes = 0;          // likes
+    int views = 0;          // total_views
+    int commentTotal = 0;   // comment_total
+    int price = 0;          // price（0 = 免费）
+    bool purchased = false; // purchased
+    bool favorite = false;  // is_favorite
+    QStringList works;      // works
+    QStringList actors;     // actors
 };
 
 struct JmChapterDetail
@@ -188,8 +198,14 @@ public:
 
     // 一次只跑一个；重复调用会排队。
     void FetchSetting();
+    // 高级筛选与 Python GetSearchReq2 逐字对齐：
+    //   o           排序：mr 最新 / mv 最多点击 / mp 最多图片 / tf 最多收藏
+    //   search_type site | work | author | tag | character（空 = 不带该参数）
+    //   y / m       年 / 月（空 = 不带该参数）
+    // 空值一律不带参数：服务端对空 search_type / y / m 的处理与"不带"并不等价。
     void Search(const QString &keyword, int page = 1, const QString &orderBy = QStringLiteral("mr"),
-                int token = 0);
+                int token = 0, const QString &searchType = QString(),
+                const QString &year = QString(), const QString &month = QString());
     void FetchAlbum(const QString &albumId);
     void FetchChapter(const QString &chapterId);
     void Login(const QString &username, const QString &password);
@@ -213,6 +229,9 @@ public:
     // 旧调用方 FavoriteFolder(1) / FavoriteFolder(0) 语义不变。
     void FavoriteFolder(int page = 1, const QString &folderId = QStringLiteral("0"));
     void FavoriteAdd(const QString &albumId);
+    // Jcoin 购买本作品：POST /coin_buy_comics body: id=<albumId>
+    // （Python GetBuyComicsReq2；服务端文案原样回传）
+    void BuyAlbum(const QString &albumId);
 
     // ---- 多收藏夹（与 Python AddFavoritesFoldReq2 / DelFavoritesFoldReq2 /
     //      MoveFavoritesFoldReq2 逐字对齐：同一条 POST /favorite_folder，
@@ -256,6 +275,10 @@ public:
     // 作品评论：GET /forum?mode=manhua&aid=<id>&page&lang ；POST /comment (aid, comment, comment_id)
     // 列表形状与 /watch_list 同源（{list,total}），评论字段由 ParseCommentListPayload 解析。
     void FetchComments(const QString &albumId, int page = 1);
+    // 全站评论：GET /forum?mode=<all|manhua|chat>&page&lang（**不带 aid**）。
+    // 与 Python GetCommentReq2(bookId="") 一致：bookId 为空时请求里不出现 aid，
+    // 服务端据此返回全站评论而不是某部作品的评论。
+    void FetchForum(int page = 1, const QString &mode = QStringLiteral("all"));
     // replyTo 非空 = 回复某条评论（Python SendCommentReq2 的 comment_id 分支）。
     void SendComment(const QString &albumId, const QString &text, const QString &replyTo = QString());
     // 回归/单测：解密后的明文 -> 列表（不发网络请求）
@@ -279,7 +302,19 @@ public:
     // 与 Python 版 src/server/req.py 的 GetDailyReq2 / SignDailyReq2 一致。
     void FetchDailySign();
     void SignDaily();
+    // 补签：POST /daily_chk 带 date=YYYY-MM-DD（Python SignDailyReq2 的 date 分支）。
+    // 上限由服务端下发（makeup_limit / makeup_used），本地只做「已用完就拒绝」。
+    void SignDailyAgain(const QString &date);
     bool SignedToday() const { return signedToday_; }
+    // 本月补签上限与已用次数（/daily 的 makeup_limit / makeup_used）
+    int MakeupLimit() const { return makeupLimit_; }
+    int MakeupUsed() const { return makeupUsed_; }
+    // 本月签到记录：key = 日（1..31），value = 是否已签
+    QMap<int, bool> SignRecord() const { return signRecord_; }
+    // 纯函数：挑一个可补签的日子（最早一个「未签且不晚于今天」的日），没有返回 0
+    static int PickMakeupDay(const QMap<int, bool> &record, int today);
+    // 纯函数：把年月日拼成服务端要的 "YYYY-MM-DD"
+    static QString MakeupDate(int year, int month, int day);
     qint64 Uid() const { return uid_; }
     // 会话恢复：AVS 与 uid 一起落库，冷启动后打卡仍可用
     void SetUid(qint64 uid) { uid_ = uid; }
@@ -291,6 +326,11 @@ public:
 
     QString AppVersion() const { return appVersion_; }
     QString UserName() const { return userName_; }
+    // UA 钩子：外壳（UA 池）注册后每次请求都用它给的 UA；不注册时用内置默认 UA。
+    // 用钩子而不是直接依赖 ui/ua_pool，是为了让 jm_api 保持与 UI 层解耦
+    // （Android 骨架 c1shell 只链内核，不该被 UA 池的落库依赖拖进来）。
+    using UaProvider = std::function<QString()>;
+    void SetUserAgentProvider(UaProvider provider);
     bool LoggedIn() const { return !avs_.isEmpty(); }
     QByteArray Avs() const { return avs_; }
 
@@ -333,6 +373,9 @@ signals:
                              const QString &slug, const QString &error);
     void CommentsReady(bool ok, const QVector<JmComment> &items, int total, int page,
                        const QString &albumId, const QString &error);
+    // 全站评论：mode 原样带回，调用方据此丢弃过期响应（快速切「所有/漫画/闲聊」会连发）
+    void ForumReady(bool ok, const QVector<JmComment> &items, int total, int page,
+                    const QString &mode, const QString &error);
     void CommentSendReady(bool ok, const QString &message, const QString &error);
     // 会话失效（服务端 code 401）：AVS 已不可用，外壳必须清登录态并提示重新登录。
     // 实测 /favorite 匿名访问返回 {"code":401,"errorMsg":"請先登入會員"}。
@@ -342,6 +385,13 @@ signals:
                     const QString &error);
     // 打卡结果：ok 表示签到成功；message 用服务端文案（"今天已经签到"也算失败文案）
     void SignReady(bool ok, const QString &message, const QString &error);
+    // 补签结果（与当日签到分开，避免两条在飞的操作互相把对方的响应当成自己的）
+    void SignAgainReady(bool ok, const QString &message, const QString &error);
+    // 签到详情：补签上限 / 已用次数 + 本月签到记录（补签界面用）
+    void DailyDetailReady(bool ok, int dailyId, int makeupLimit, int makeupUsed,
+                          const QMap<int, bool> &record, const QString &error);
+    // Jcoin 购买结果
+    void BuyReady(bool ok, const QString &message, const QString &error);
     void PromoteReady(bool ok, const QVector<JmHomeBlock> &blocks, const QString &error);
     void LatestReady(bool ok, const QVector<JmComicItem> &items, int page, const QString &error);
     void Log(const QString &line);
@@ -384,8 +434,12 @@ private:
     int dailyId_ = 0;
     bool signedToday_ = false;
     bool pendingSign_ = false;    // 拿到 daily_id 后自动补发一次 /daily_chk
+    int makeupLimit_ = 0;         // /daily makeup_limit（服务端下发的补签上限）
+    int makeupUsed_ = 0;          // /daily makeup_used
+    QMap<int, bool> signRecord_;  // 本月签到记录：日 -> 是否已签
     QString nodeIp_;          // 空 = 不覆盖
     bool nodeOverride_ = false;
     QString proxyHost_;       // US 反代域名，空 = 不改写
     QString proxyOrigin_;     // 被反代的原始 host
+    UaProvider uaProvider_;   // 空 = 用内置默认 UA
 };

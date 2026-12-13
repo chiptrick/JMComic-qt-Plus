@@ -28,6 +28,8 @@ Item {
     Component.onCompleted: {
         Sr.refresh()
         Sr.bench.reload()
+        // 枚举 GPU 会建一次 Vulkan 实例：只在打开这个页面时做，列表页不碰
+        Sr.refreshGpuDevices()
     }
 
     // 模型包在下载/校验时轮询进度；测速是后台任务，同样靠轮询取快照
@@ -476,6 +478,77 @@ Item {
                         stepSize: 32
                         value: Sr.tilePreference
                         onEdited: function(v) { Sr.setTile(v) }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 硬件
+            SectionHeader { width: parent.width; text: qsTr("硬件") }
+
+            AppCard {
+                width: parent.width
+                height: hwCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: hwCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppListRow {
+                        width: parent.width
+                        title: qsTr("Vulkan 加速")
+                        subtitle: qsTr("关闭后只用 CPU 推理（排查驱动问题时用）")
+                        AppSwitch {
+                            checked: Sr.vulkanEnabled
+                            onToggled: Sr.setVulkanEnabled(checked)
+                        }
+                    }
+
+                    AppText { text: qsTr("GPU 设备") }
+                    AppCombo {
+                        width: parent.width
+                        options: {
+                            var out = [{ label: qsTr("自动（独显优先）"), value: -1 }]
+                            for (var i = 0; i < Sr.gpuDevices.length; ++i) {
+                                var d = Sr.gpuDevices[i]
+                                var idx = parseInt(String(d.id).replace("gpu", ""))
+                                out.push({
+                                    label: d.label + (d.available ? "" : qsTr("（不可用）")),
+                                    value: isNaN(idx) ? -1 : idx
+                                })
+                            }
+                            return out
+                        }
+                        optionValue: Sr.gpuDevice
+                        onValuePicked: function(v) {
+                            if (v !== null && v !== undefined)
+                                Sr.setGpuDevice(v)
+                        }
+                    }
+
+                    AppButton {
+                        text: qsTr("重新枚举 GPU")
+                        variant: "ghost"
+                        onClicked: Sr.refreshGpuDevices()
+                    }
+
+                    AppText { text: qsTr("CPU 线程数（0 = 自动）") }
+                    AppSlider {
+                        width: parent.width
+                        from: 0
+                        to: 16
+                        stepSize: 1
+                        value: Sr.cpuThreads
+                        onEdited: function(v) { Sr.setCpuThreads(v) }
+                    }
+
+                    AppText {
+                        text: qsTr("改动会在下一次推理时生效（当前会话会被释放重建）。")
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
                     }
                 }
             }

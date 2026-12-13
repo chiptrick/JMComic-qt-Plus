@@ -1,7 +1,14 @@
 #include "vm_detail.h"
 
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+
 #include "appcontext.h"
+#include "cache_path.h"
 #include "download_manager.h"
+#include "hidewords.h"
 #include "jm_api.h"
 #include "models.h"
 
@@ -11,6 +18,45 @@ QString b64(const QString &s)
 {
     return QString::fromLatin1(
         s.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+
+// 与 page_loader.cpp 的 SafeName 同规则（页缓存目录名是这么算出来的）
+QString SafeDir(const QString &s)
+{
+    QString out = s.trimmed();
+    if (out.isEmpty())
+        return QStringLiteral("untitled");
+    for (QChar &c : out) {
+        if (!c.isLetterOrNumber() && c != QLatin1Char('_') && c != QLatin1Char('-')
+            && c != QLatin1Char(' ') && c != QLatin1Char('.'))
+            c = QLatin1Char('_');
+    }
+    while (out.endsWith(QLatin1Char('.')) || out.endsWith(QLatin1Char(' ')))
+        out.chop(1);
+    if (out.isEmpty())
+        return QStringLiteral("untitled");
+    if (out.size() > 60)
+        out = out.left(60);
+    return out;
+}
+
+int RemoveTree(const QString &dir)
+{
+    int removed = 0;
+    QDirIterator it(dir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        if (QFile::remove(it.next()))
+            ++removed;
+    }
+    // 文件删完再收空目录（只删空目录，删不掉的留着）
+    QDirIterator dirs(dir, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    QStringList subdirs;
+    while (dirs.hasNext())
+        subdirs << dirs.next();
+    for (int i = subdirs.size() - 1; i >= 0; --i)
+        QDir().rmdir(subdirs.at(i));
+    QDir().rmdir(dir);
+    return removed;
 }
 
 }  // namespace
@@ -33,6 +79,21 @@ void DetailVm::Wire()
             [this](bool ok, const JmAlbum &album, const QString &err) {
         HandleAlbumReady(ok, album, err);
     });
+
+    connect(api, &JmApi::BuyReady, this,
+            [this](bool ok, const QString &message, const QString &err) {
+                buying_ = false;
+                emit stateChanged();
+                if (!ok) {
+                    emit toast(err.isEmpty() ? QStringLiteral("购买失败") : err,
+                               QStringLiteral("danger"));
+                    return;
+                }
+                purchased_ = true;
+                emit changed();
+                emit toast(message.isEmpty() ? QStringLiteral("购买成功") : message,
+                           QStringLiteral("success"));
+            });
 }
 
 void DetailVm::HandleAlbumReady(bool ok, const JmAlbum &album, const QString &err)
@@ -53,6 +114,22 @@ void DetailVm::HandleAlbumReady(bool ok, const JmAlbum &album, const QString &er
         author_ = album.author;
         description_ = album.description;
         tags_ = album.tags;
+        likes_ = album.likes;
+        views_ = album.views;
+        commentTotal_ = album.commentTotal;
+        price_ = album.price;
+        purchased_ = album.purchased;
+        works_ = album.works;
+        actors_ = album.actors;
+        {
+            // 屏蔽词：详情页与列表用同一套判定，命中时默认盖一层「已屏蔽」
+            Comic probe;
+            probe.id = albumId_;
+            probe.title = title_;
+            probe.author = author_;
+            probe.tags = tags_;
+            hidden_ = HideWords::IsHidden(probe);
+        }
 
         const QString imgDomain = AppContext::I().api()->ImageDomain();
         QString cover = album.cover;
@@ -119,6 +196,17 @@ void DetailVm::simulateAlbumChaptersForTest(const QString &albumId, const QStrin
     HandleAlbumReady(true, album, QString());
 }
 
+void DetailVm::simulateAlbumExtrasForTest(int likes, int views, int commentTotal, int price,
+                                         bool purchased)
+{
+    likes_ = likes;
+    views_ = views;
+    commentTotal_ = commentTotal;
+    price_ = price;
+    purchased_ = purchased;
+    emit changed();
+}
+
 void DetailVm::open(const QString &albumId)
 {
     if (albumId.isEmpty())
@@ -131,10 +219,64 @@ void DetailVm::open(const QString &albumId)
     tags_.clear();
     chapters_.clear();
     error_.clear();
+    likes_ = 0;
+    views_ = 0;
+    commentTotal_ = 0;
+    price_ = 0;
+    purchased_ = false;
+    works_.clear();
+    actors_.clear();
+    hidden_ = false;
+    revealed_ = false;
+    buying_ = false;
     loading_ = true;
     emit changed();
     emit stateChanged();
     AppContext::I().api()->FetchAlbum(albumId);
+}
+
+void DetailVm::reveal()
+{
+    if (!hidden_ || revealed_)
+        return;
+    revealed_ = true;
+    emit changed();
+}
+
+void DetailVm::buy()
+{
+    if (albumId_.isEmpty() || buying_)
+        return;
+    buying_ = true;
+    emit stateChanged();
+    AppContext::I().api()->BuyAlbum(albumId_);
+}
+
+int DetailVm::clearCache()
+{
+    const QString base = QDir(CachePath::PageDir()).filePath(QStringLiteral("v2"));
+    QDir root(base);
+    if (!root.exists()) {
+        emit toast(QStringLiteral("本作品没有页缓存"), QStringLiteral("text"));
+        return 0;
+    }
+    const QStringList subs = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    int removed = 0;
+    for (const QVariant &v : chapters_) {
+        const QString id = v.toMap().value(QStringLiteral("id")).toString();
+        if (id.isEmpty())
+            continue;
+        const QString safe = SafeDir(id);
+        for (const QString &sub : subs) {
+            if (sub != id && sub != safe)
+                continue;
+            removed += RemoveTree(root.filePath(sub));
+        }
+    }
+    emit toast(removed > 0 ? QStringLiteral("已清理 %1 个缓存文件").arg(removed)
+                           : QStringLiteral("本作品没有页缓存"),
+               removed > 0 ? QStringLiteral("success") : QStringLiteral("text"));
+    return removed;
 }
 
 void DetailVm::download(const QVariantList &chapters)
@@ -153,7 +295,8 @@ void DetailVm::download(const QVariantList &chapters)
     }
     if (ids.isEmpty())
         return;
-    AppContext::I().downloads()->EnqueueChapters(albumId_, title_, ids, names, coverUrl_);
+    AppContext::I().downloads()->EnqueueChapters(albumId_, title_, ids, names, coverUrl_, author_,
+                                                 tags_);
     emit toast(QStringLiteral("已加入下载队列（%1 话）").arg(ids.size()), QStringLiteral("success"));
 }
 

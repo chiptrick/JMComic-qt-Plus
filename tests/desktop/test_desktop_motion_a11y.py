@@ -162,6 +162,10 @@ theme_h = (ROOT / "cpp/shell/qmlui/core/theme.h").read_text(
 chk("motion scale", "motionScale" in theme_h and "simulateTimeoutForTest" not in theme_h,
     "Theme.motionScale")
 chk("motion scale env", "JM_MOTION_SCALE" in main_cpp, "JM_MOTION_SCALE")
+chk("motion scale cli", "motion-scale" in main_cpp, "motion-scale")
+chk("low-perf cli", "low-perf" in main_cpp, "low-perf")
+chk("fps auto degrade", "FrameAnimation" in main_qml
+    and "EnableLowPerformance" in main_qml, "FrameAnimation/EnableLowPerformance")
 
 reader_qml = read("pages/PageReader.qml")
 chk("toolbar disabled while fading", "enabled: page.chrome" in reader_qml,

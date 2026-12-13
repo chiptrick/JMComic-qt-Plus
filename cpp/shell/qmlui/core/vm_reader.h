@@ -50,6 +50,8 @@ class ReaderVm : public QObject
     // 亮度（10~100）与夜间滤镜：界面用一层遮罩实现，不动图片本身
     Q_PROPERTY(int brightness READ brightness WRITE setBrightness NOTIFY prefsChanged)
     Q_PROPERTY(bool nightFilter READ nightFilter WRITE setNightFilter NOTIFY prefsChanged)
+    // 首次进入阅读器的帮助浮层是否已经「不再提示」（落盘 ui.ini 的 reader/helpShown）
+    Q_PROPERTY(bool helpShown READ helpShown WRITE setHelpShown NOTIFY prefsChanged)
 
     // ---- 超分 ----
     // 与 pages 等长：某页已超分时是超分后文件的路径，否则是空串（界面用原图）。
@@ -89,6 +91,7 @@ public:
     int scrollMs() const { return scrollMs_; }
     int brightness() const { return brightness_; }
     bool nightFilter() const { return nightFilter_; }
+    bool helpShown() const { return helpShown_; }
 
     QStringList srPaths() const { return srPaths_; }
     bool srAvailable() const { return srAvailable_; }
@@ -106,6 +109,7 @@ public:
     void setScrollMs(int ms);
     void setBrightness(int percent);
     void setNightFilter(bool on);
+    void setHelpShown(bool shown);
 
     Q_INVOKABLE void open(const QString &chapterId, const QString &label);
     // 本地目录（已下载的章节）：直接扫文件，不走网络
@@ -216,6 +220,7 @@ private:
     int scrollMs_ = 100;
     int brightness_ = 100;
     bool nightFilter_ = false;
+    bool helpShown_ = false;
 
     QStringList srPaths_;
     QSet<int> srWanted_;

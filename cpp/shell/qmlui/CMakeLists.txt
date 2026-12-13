@@ -19,7 +19,7 @@ set(CMAKE_AUTOUIC OFF)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Quick QuickControls2 Concurrent
-             ShaderTools LinguistTools)
+             ShaderTools LinguistTools Widgets)
 
 qt_standard_project_setup(I18N_SOURCE_LANGUAGE zh_CN I18N_TRANSLATED_LANGUAGES en_US)
 
@@ -86,7 +86,23 @@ set(JM_KERNEL_SOURCES
     "${JM_UI_DIR}/sr_bench.cpp"
     "${JM_UI_DIR}/app_font.cpp"
     "${JM_UI_DIR}/models.h"
+    # ---- P2/P3 新增内核模块 ----
+    "${JM_UI_DIR}/path_template.cpp"
+    "${JM_UI_DIR}/comicinfo.cpp"
+    "${JM_UI_DIR}/cache_manager.cpp"
+    "${JM_UI_DIR}/ua_pool.cpp"
+    "${JM_UI_DIR}/account_store.cpp"
+    "${JM_UI_DIR}/single_instance.cpp"
+    "${JM_UI_DIR}/saf_picker.cpp"
+    "${JM_UI_DIR}/convert_queue.cpp"
 )
+
+# 系统托盘（QSystemTrayIcon 属于 Qt Widgets）：Android 上没有托盘，不编也不链。
+if (NOT ANDROID)
+    list(APPEND JM_KERNEL_SOURCES
+        "${JM_UI_DIR}/tray_icon.cpp"
+        "${JM_UI_DIR}/tray_icon.h")
+endif()
 
 # core/ 下的 ViewModel 自动收集：新增 VM 不需要改 CMake。
 # 必须用相对路径（qt_add_qml_module 的资源路径要求），所以先 glob 再转相对。
@@ -99,6 +115,19 @@ foreach(_f IN LISTS _jm_core_abs)
 endforeach()
 
 qt_add_executable(jmcomic_qml ${JM_QMLUI_SOURCES} ${JM_KERNEL_SOURCES})
+
+# 回归用最小阅读图片：无仓库/Android APK 环境下 seedReaderImages 从资源复制。
+set(JM_REGRESS_TESTDATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../docs/testdata/http")
+if (EXISTS "${JM_REGRESS_TESTDATA_DIR}/001.png")
+    qt_add_resources(jmcomic_qml "regress_testdata"
+        PREFIX "/regress-testdata"
+        BASE "${JM_REGRESS_TESTDATA_DIR}"
+        FILES
+            "${JM_REGRESS_TESTDATA_DIR}/001.png"
+            "${JM_REGRESS_TESTDATA_DIR}/002.png"
+            "${JM_REGRESS_TESTDATA_DIR}/003.png"
+    )
+endif()
 
 # i18n：中文是源语言，英文 catalogs 由 lrelease 编译为 .qm 并默认嵌入
 # :/i18n 资源前缀（Qt 6.12 的 qt_add_translations 默认行为）。运行时由
@@ -152,9 +181,12 @@ target_include_directories(jmcomic_qml PRIVATE
 )
 
 # QShader（QtGui 内部头 rhi/qshader.h）：解析 qsb 容器取 SPIR-V，需要显式补版本化私有 include。
+# QZipReader（QtCore 内部头 qzipreader_p.h）：本地库导入 zip 用，同样要补版本化私有 include。
 target_include_directories(jmcomic_qml PRIVATE
     "${Qt6_DIR}/../../../include/QtGui/6.12.0"
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui"
+    "${Qt6_DIR}/../../../include/QtCore/6.12.0"
+    "${Qt6_DIR}/../../../include/QtCore/6.12.0/QtCore")
 
 # ---------------------------------------------------------------- Vulkan 计算后端
 if (ANDROID)
@@ -219,6 +251,10 @@ endif()
 
 target_link_libraries(jmcomic_qml PRIVATE
     Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent jmwebp_qml)
+if (NOT ANDROID)
+    # 只为 QSystemTrayIcon（托盘）；界面本身仍然是纯 QML。
+    target_link_libraries(jmcomic_qml PRIVATE Qt6::Widgets)
+endif()
 if (WIN32)
     target_link_libraries(jmcomic_qml PRIVATE psapi)
 endif()

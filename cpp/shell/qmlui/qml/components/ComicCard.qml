@@ -12,12 +12,21 @@ Item {
     required property string metaText
     required property string coverSource
     required property int index
+    // 分类（模型角色 category）。列表接口没给分类时为空串，此时不显示分类行。
+    property string category: ""
 
     signal activated(string comicId)
     signal longPressed(string comicId, real globalX, real globalY)
 
+    // 标题行数：0 = 隐藏，1..3 = 行数，4 = 不限（按 99 行处理）
+    readonly property int titleLines: Settings.titleLines === 4 ? 99 : Settings.titleLines
+    readonly property bool showCategory: Settings.showCategory && category !== ""
+
     implicitWidth: 160
-    implicitHeight: cover.height + Theme.spaceXs + label.implicitHeight + Theme.spaceXs + meta.implicitHeight
+    implicitHeight: cover.height + Theme.spaceXs
+                   + (Settings.titleLines > 0 ? label.implicitHeight + Theme.spaceXs : 0)
+                   + meta.implicitHeight
+                   + (showCategory ? Theme.spaceXs + cat.implicitHeight : 0)
 
     scale: mouse.down ? 0.975 : 1
     Behavior on scale {
@@ -61,7 +70,8 @@ Item {
             id: label
             width: parent.width
             text: card.title
-            maximumLineCount: 2
+            visible: Settings.titleLines > 0
+            maximumLineCount: card.titleLines
             wrapMode: Text.WordWrap
             elide: Text.ElideRight
             font.pixelSize: Theme.fontCaption
@@ -74,6 +84,16 @@ Item {
             variant: "caption"
             tone: "dim"
             visible: card.metaText !== ""
+        }
+
+        AppText {
+            id: cat
+            width: parent.width
+            text: card.category
+            variant: "caption"
+            tone: "accent"
+            visible: card.showCategory
+            font.pixelSize: Settings.categorySize
         }
     }
 

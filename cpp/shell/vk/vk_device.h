@@ -181,4 +181,9 @@ private:
 // 显存预算（MB）：入口统一，便于日志里复现
 quint64 BudgetMbFromEnv();
 
+// 进程级首选设备序号（-1 = 自动：独显优先）。Device::Ensure(preferIndex < 0)
+// 时使用它；设置页改「GPU 设备」后由 SrEngine 写进来。
+void SetPreferredDeviceIndex(int index);
+int PreferredDeviceIndex();
+
 }  // namespace vk

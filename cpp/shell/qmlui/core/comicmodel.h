@@ -31,6 +31,7 @@ public:
         CoverSourceRole,
         FavoriteRole,
         TagsRole,
+        CategoryRole,
     };
 
     explicit ComicListModel(QObject *parent = nullptr);

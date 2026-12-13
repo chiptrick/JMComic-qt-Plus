@@ -90,6 +90,21 @@ public:
     Q_INVOKABLE bool deleteLocalFolder(const QString &folderId);
     Q_INVOKABLE bool moveLocalFavorite(const QString &id, const QString &folderId);
     Q_INVOKABLE void selectLocalFolder(const QString &folderId);
+    // 批量移动 / 批量移除本地收藏：返回真正生效的条数（不存在的 id 不计入）
+    Q_INVOKABLE int moveLocalFavorites(const QStringList &ids, const QString &folderId);
+    Q_INVOKABLE int removeLocalFavorites(const QStringList &ids);
+
+    // ---- 导入到本地库 ----
+    // 把一个目录（或 zip）导入下载根，登记成「本地」页签里的一部作品。
+    //   * 目录里已有子目录 → 整个目录作为作品，子目录即章节；
+    //   * 目录里只有图片 → 包一层同名章节目录（本地库按「作品/章节」两级扫描）。
+    // 目标已存在同名作品时拒绝导入，不覆盖用户已有数据。
+    Q_INVOKABLE bool importDir(const QString &srcDir);
+    Q_INVOKABLE bool importZip(const QString &zipPath);
+    // 拖放导入：逐个判断是目录还是 zip，返回成功导入的个数
+    Q_INVOKABLE int importPaths(const QStringList &paths);
+    // 把 "file:///C:/..." 转成本地路径（拖放给的是 URL）
+    Q_INVOKABLE QString urlToPath(const QString &url) const;
     // 当前本地收藏夹里的某部作品是否已收藏（详情页据此显示「已收藏」）
     Q_INVOKABLE bool isLocalFavorite(const QString &id) const;
     // 把某部本地作品的全部章节目录串起来，供阅读器「全部阅读」用

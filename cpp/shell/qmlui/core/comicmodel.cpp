@@ -3,6 +3,7 @@
 #include <QByteArray>
 
 #include "cover_provider.h"
+#include "hidewords.h"
 
 namespace {
 
@@ -22,6 +23,7 @@ Comic ComicFromItem(const JmComicItem &it, const QString &imgDomain)
     c.id = it.id;
     c.title = it.name;
     c.author = it.author;
+    c.category = it.category;
     if (!it.category.isEmpty())
         c.tags = QStringList{it.category};
     c.status = QStringLiteral("连载中");
@@ -88,6 +90,8 @@ QVariant ComicListModel::data(const QModelIndex &index, int role) const
         return c.favorite;
     case TagsRole:
         return c.tags;
+    case CategoryRole:
+        return c.category;
     case CoverSourceRole:
         return QStringLiteral("image://covers/") + coverRequest(c) + QLatin1Char('.')
                + QString::number(revById_.value(c.id, 0));
@@ -103,11 +107,15 @@ QHash<int, QByteArray> ComicListModel::roleNames() const
         {MetaRole, "metaText"},   {StatusRole, "status"},     {ChaptersRole, "chapters"},
         {ReadChapterRole, "readChapter"}, {UpdatedRole, "updated"},
         {CoverSourceRole, "coverSource"}, {FavoriteRole, "favorite"}, {TagsRole, "tags"},
+        {CategoryRole, "category"},
     };
 }
 
-void ComicListModel::setComics(const QVector<Comic> &comics)
+void ComicListModel::setComics(const QVector<Comic> &raw)
 {
+    // 屏蔽词是列表的唯一过滤点：所有列表（首页/搜索/分类/收藏/观看记录）都走这里，
+    // 过滤放在填充处而不是各个页面，才能保证「改了词立刻全站生效」。
+    const QVector<Comic> comics = HideWords::Filter(raw);
     // 同数量优先原地 dataChanged：刷新/切分类时委托不重建，入场动效不被打断。
     if (items_.size() == comics.size() && !items_.isEmpty()) {
         items_ = comics;
@@ -131,8 +139,9 @@ void ComicListModel::setComics(const QVector<Comic> &comics)
     emit countChanged();
 }
 
-void ComicListModel::appendComics(const QVector<Comic> &more)
+void ComicListModel::appendComics(const QVector<Comic> &raw)
 {
+    const QVector<Comic> more = HideWords::Filter(raw);
     if (more.isEmpty())
         return;
     beginInsertRows(QModelIndex(), items_.size(), items_.size() + more.size() - 1);

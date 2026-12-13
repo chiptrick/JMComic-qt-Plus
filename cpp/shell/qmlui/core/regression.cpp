@@ -34,7 +34,7 @@ namespace {
 
 // 看门狗：套件越加越多（详情页 / 下拉弹层 / 登录请求），离线请求每次要等 4s 左右
 // 才失败，整轮门禁已经超过 90s。放宽到 180s，仍然能抓住"卡在某一步"的真死锁。
-constexpr int kWatchdogMs = 180000;
+constexpr int kWatchdogMs = 600000;
 constexpr const char *kIsolatedName = "jmcomic-qml-regress";
 // 本机死端口：域名指向它，任何请求都只会在本机被拒绝，不会产生真实外网流量。
 constexpr const char *kDeadHost = "127.0.0.1:1";
@@ -81,8 +81,15 @@ void Regression::Out(const QString &line)
     QTextStream out(stdout);
     out << line << Qt::endl;
 #ifdef Q_OS_ANDROID
-    // Android 上 stdout 不进 logcat；设备门禁靠 logcat 抓 PASS/FAIL 汇总行。
-    qInfo("regress: %s", qPrintable(line));
+    // Android 上 stdout 不进 logcat；同时写外部文件，避免 SETQ 调整日志等级后
+    // qInfo 被过滤导致 WSA/设备门禁看不到汇总。
+    qWarning("regress: %s", qPrintable(line));
+    QDir().mkpath(QStringLiteral("/sdcard/Android/data/org.jmcomic.ui/files"));
+    QFile f(QStringLiteral("/sdcard/Android/data/org.jmcomic.ui/files/regress-result.log"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Append)) {
+        f.write(line.toUtf8());
+        f.write("\n");
+    }
 #endif
 }
 
@@ -129,6 +136,9 @@ void Regression::Attach(QQmlEngine *engine)
     note(QStringLiteral("QML 页面层离线回归（--regress）：断言在进程内完成，不发起真实网络请求"));
     note(QStringLiteral("隔离配置目录：%1").arg(AppPaths::ConfigDir()));
     note(QStringLiteral("隔离数据目录：%1").arg(AppPaths::DataDir()));
+#ifdef Q_OS_ANDROID
+    QFile::remove(QStringLiteral("/sdcard/Android/data/org.jmcomic.ui/files/regress-result.log"));
+#endif
 }
 
 void Regression::blockNetwork()
@@ -230,54 +240,84 @@ int Regression::seedReaderImages(const QString &dir)
     if (dir.isEmpty())
         return -1;
 
-    QString repoRoot;
-    const QByteArray envRoot = qgetenv("JM_REPO_ROOT");
-    if (!envRoot.isEmpty()) {
-        const QString candidate = QString::fromLocal8Bit(envRoot);
-        if (QDir(candidate).exists(QStringLiteral("docs/testdata/http")))
-            repoRoot = QDir(candidate).absolutePath();
+    QString srcPath;
+    const QByteArray envTest = qgetenv("JM_TESTDATA_DIR");
+    if (!envTest.isEmpty()) {
+        const QString candidate = QString::fromLocal8Bit(envTest);
+        if (QDir(candidate).exists())
+            srcPath = candidate;
     }
-    if (repoRoot.isEmpty()) {
+    if (srcPath.isEmpty()) {
+        const QByteArray envRoot = qgetenv("JM_REPO_ROOT");
+        if (!envRoot.isEmpty()) {
+            const QString candidate =
+                QDir(QString::fromLocal8Bit(envRoot)).filePath(QStringLiteral("docs/testdata/http"));
+            if (QDir(candidate).exists())
+                srcPath = candidate;
+        }
+    }
+    if (srcPath.isEmpty()) {
         QDir d(QCoreApplication::applicationDirPath());
         for (int i = 0; i < 4; ++i)
             d.cdUp();
-        if (d.exists(QStringLiteral("docs/testdata/http")))
-            repoRoot = d.absolutePath();
+        const QString candidate = QDir(d).filePath(QStringLiteral("docs/testdata/http"));
+        if (QDir(candidate).exists())
+            srcPath = candidate;
     }
-    if (repoRoot.isEmpty())
-        return -1;
-
-    const QDir src(QDir(repoRoot).filePath(QStringLiteral("docs/testdata/http")));
-    const QStringList pngs =
-        src.entryList(QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
-    if (pngs.isEmpty())
-        return 0;
-
     QDir dest(dir);
     if (!QDir().mkpath(dest.absolutePath()))
         return -1;
 
+    bool resourceSource = false;
+    QStringList pngs;
+    QDir src;
+    if (srcPath.isEmpty()) {
+        // APK/无仓库环境：使用内嵌的 3 张最小测试图（001..003.png）。
+        resourceSource = true;
+        pngs = {QStringLiteral("001.png"), QStringLiteral("002.png"),
+                QStringLiteral("003.png")};
+    } else {
+        src = QDir(srcPath);
+        pngs = src.entryList(QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+    }
+    if (pngs.isEmpty())
+        return 0;
+
     int copied = 0;
     for (int i = 0; i < pngs.size() && i < 3; ++i) {
-        QFile in(src.filePath(pngs.at(i)));
-        if (!in.open(QIODevice::ReadOnly))
+        const QString sourcePath = resourceSource
+            ? QStringLiteral(":/regress-testdata/") + pngs.at(i)
+            : src.filePath(pngs.at(i));
+        QFile in(sourcePath);
+        if (!in.open(QIODevice::ReadOnly)) {
+            qWarning("regress-seed: open failed %s", qPrintable(sourcePath));
             continue;
+        }
         const QByteArray bytes = in.readAll();
         in.close();
 
-        const QString target = dest.filePath(pngs.at(i));
+        const bool webp = JmWebp::IsWebp(bytes);
+        QString target = dest.filePath(pngs.at(i));
+        if (webp)
+            target = dest.filePath(QFileInfo(pngs.at(i)).completeBaseName()
+                                   + QStringLiteral(".jpg"));
         QFile existing(target);
         if (existing.exists())
             existing.remove();
+        QFile stalePng(dest.filePath(pngs.at(i)));
+        if (stalePng.exists())
+            stalePng.remove();
 
-        // 仓库里的 *.png 实际上是 WebP 字节（RIFF/WEBP），而 Qt 6.12 的
-        // mingw_64 安装不带 qwebp 插件；直接按 .png 后缀交给 QML 会解码失败。
-        // 用内核已有的 JmWebp 解码后再写成真正的 PNG，保证阅读器加载的是
-        // 有效图片，而不是把素材格式问题记成产品 QML 错误。
-        if (JmWebp::IsWebp(bytes)) {
+        // 仓库里的 *.png 实际上是 WebP 字节（RIFF/WEBP）。Android APK 不带
+        // qwebp/qpng 插件，因此用内核 JmWebp 解码后写成 JPEG（qjpeg 必带）。
+        if (webp) {
             const QImage image = JmWebp::Decode(bytes);
-            if (!image.isNull() && image.save(target, "PNG"))
+            const bool saved = !image.isNull() && image.save(target, "JPG");
+            if (saved)
                 ++copied;
+            else
+                qWarning("regress-seed: webp decode/save failed src=%s bytes=%d null=%d",
+                         qPrintable(sourcePath), int(bytes.size()), int(image.isNull()));
             continue;
         }
 

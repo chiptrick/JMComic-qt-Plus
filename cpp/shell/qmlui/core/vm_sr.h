@@ -28,6 +28,12 @@ class SrVm : public QObject
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool anyActive READ anyActive NOTIFY stateChanged)
+    // ---- GPU 设备 / CPU 核数 / Vulkan 总开关 ----
+    // [{id, label, available, note}]（首次枚举会建 Vulkan 实例，页面打开时再调）
+    Q_PROPERTY(QVariantList gpuDevices READ gpuDevices NOTIFY changed)
+    Q_PROPERTY(int gpuDevice READ gpuDevice NOTIFY changed)
+    Q_PROPERTY(int cpuThreads READ cpuThreads NOTIFY changed)
+    Q_PROPERTY(bool vulkanEnabled READ vulkanEnabled NOTIFY changed)
     // 模型测速（子对象：Sr.bench.xxx）。新页面层只在超分页挂这一份，不新开单例。
     Q_PROPERTY(SrBenchVm *bench READ bench CONSTANT)
 
@@ -48,6 +54,10 @@ public:
     QString status() const { return status_; }
     bool busy() const { return busy_; }
     bool anyActive() const { return anyActive_; }
+    QVariantList gpuDevices() const { return gpuDevices_; }
+    int gpuDevice() const;
+    int cpuThreads() const;
+    bool vulkanEnabled() const;
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool selectModel(const QString &name);
@@ -58,6 +68,12 @@ public:
     Q_INVOKABLE void refreshManifest();
     // 模型包在下载/校验时由界面轮询刷新进度
     Q_INVOKABLE void poll();
+    // 枚举 GPU（会建 Vulkan 实例，页面打开时调一次即可）
+    Q_INVOKABLE void refreshGpuDevices();
+    // index：-1 = 自动（独显优先），0..15 = 指定物理设备
+    Q_INVOKABLE bool setGpuDevice(int index);
+    Q_INVOKABLE bool setCpuThreads(int n);
+    Q_INVOKABLE bool setVulkanEnabled(bool on);
 
 signals:
     void changed();
@@ -81,5 +97,6 @@ private:
     QString status_;
     bool busy_ = false;
     bool anyActive_ = false;
+    QVariantList gpuDevices_;
     SrBenchVm *bench_ = nullptr;
 };
