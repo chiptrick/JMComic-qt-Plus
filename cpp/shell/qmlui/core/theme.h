@@ -48,6 +48,9 @@ class Theme : public QObject
     Q_PROPERTY(QColor info READ info NOTIFY changed)
     Q_PROPERTY(QColor scrim READ scrim NOTIFY changed)
     Q_PROPERTY(QColor shadow READ shadow NOTIFY changed)
+    // 阅读器遮罩：亮度压暗（纯黑）与夜间滤镜（琥珀色），与主题深浅无关
+    Q_PROPERTY(QColor readerDim READ readerDim CONSTANT)
+    Q_PROPERTY(QColor nightTint READ nightTint CONSTANT)
 
     // 间距（4 的倍数）
     Q_PROPERTY(int spaceXs READ spaceXs CONSTANT)
@@ -127,6 +130,8 @@ public:
     QColor info() const { return info_; }
     QColor scrim() const { return scrim_; }
     QColor shadow() const { return shadow_; }
+    QColor readerDim() const { return readerDim_; }
+    QColor nightTint() const { return nightTint_; }
 
     int spaceXs() const { return 4; }
     int spaceSm() const { return 8; }
@@ -202,4 +207,5 @@ private:
     QColor accent_, accentHover_, accentSoft_;
     QColor danger_, dangerSoft_, success_, warning_, info_;
     QColor scrim_, shadow_;
+    QColor readerDim_, nightTint_;
 };

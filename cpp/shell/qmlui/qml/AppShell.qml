@@ -49,13 +49,15 @@ Item {
         Component { id: cAbout; PageAbout {} }
         Component { id: cNas; PageNas {} }
         Component { id: cComments; PageComments {} }
+        Component { id: cMyComments; PageMyComments {} }
 
         Component.onCompleted: map = {
             "home": cHome, "category": cCategory, "library": cLibrary,
             "downloads": cDownloads, "me": cMe, "search": cSearch,
             "detail": cDetail, "reader": cReader, "settings": cSettings,
             "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "account": cAccount,
-            "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments
+            "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments,
+            "myComments": cMyComments
         }
     }
 
@@ -81,6 +83,7 @@ Item {
         switch (page) {
         case "detail":
         case "comments":
+        case "myComments":
         case "reader":
             return "home"
         case "proxy":

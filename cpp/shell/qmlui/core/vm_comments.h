@@ -25,6 +25,9 @@ class CommentsVm : public QObject
     Q_PROPERTY(bool sending READ sending NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(int total READ total NOTIFY stateChanged)
+    Q_PROPERTY(int page READ page NOTIFY stateChanged)
+    Q_PROPERTY(bool loadingMore READ loadingMore NOTIFY stateChanged)
+    Q_PROPERTY(bool hasMore READ hasMore NOTIFY stateChanged)
     // 回复目标：replyToId 为空 = 直接评论作品；非空 = 回复那条评论
     Q_PROPERTY(QString replyToId READ replyToId NOTIFY stateChanged)
     Q_PROPERTY(QString replyToUser READ replyToUser NOTIFY stateChanged)
@@ -38,10 +41,15 @@ public:
     bool sending() const { return sending_; }
     QString error() const { return error_; }
     int total() const { return total_; }
+    int page() const { return page_; }
+    bool loadingMore() const { return loadingMore_; }
+    bool hasMore() const { return hasMore_; }
     QString replyToId() const { return replyToId_; }
     QString replyToUser() const { return replyToUser_; }
 
     Q_INVOKABLE void load(const QString &albumId, int page = 1);
+    // 滚到底时加载下一页（没有更多 / 正在加载时是空操作）
+    Q_INVOKABLE void loadMore();
     // 顶层评论
     Q_INVOKABLE bool send(const QString &text);
     // 回复某条评论（commentId = 父评论 CID）
@@ -64,6 +72,9 @@ private:
     bool sending_ = false;
     QString error_;
     int total_ = 0;
+    int page_ = 0;
+    bool loadingMore_ = false;
+    bool hasMore_ = false;
     QString replyToId_;
     QString replyToUser_;
 };

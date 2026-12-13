@@ -20,7 +20,8 @@ Item {
     property string pageTitle: qsTr("书架")
 
     property int tab: 0
-    readonly property var tabTitles: [qsTr("收藏"), qsTr("本地"), qsTr("历史")]
+    readonly property var tabTitles: [qsTr("收藏"), qsTr("本地"), qsTr("观看记录"),
+                                       qsTr("本地收藏"), qsTr("历史")]
 
     // 收藏夹选项：「全部」由界面补，folder_id 传 "0"（与 Python GetFavoritesReq2 一致）
     readonly property var folderItems: {
@@ -30,20 +31,34 @@ Item {
         return list
     }
 
+    // 本地收藏夹选项：本地没有「全部」这个服务端 folder，id 传空串
+    readonly property var localFolderItems: {
+        var list = [{ id: "", name: qsTr("全部") }]
+        for (var i = 0; i < Library.localFolders.length; ++i)
+            list.push({ id: Library.localFolders[i].id, name: Library.localFolders[i].name })
+        return list
+    }
+
     property string deleteTargetId: ""
     property string deleteTargetName: ""
+    property string localDeleteTargetId: ""
+    property string localDeleteTargetName: ""
+    property string localMoveTargetId: ""
 
     Component.onCompleted: {
         Library.reloadLocal()
-        if (App.loggedIn)
+        if (App.loggedIn) {
             Library.loadFavorites()
+            Library.loadWatchList()
+        }
     }
 
     onTabChanged: {
         if (tab === 0 && App.loggedIn && Library.favorites.count === 0)
             Library.loadFavorites()
+        if (tab === 2 && App.loggedIn && Library.watchList.count === 0)
+            Library.loadWatchList()
     }
-
     Column {
         anchors.fill: parent
         anchors.margins: Theme.spaceMd
@@ -239,11 +254,185 @@ Item {
             }
         }
 
-        // ---------------------------------------------------------- 历史
+        // ---------------------------------------------------------- 观看记录（云端）
         Item {
             width: parent.width
             height: parent.height - y
             opacity: page.tab === 2 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
+
+            EmptyState {
+                anchors.centerIn: parent
+                width: parent.width
+                opacity: !App.loggedIn ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
+                iconName: "user"
+                title: qsTr("未登录")
+                description: qsTr("登录后才能看到云端观看记录。")
+                actionText: qsTr("去登录")
+                onActionClicked: Nav.push("account", {})
+            }
+
+            EmptyState {
+                anchors.centerIn: parent
+                width: parent.width
+                opacity: App.loggedIn && !Library.watchLoading
+                         && Library.watchList.count === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
+                iconName: Library.watchError !== "" ? "info" : "clock"
+                title: Library.watchError !== "" ? qsTr("观看记录加载失败") : qsTr("还没有观看记录")
+                description: Library.watchError
+                tone: Library.watchError !== "" ? "danger" : "text"
+                actionText: Library.watchError !== "" ? qsTr("重试") : ""
+                onActionClicked: Library.loadWatchList()
+            }
+
+            ComicGrid {
+                anchors.fill: parent
+                opacity: App.loggedIn && Library.watchList.count > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
+                model: Library.watchList
+                onActivated: function(comicId) { Nav.push("detail", { id: comicId }) }
+                onReachedBottom: Library.loadMoreWatchList()
+            }
+
+            AppBusy {
+                running: page.visible && Library.watchLoading
+                announceChanges: true
+                anchors.centerIn: parent
+            }
+        }
+
+        // ---------------------------------------------------------- 本地收藏（本机收藏夹）
+        Item {
+            width: parent.width
+            height: parent.height - y
+            opacity: page.tab === 3 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
+
+            Column {
+                anchors.fill: parent
+                spacing: Theme.spaceSm
+
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+
+                    ListView {
+                        id: localFolderRow
+                        width: parent.width - localManageBtn.width - Theme.spaceSm
+                        height: Theme.touchMin
+                        orientation: ListView.Horizontal
+                        spacing: Theme.spaceSm
+                        clip: true
+                        model: page.localFolderItems
+
+                        delegate: AppButton {
+                            required property var modelData
+                            text: modelData.name
+                            variant: Library.localFolderId === modelData.id ? "primary"
+                                                                             : "secondary"
+                            onClicked: Library.selectLocalFolder(modelData.id)
+                        }
+                    }
+
+                    AppButton {
+                        id: localManageBtn
+                        text: qsTr("管理")
+                        variant: "ghost"
+                        iconName: "folder"
+                        onClicked: localManageSheet.open()
+                    }
+                }
+
+                Item {
+                    width: parent.width
+                    height: parent.height - y
+
+                    EmptyState {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        opacity: Library.localFavorites.length === 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
+                        iconName: "heart"
+                        title: qsTr("还没有本地收藏")
+                        description: qsTr("在作品详情页点「本地收藏」就会出现在这里；"
+                                          + "本地收藏不依赖账号，也不占云端收藏数。")
+                    }
+
+                    ListView {
+                        id: localFavList
+                        anchors.fill: parent
+                        opacity: Library.localFavorites.length > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
+                        model: Library.localFavorites
+                        clip: true
+                        spacing: Theme.spaceXs
+
+                        delegate: AppListRow {
+                            required property var modelData
+                            width: ListView.view.width
+                            iconName: "bookmark"
+                            title: modelData.title !== "" ? modelData.title
+                                                          : qsTr("作品 %1").arg(modelData.id)
+                            subtitle: modelData.author
+                            clickable: true
+                            onClicked: Nav.push("detail", { id: modelData.id })
+
+                            AppIconButton {
+                                iconName: "folder"
+                                accessibleName: qsTr("移动到收藏夹")
+                                onClicked: {
+                                    page.localMoveTargetId = modelData.id
+                                    localMoveSheet.open()
+                                }
+                            }
+
+                            AppIconButton {
+                                iconName: "trash"
+                                accessibleName: qsTr("移出本地收藏")
+                                iconColor: Theme.danger
+                                onClicked: Library.removeLocalFavorite(modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- 历史
+        Item {
+            width: parent.width
+            height: parent.height - y
+            opacity: page.tab === 4 ? 1 : 0
             visible: opacity > 0
             Behavior on opacity {
                 enabled: Theme.motionEnabled
@@ -323,6 +512,15 @@ Item {
         z: 50
     }
 
+    AppScrollBar {
+        target: localFavList
+        x: localFavList.mapToItem(page, 0, 0).x
+        y: localFavList.mapToItem(page, 0, 0).y
+        width: localFavList.width
+        height: localFavList.height
+        z: 50
+    }
+
     function openLocalAlbum(album) {
         localSheet.album = album
         localSheet.open()
@@ -331,6 +529,11 @@ Item {
     function createFolder() {
         if (Library.createFolder(newName.text))
             newName.text = ""
+    }
+
+    function createLocalFolder() {
+        if (Library.createLocalFolder(localNewName.text))
+            localNewName.text = ""
     }
 
     Dialog {
@@ -378,6 +581,23 @@ Item {
                         localSheet.close()
                         Nav.push("reader", { localDir: dir, label: modelData })
                     }
+                }
+            }
+
+            // 全部阅读：把这一部的所有章节目录串成一章连续读
+            AppButton {
+                width: parent.width
+                text: qsTr("全部阅读（%1 话）").arg(localSheet.album
+                                                  ? localSheet.album.chapters.length : 0)
+                enabled: localSheet.album && localSheet.album.chapters.length > 0
+                onClicked: {
+                    var album = localSheet.album
+                    var dirs = []
+                    for (var i = 0; i < album.chapters.length; ++i)
+                        dirs.push({ dir: album.dir + "/" + album.chapters[i],
+                                    name: album.chapters[i] })
+                    localSheet.close()
+                    Nav.push("reader", { localDirs: dirs, label: album.title })
                 }
             }
 
@@ -561,6 +781,183 @@ Item {
                 onClicked: moveSheet.close()
             }
         }
+    }
+
+    // ------------------------------------------------------------ 本地收藏夹管理
+    Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
+        id: localManageSheet
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            width: localManageSheet.availableWidth
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("管理本地收藏夹")
+                variant: "subtitle"
+            }
+
+            Row {
+                width: parent.width
+                spacing: Theme.spaceSm
+
+                TextField {
+                    id: localNewName
+                    Accessible.name: qsTr("新收藏夹名称")
+                    width: parent.width - localCreateBtn.width - Theme.spaceSm
+                    height: Theme.touchMin
+                    placeholderText: qsTr("新收藏夹名称")
+                    color: Theme.text
+                    font.pixelSize: Theme.fontBody
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: localNewName.activeFocus ? Theme.accent : Theme.divider
+                    }
+                    onAccepted: page.createLocalFolder()
+                }
+
+                AppButton {
+                    id: localCreateBtn
+                    text: qsTr("新建")
+                    iconName: "plus"
+                    enabled: localNewName.text.trim() !== ""
+                    onClicked: page.createLocalFolder()
+                }
+            }
+
+            EmptyState {
+                width: parent.width
+                opacity: Library.localFolders.length === 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
+                iconName: "folder"
+                title: qsTr("还没有本地收藏夹")
+                description: qsTr("在上面输入名称就能新建一个。")
+            }
+
+            ListView {
+                width: parent.width
+                height: Math.min(240, contentHeight)
+                opacity: Library.localFolders.length > 0 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
+                model: Library.localFolders
+                clip: true
+                spacing: Theme.spaceXs
+
+                delegate: AppListRow {
+                    required property var modelData
+                    width: ListView.view.width
+                    iconName: "folder"
+                    title: modelData.name
+
+                    AppIconButton {
+                        iconName: "trash"
+                        accessibleName: qsTr("删除收藏夹")
+                        iconColor: Theme.danger
+                        onClicked: {
+                            page.localDeleteTargetId = modelData.id
+                            page.localDeleteTargetName = modelData.name
+                            localDeleteConfirm.open()
+                        }
+                    }
+                }
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("关闭")
+                variant: "ghost"
+                onClicked: localManageSheet.close()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 移动本地收藏
+    Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
+        id: localMoveSheet
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            width: localMoveSheet.availableWidth
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("移动到收藏夹")
+                variant: "subtitle"
+            }
+
+            ListView {
+                width: parent.width
+                height: Math.min(280, contentHeight)
+                model: page.localFolderItems
+                clip: true
+                spacing: Theme.spaceXs
+
+                delegate: AppListRow {
+                    required property var modelData
+                    width: ListView.view.width
+                    iconName: "folder"
+                    title: modelData.name
+                    clickable: true
+                    onClicked: {
+                        localMoveSheet.close()
+                        Library.moveLocalFavorite(page.localMoveTargetId, modelData.id)
+                    }
+                }
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("取消")
+                variant: "ghost"
+                onClicked: localMoveSheet.close()
+            }
+        }
+    }
+
+    ConfirmDialog {
+        id: localDeleteConfirm
+        title: qsTr("删除本地收藏夹")
+        message: qsTr("将删除本地收藏夹「%1」，其中的作品会回到「全部」。此操作无法撤销。")
+                 .arg(page.localDeleteTargetName)
+        confirmText: qsTr("删除")
+        danger: true
+        onConfirmed: Library.deleteLocalFolder(page.localDeleteTargetId)
     }
 
     ConfirmDialog {

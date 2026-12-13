@@ -38,6 +38,10 @@ public:
     // 测试支撑：不经网络注入一条迟到/当前响应。
     Q_INVOKABLE void simulateAlbumReadyForTest(const QString &albumId, const QString &title);
     Q_INVOKABLE void simulateAlbumFailedForTest(const QString &albumId, const QString &err);
+    // 测试支撑：不触发任何网络请求，直接注入一条带 N 话的作品（多章节布局 /
+    // 滚轮用例用）。open() 会发请求，离线时失败的响应会把注入的数据盖掉。
+    Q_INVOKABLE void simulateAlbumChaptersForTest(const QString &albumId, const QString &title,
+                                                 int chapterCount);
     // 下载：一次可给多章（详情页「下载全部 / 最新 N 话 / 自选」）
     Q_INVOKABLE void download(const QVariantList &chapters);
     Q_INVOKABLE void downloadAll();

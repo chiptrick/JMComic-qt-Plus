@@ -325,6 +325,10 @@ void Theme::Rebuild()
     warning_ = QColor(0xFF, 0xC1, 0x07);
     success_ = QColor(0x17, 0xA2, 0xB8);
     info_ = QColor(0x4C, 0x9A, 0xFF);
+    // 阅读器遮罩：亮度调节压暗用纯黑，夜间滤镜用琥珀色。两种都与主题无关
+    // （压的是图片本身的亮度，不是界面），因此不随深浅色变化。
+    readerDim_ = QColor(0, 0, 0);
+    nightTint_ = QColor(0x3A, 0x2A, 0x00);
 
     if (fontFamily_.isEmpty())
         fontFamily_ = AppFont::I().ResolvedFamily();

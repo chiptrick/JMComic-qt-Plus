@@ -1,7 +1,12 @@
-// 书架（QML 单例 Library）：收藏 / 本地（已下载） / 历史（真实落盘）。
+// 书架（QML 单例 Library）：收藏 / 本地（已下载） / 云端观看记录 / 本地收藏 / 历史。
 //
 // 旧层把「我的收藏 / 本地收藏 / 我的评论 / 本地记录 / 观看记录」五个近义入口并列，
-// 其中「本地收藏」实际扫的是下载目录、并不是收藏。这里合并成三个语义明确的页签。
+// 其中「本地收藏」实际扫的是下载目录、并不是收藏。这里合并成五个语义明确的页签：
+//   * 收藏 —— 云端收藏（账号级）
+//   * 本地 —— 已下载到本机的作品（按目录扫描）
+//   * 观看记录 —— 云端观看记录（账号级）
+//   * 本地收藏 —— 本机收藏夹（与云端无关，不登录也能用）
+//   * 历史 —— 本机阅读记录（真实落盘）
 //
 // 多收藏夹（已接入，接口与 Python 版逐字对齐）：
 //   * 收藏夹列表  GET  /favorite 的 folder_list 字段
@@ -22,10 +27,22 @@ class LibraryVm : public QObject
     Q_OBJECT
     Q_PROPERTY(ComicListModel *favorites READ favorites CONSTANT)
     Q_PROPERTY(ComicListModel *watchList READ watchList CONSTANT)
+    Q_PROPERTY(int watchTotal READ watchTotal NOTIFY stateChanged)
+    Q_PROPERTY(bool watchLoading READ watchLoading NOTIFY stateChanged)
+    Q_PROPERTY(QString watchError READ watchError NOTIFY stateChanged)
+    Q_PROPERTY(int watchPage READ watchPage NOTIFY stateChanged)
+    Q_PROPERTY(bool watchHasMore READ watchHasMore NOTIFY stateChanged)
     // [{albumId, albumTitle, chapterId, chapterName, at}]
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
     // [{title, dir, chapters}]
     Q_PROPERTY(QVariantList local READ local NOTIFY localChanged)
+    // ---- 本地收藏（本机收藏夹，与云端无关）----
+    // [{id, title, author, coverUrl, dir, folderId, at}]
+    Q_PROPERTY(QVariantList localFavorites READ localFavorites NOTIFY localFavoritesChanged)
+    // [{id, name}]
+    Q_PROPERTY(QVariantList localFolders READ localFolders NOTIFY localFavoritesChanged)
+    // 当前本地收藏夹 id；空串 = 「全部」
+    Q_PROPERTY(QString localFolderId READ localFolderId NOTIFY stateChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(int favoritesTotal READ favoritesTotal NOTIFY stateChanged)
@@ -41,8 +58,16 @@ public:
 
     ComicListModel *favorites() const { return favorites_; }
     ComicListModel *watchList() const { return watchList_; }
+    int watchTotal() const { return watchTotal_; }
+    bool watchLoading() const { return watchLoading_; }
+    QString watchError() const { return watchError_; }
+    int watchPage() const { return watchPage_; }
+    bool watchHasMore() const { return watchHasMore_; }
     QVariantList history() const { return history_; }
     QVariantList local() const { return local_; }
+    QVariantList localFavorites() const { return localFavorites_; }
+    QVariantList localFolders() const { return localFolders_; }
+    QString localFolderId() const { return localFolderId_; }
     bool loading() const { return loading_; }
     QString error() const { return error_; }
     int favoritesTotal() const { return favoritesTotal_; }
@@ -52,8 +77,24 @@ public:
 
     Q_INVOKABLE void loadFavorites();
     Q_INVOKABLE void loadWatchList();
+    // 云端观看记录翻下一页（没有更多 / 正在加载时是空操作）
+    Q_INVOKABLE void loadMoreWatchList();
     Q_INVOKABLE void reloadLocal();
     Q_INVOKABLE void clearHistory();
+    // 本地收藏
+    Q_INVOKABLE bool addLocalFavorite(const QString &id, const QString &title,
+                                      const QString &author, const QString &coverUrl,
+                                      const QString &dir, const QString &folderId);
+    Q_INVOKABLE bool removeLocalFavorite(const QString &id);
+    Q_INVOKABLE bool createLocalFolder(const QString &name);
+    Q_INVOKABLE bool deleteLocalFolder(const QString &folderId);
+    Q_INVOKABLE bool moveLocalFavorite(const QString &id, const QString &folderId);
+    Q_INVOKABLE void selectLocalFolder(const QString &folderId);
+    // 当前本地收藏夹里的某部作品是否已收藏（详情页据此显示「已收藏」）
+    Q_INVOKABLE bool isLocalFavorite(const QString &id) const;
+    // 把某部本地作品的全部章节目录串起来，供阅读器「全部阅读」用
+    // 返回 [{dir, name}]；空数组 = 该作品没有可阅读的本地章节
+    Q_INVOKABLE QVariantList localAlbumDirs(const QString &id) const;
     Q_INVOKABLE void setCoverWidth(int w);
     // 切收藏夹并重新拉列表（folderId 传空 = 全部）
     Q_INVOKABLE void selectFolder(const QString &folderId);
@@ -65,6 +106,7 @@ public:
 signals:
     void historyChanged();
     void localChanged();
+    void localFavoritesChanged();
     void stateChanged();
     void foldersChanged();
     void toast(QString text, QString tone);
@@ -73,14 +115,23 @@ private:
     LibraryVm();
     void Wire();
     void RefreshHistory();
+    void RefreshLocalFavorites();
     // 收藏夹写操作的统一前置：未登录 / 已有操作在飞时拒绝（防连点）
     bool BeginFolderOp(const QString &op);
     void ReloadCurrentFolder();
 
     ComicListModel *favorites_ = nullptr;
     ComicListModel *watchList_ = nullptr;
+    int watchTotal_ = 0;
+    bool watchLoading_ = false;
+    QString watchError_;
+    int watchPage_ = 0;
+    bool watchHasMore_ = false;
     QVariantList history_;
     QVariantList local_;
+    QVariantList localFavorites_;
+    QVariantList localFolders_;
+    QString localFolderId_ = QString();
     bool loading_ = false;
     QString error_;
     int favoritesTotal_ = 0;

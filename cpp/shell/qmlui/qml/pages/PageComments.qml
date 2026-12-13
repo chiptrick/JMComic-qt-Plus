@@ -75,6 +75,12 @@ Item {
                 clip: true
                 spacing: Theme.spaceSm
 
+                // 滚到底加载下一页（之前只拉第 1 页）
+                onContentYChanged: {
+                    if (contentHeight > 0 && contentY + height >= contentHeight - 240)
+                        Comments.loadMore()
+                }
+
                 delegate: AppCard {
                     required property var modelData
                     width: ListView.view.width
@@ -157,6 +163,23 @@ Item {
                             }
                         }
                     }
+                }
+            }
+
+            // 加载更多的转圈：与骨架屏分开（骨架只在首屏空列表时出现）
+            Item {
+                width: parent.width
+                height: Theme.touchMin
+                anchors.bottom: parent.bottom
+                opacity: Comments.loadingMore ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: Theme.motionEnabled
+                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                }
+                AppBusy {
+                    running: true
+                    anchors.centerIn: parent
                 }
             }
         }

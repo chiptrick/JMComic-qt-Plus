@@ -1,6 +1,7 @@
 #include "vm_settings.h"
 
 #include <QCoreApplication>
+#include <QUrl>
 
 #include "app_font.h"
 #include "cache_path.h"
@@ -94,6 +95,12 @@ QString SettingsVm::downloadDir() const { return DownloadManager::Root(); }
 QString SettingsVm::downloadDirDefault() const { return DownloadManager::DefaultRoot(); }
 
 QString SettingsVm::version() const { return QCoreApplication::applicationVersion(); }
+
+QString SettingsVm::urlToPath(const QString &url) const
+{
+    const QUrl u(url);
+    return u.isLocalFile() ? u.toLocalFile() : url;
+}
 
 bool SettingsVm::setCacheDir(const QString &dir)
 {

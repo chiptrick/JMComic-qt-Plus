@@ -7,6 +7,7 @@
 #include "download_manager.h"
 #include "historystore.h"
 #include "jm_api.h"
+#include "localfavoritestore.h"
 #include "models.h"
 
 LibraryVm &LibraryVm::I()
@@ -21,6 +22,9 @@ LibraryVm::LibraryVm()
     watchList_ = new ComicListModel(this);
     Wire();
     RefreshHistory();
+    RefreshLocalFavorites();
+    connect(&LocalFavoriteStore::I(), &LocalFavoriteStore::changed, this,
+            &LibraryVm::RefreshLocalFavorites);
 }
 
 void LibraryVm::Wire()
@@ -89,14 +93,17 @@ void LibraryVm::Wire()
             });
 
     connect(api, &JmApi::WatchListReady, this,
-            [this](bool ok, const QVector<JmComicItem> &items, int, int page, const QString &err) {
-                loading_ = false;
+            [this](bool ok, const QVector<JmComicItem> &items, int total, int page,
+                   const QString &err) {
+                watchLoading_ = false;
                 if (!ok) {
-                    error_ = err;
+                    watchError_ = err;
                     emit stateChanged();
                     return;
                 }
-                error_.clear();
+                watchError_.clear();
+                watchTotal_ = total;
+                watchPage_ = qMax(1, page);
                 QVector<Comic> list;
                 for (const JmComicItem &it : items)
                     list.append(ComicFromItem(it, AppContext::I().api()->ImageDomain()));
@@ -104,6 +111,9 @@ void LibraryVm::Wire()
                     watchList_->setComics(list);
                 else
                     watchList_->appendComics(list);
+                // 本页一条都没回来时必须判定为到底，否则会对着空页无限翻页
+                watchHasMore_ =
+                    !items.isEmpty() && (total > 0 ? (watchList_->rowCount() < total) : true);
                 emit stateChanged();
             });
 
@@ -239,13 +249,31 @@ void LibraryVm::loadWatchList()
 {
     if (!UserSession::User().loggedIn) {
         watchList_->clear();
+        watchTotal_ = 0;
+        watchPage_ = 0;
+        watchHasMore_ = false;
+        watchLoading_ = false;
+        watchError_.clear();
         emit stateChanged();
         return;
     }
-    loading_ = true;
-    error_.clear();
+    watchLoading_ = true;
+    watchError_.clear();
+    watchList_->clear();
+    watchPage_ = 0;
+    watchTotal_ = 0;
+    watchHasMore_ = false;
     emit stateChanged();
     AppContext::I().api()->FetchWatchList(1);
+}
+
+void LibraryVm::loadMoreWatchList()
+{
+    if (!UserSession::User().loggedIn || watchLoading_ || !watchHasMore_)
+        return;
+    watchLoading_ = true;
+    emit stateChanged();
+    AppContext::I().api()->FetchWatchList(watchPage_ + 1);
 }
 
 void LibraryVm::reloadLocal()
@@ -275,6 +303,156 @@ void LibraryVm::clearHistory()
 {
     // 真正删除落盘数据（旧层只清控件）
     HistoryStore::I().clear();
+}
+
+// ============================================================ 本地收藏
+
+void LibraryVm::RefreshLocalFavorites()
+{
+    QVariantList folders;
+    for (const LocalFavoriteFolder &f : LocalFavoriteStore::I().folders()) {
+        folders.append(QVariantMap{
+            {QStringLiteral("id"), f.id},
+            {QStringLiteral("name"), f.name},
+        });
+    }
+    localFolders_ = folders;
+
+    // 当前收藏夹被删掉后落回「全部」，否则会一直对着一个不存在的收藏夹筛
+    if (!localFolderId_.isEmpty()) {
+        bool exists = false;
+        for (const LocalFavoriteFolder &f : LocalFavoriteStore::I().folders()) {
+            if (f.id == localFolderId_) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists)
+            localFolderId_.clear();
+    }
+
+    QVariantList books;
+    for (const LocalFavoriteBook &b : LocalFavoriteStore::I().books()) {
+        if (!localFolderId_.isEmpty() && b.folderId != localFolderId_)
+            continue;
+        books.append(QVariantMap{
+            {QStringLiteral("id"), b.id},
+            {QStringLiteral("title"), b.title},
+            {QStringLiteral("author"), b.author},
+            {QStringLiteral("coverUrl"), b.coverUrl},
+            {QStringLiteral("dir"), b.dir},
+            {QStringLiteral("folderId"), b.folderId},
+            {QStringLiteral("at"), b.at},
+        });
+    }
+    localFavorites_ = books;
+    emit localFavoritesChanged();
+    emit stateChanged();
+}
+
+bool LibraryVm::addLocalFavorite(const QString &id, const QString &title, const QString &author,
+                                 const QString &coverUrl, const QString &dir,
+                                 const QString &folderId)
+{
+    if (id.trimmed().isEmpty()) {
+        emit toast(QStringLiteral("缺少作品 ID"), QStringLiteral("danger"));
+        return false;
+    }
+    LocalFavoriteBook b;
+    b.id = id.trimmed();
+    b.title = title.trimmed();
+    b.author = author.trimmed();
+    b.coverUrl = coverUrl.trimmed();
+    b.dir = dir.trimmed();
+    b.folderId = folderId.trimmed();
+    LocalFavoriteStore::I().addBook(b);
+    emit toast(QStringLiteral("已加入本地收藏"), QStringLiteral("success"));
+    return true;
+}
+
+bool LibraryVm::removeLocalFavorite(const QString &id)
+{
+    if (!LocalFavoriteStore::I().removeBook(id.trimmed())) {
+        emit toast(QStringLiteral("这本不在本地收藏里"), QStringLiteral("danger"));
+        return false;
+    }
+    emit toast(QStringLiteral("已移出本地收藏"), QStringLiteral("text"));
+    return true;
+}
+
+bool LibraryVm::createLocalFolder(const QString &name)
+{
+    if (!LocalFavoriteStore::I().createFolder(name)) {
+        emit toast(QStringLiteral("收藏夹名称不能为空或重名"), QStringLiteral("danger"));
+        return false;
+    }
+    emit toast(QStringLiteral("收藏夹已创建"), QStringLiteral("success"));
+    return true;
+}
+
+bool LibraryVm::deleteLocalFolder(const QString &folderId)
+{
+    if (!LocalFavoriteStore::I().deleteFolder(folderId.trimmed())) {
+        emit toast(QStringLiteral("缺少收藏夹"), QStringLiteral("danger"));
+        return false;
+    }
+    emit toast(QStringLiteral("收藏夹已删除，其中的作品回到「全部」"), QStringLiteral("text"));
+    return true;
+}
+
+bool LibraryVm::moveLocalFavorite(const QString &id, const QString &folderId)
+{
+    if (!LocalFavoriteStore::I().moveBook(id.trimmed(), folderId.trimmed())) {
+        emit toast(QStringLiteral("这本不在本地收藏里"), QStringLiteral("danger"));
+        return false;
+    }
+    emit toast(QStringLiteral("已移动"), QStringLiteral("success"));
+    return true;
+}
+
+void LibraryVm::selectLocalFolder(const QString &folderId)
+{
+    const QString fid = folderId.trimmed();
+    if (fid == localFolderId_)
+        return;
+    localFolderId_ = fid;
+    RefreshLocalFavorites();
+}
+
+bool LibraryVm::isLocalFavorite(const QString &id) const
+{
+    return LocalFavoriteStore::I().contains(id.trimmed());
+}
+
+QVariantList LibraryVm::localAlbumDirs(const QString &id) const
+{
+    QVariantList out;
+    const QString aid = id.trimmed();
+    if (aid.isEmpty())
+        return out;
+    // 优先用收藏条目里记的目录；没有就按「下载根/<标题>」扫一次
+    QString root;
+    for (const LocalFavoriteBook &b : LocalFavoriteStore::I().books()) {
+        if (b.id == aid) {
+            root = b.dir;
+            if (root.isEmpty() && !b.title.isEmpty())
+                root = QDir(DownloadManager::Root()).filePath(b.title);
+            break;
+        }
+    }
+    if (root.isEmpty())
+        return out;
+    QDir dir(root);
+    if (!dir.exists())
+        return out;
+    const QStringList chapters = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &c : chapters) {
+        out.append(QVariantMap{
+            {QStringLiteral("dir"), dir.filePath(c)},
+            {QStringLiteral("name"), c},
+        });
+    }
+    return out;
 }
 
 void LibraryVm::setCoverWidth(int w)

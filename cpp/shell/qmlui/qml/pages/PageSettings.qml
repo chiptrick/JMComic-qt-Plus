@@ -3,6 +3,7 @@
 // 只列真正生效的项；旧层 6 个只写不读的装饰控件与无信号的代理下拉不再出现。
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import JmUi
 
 Item {
@@ -11,6 +12,52 @@ Item {
     property var params: ({})
     property string pageId: "settings"
     property string pageTitle: qsTr("设置")
+
+    // Qt 在 Android 上没有目录选择器：这时不给一个点不动的按钮，改成手填路径
+    readonly property bool noFolderPicker: Qt.platform.os === "android"
+
+    // 目录修改是危险操作：先记下待改的路径，确认框点了「确认」才落盘
+    property string pendingCacheDir: ""
+    property string pendingDownloadDir: ""
+
+    FolderDialog {
+        id: cacheDialog
+        title: qsTr("选择缓存目录")
+        onAccepted: {
+            page.pendingCacheDir = Settings.urlToPath(selectedFolder.toString())
+            page.editCacheDir()
+        }
+    }
+
+    FolderDialog {
+        id: downloadDialog
+        title: qsTr("选择下载目录")
+        onAccepted: {
+            page.pendingDownloadDir = Settings.urlToPath(selectedFolder.toString())
+            page.editDownloadDir()
+        }
+    }
+
+    function editCacheDir() {
+        if (page.pendingCacheDir !== "" && page.pendingCacheDir !== Settings.cacheDir)
+            cacheChangeConfirm.open()
+        else
+            page.pendingCacheDir = ""
+    }
+
+    function editDownloadDir() {
+        if (page.pendingDownloadDir !== "" && page.pendingDownloadDir !== Settings.downloadDir)
+            downloadChangeConfirm.open()
+        else
+            page.pendingDownloadDir = ""
+    }
+
+    // 改目录是危险操作（已有数据不会迁移）：确认框关闭时把输入框恢复成真实值，
+    // 否则「取消」之后输入框还留着用户刚敲的路径，看着像改成功了。
+    function syncDirFields() {
+        cacheField.text = Qt.binding(function() { return Settings.cacheDir })
+        downloadField.text = Qt.binding(function() { return Settings.downloadDir })
+    }
 
     Flickable {
         anchors.fill: parent
@@ -212,11 +259,55 @@ Item {
                     anchors.margins: Theme.spaceLg
                     spacing: Theme.spaceMd
 
+                    AppText {
+                        text: qsTr("缓存目录")
+                        variant: "caption"
+                        tone: "dim"
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+
+                        TextField {
+                            id: cacheField
+                            Accessible.name: qsTr("缓存目录")
+                            width: parent.width - cacheBrowseBtn.width - Theme.spaceSm
+                            height: Theme.touchMin
+                            text: Settings.cacheDir
+                            placeholderText: Settings.cacheDirDefault
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: cacheField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                            onEditingFinished: {
+                                var p = text.trim()
+                                if (p === "" || p === Settings.cacheDir) {
+                                    text = Qt.binding(function() { return Settings.cacheDir })
+                                    return
+                                }
+                                page.pendingCacheDir = p
+                                cacheChangeConfirm.open()
+                            }
+                        }
+
+                        AppButton {
+                            id: cacheBrowseBtn
+                            text: qsTr("浏览…")
+                            variant: "secondary"
+                            visible: !page.noFolderPicker
+                            onClicked: cacheDialog.open()
+                        }
+                    }
+
                     AppListRow {
                         width: parent.width
-                        iconName: "folder"
-                        title: qsTr("缓存目录")
-                        subtitle: Settings.cacheDir
+                        title: qsTr("默认：%1").arg(Settings.cacheDirDefault)
                         AppButton {
                             text: qsTr("恢复默认")
                             variant: "ghost"
@@ -224,11 +315,55 @@ Item {
                         }
                     }
 
+                    AppText {
+                        text: qsTr("下载目录")
+                        variant: "caption"
+                        tone: "dim"
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+
+                        TextField {
+                            id: downloadField
+                            Accessible.name: qsTr("下载目录")
+                            width: parent.width - downloadBrowseBtn.width - Theme.spaceSm
+                            height: Theme.touchMin
+                            text: Settings.downloadDir
+                            placeholderText: Settings.downloadDirDefault
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: downloadField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                            onEditingFinished: {
+                                var p = text.trim()
+                                if (p === "" || p === Settings.downloadDir) {
+                                    text = Qt.binding(function() { return Settings.downloadDir })
+                                    return
+                                }
+                                page.pendingDownloadDir = p
+                                downloadChangeConfirm.open()
+                            }
+                        }
+
+                        AppButton {
+                            id: downloadBrowseBtn
+                            text: qsTr("浏览…")
+                            variant: "secondary"
+                            visible: !page.noFolderPicker
+                            onClicked: downloadDialog.open()
+                        }
+                    }
+
                     AppListRow {
                         width: parent.width
-                        iconName: "download"
-                        title: qsTr("下载目录")
-                        subtitle: Settings.downloadDir
+                        title: qsTr("默认：%1").arg(Settings.downloadDirDefault)
                         AppButton {
                             text: qsTr("恢复默认")
                             variant: "ghost"
@@ -280,12 +415,41 @@ Item {
     }
 
     ConfirmDialog {
+        id: cacheChangeConfirm
+        title: qsTr("修改缓存目录")
+        message: qsTr("缓存目录将改为「%1」。已有缓存不会迁移，新缓存将写入新目录。")
+                 .arg(page.pendingCacheDir)
+        confirmText: qsTr("修改")
+        danger: true
+        onConfirmed: Settings.setCacheDir(page.pendingCacheDir)
+        onClosed: {
+            page.pendingCacheDir = ""
+            page.syncDirFields()
+        }
+    }
+
+    ConfirmDialog {
+        id: downloadChangeConfirm
+        title: qsTr("修改下载目录")
+        message: qsTr("下载目录将改为「%1」。已下载的文件不会迁移，新任务将写入新目录。")
+                 .arg(page.pendingDownloadDir)
+        confirmText: qsTr("修改")
+        danger: true
+        onConfirmed: Settings.setDownloadDir(page.pendingDownloadDir)
+        onClosed: {
+            page.pendingDownloadDir = ""
+            page.syncDirFields()
+        }
+    }
+
+    ConfirmDialog {
         id: cacheResetConfirm
         title: qsTr("恢复默认缓存目录")
         message: qsTr("已有缓存不会迁移，新缓存将写入默认目录。")
         confirmText: qsTr("恢复")
         danger: true
         onConfirmed: Settings.resetCacheDir()
+        onClosed: page.syncDirFields()
     }
 
     ConfirmDialog {
@@ -295,6 +459,7 @@ Item {
         confirmText: qsTr("恢复")
         danger: true
         onConfirmed: Settings.resetDownloadDir()
+        onClosed: page.syncDirFields()
     }
 
     Connections {

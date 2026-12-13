@@ -1,16 +1,22 @@
 #include "regression.h"
 
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <functional>
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QNetworkProxy>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QWheelEvent>
 
 #include <QQmlEngine>
 #include <QQmlError>
@@ -21,11 +27,14 @@
 #include "jm_api.h"
 #include "jm_webp.h"
 #include "models.h"
+#include "proxy_config.h"
 #include "theme.h"
 
 namespace {
 
-constexpr int kWatchdogMs = 90000;
+// 看门狗：套件越加越多（详情页 / 下拉弹层 / 登录请求），离线请求每次要等 4s 左右
+// 才失败，整轮门禁已经超过 90s。放宽到 180s，仍然能抓住"卡在某一步"的真死锁。
+constexpr int kWatchdogMs = 180000;
 constexpr const char *kIsolatedName = "jmcomic-qml-regress";
 // 本机死端口：域名指向它，任何请求都只会在本机被拒绝，不会产生真实外网流量。
 constexpr const char *kDeadHost = "127.0.0.1:1";
@@ -40,6 +49,23 @@ QString IsolatedRoot()
     if (base.isEmpty())
         base = QDir::tempPath();
     return QDir(base).filePath(QString::fromLatin1(kIsolatedName));
+}
+
+void AppendU16(QByteArray &out, int value)
+{
+    out.append(char(value & 0xFF));
+    out.append(char((value >> 8) & 0xFF));
+}
+
+// 门禁窗口：事件注入与 GIF 夹具都只针对当前可见的 QQuickWindow。
+QQuickWindow *GateWindow()
+{
+    const QList<QWindow *> wins = QGuiApplication::topLevelWindows();
+    for (QWindow *w : wins) {
+        if (auto *qw = qobject_cast<QQuickWindow *>(w); qw && qw->isVisible())
+            return qw;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -86,6 +112,9 @@ void Regression::Attach(QQmlEngine *engine)
                 warnings_ << e.toString();
         });
     }
+    if (JmApi *api = AppContext::I().api()) {
+        connect(api, &JmApi::Log, this, [this](const QString &line) { apiLogs_ << line; });
+    }
 
     watchdog_.setSingleShot(true);
     watchdog_.setInterval(kWatchdogMs);
@@ -110,6 +139,10 @@ void Regression::blockNetwork()
         api->SetNodeOverride(QString(), false);
         api->SetProxyRoute(QString(), QString());
     }
+    // 门禁要的是"立刻失败"：H3 探测在死端口上要等 UDP 超时（单次约 4s），会把后续
+    // 请求堵在队列里，请求侧断言的时序变得不可预测。回归模式直接关掉 HTTP/3，
+    // 走 QNAM → 死端口 Socks5 代理，被拒是瞬时的。
+    ProxyConfig::SetHttp3Enabled(false);
     // 兜底：QNAM 直连的请求（封面等）也一律走死端口。
     QNetworkProxy dead(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 1);
     QNetworkProxy::setApplicationProxy(dead);
@@ -256,6 +289,165 @@ int Regression::seedReaderImages(const QString &dir)
     return copied;
 }
 
+// ---------------------------------------------------------------------------
+// GIF 夹具：Qt 的图像插件只读 GIF、不能写，所以自己拼一个最小但合规的 GIF89a。
+//
+// LZW 用「每个像素前先发一个 clear 码」的写法：clear 之后码表不会增长，码长始终
+// 停在 minCodeSize+1，编码端与解码端的码表演化完全一致（解码器在 clear 后只读到
+// 一个码就再次被 clear，永远不会新增词条）。体积是每像素 6 bit，对测试夹具足够小。
+bool Regression::writeGif(const QString &path, int frames, int w, int h, int delayCs,
+                          int truncateTo) const
+{
+    if (path.isEmpty() || w <= 0 || h <= 0 || frames < 0)
+        return false;
+    w = qMin(w, 64);
+    h = qMin(h, 64);
+
+    QByteArray out;
+    out.append("GIF89a", 6);
+    AppendU16(out, w);
+    AppendU16(out, h);
+    out.append(char(0xF0));   // 全局调色板，2 项
+    out.append(char(0));      // 背景色索引
+    out.append(char(0));      // 像素宽高比
+    out.append(char(255));    // 0 = 红
+    out.append(char(0));
+    out.append(char(0));
+    out.append(char(0));      // 1 = 蓝
+    out.append(char(0));
+    out.append(char(255));
+    // NETSCAPE2.0 无限循环
+    out.append(char(0x21));
+    out.append(char(0xFF));
+    out.append(char(11));
+    out.append("NETSCAPE2.0", 11);
+    out.append(char(3));
+    out.append(char(1));
+    AppendU16(out, 0);
+    out.append(char(0));
+
+    const int minCodeSize = 2;
+    const int clearCode = 1 << minCodeSize;
+    const int endCode = clearCode + 1;
+    const int codeSize = minCodeSize + 1;
+
+    for (int f = 0; f < frames; ++f) {
+        // 图形控制扩展：帧间隔 + 处置方式 0（不叠加）
+        out.append(char(0x21));
+        out.append(char(0xF9));
+        out.append(char(4));
+        out.append(char(0x00));
+        AppendU16(out, delayCs);
+        out.append(char(0));
+        out.append(char(0));
+        // 图像描述符：整幅、无局部调色板、非隔行
+        out.append(char(0x2C));
+        AppendU16(out, 0);
+        AppendU16(out, 0);
+        AppendU16(out, w);
+        AppendU16(out, h);
+        out.append(char(0x00));
+
+        out.append(char(minCodeSize));
+        QByteArray data;
+        quint32 acc = 0;
+        int bits = 0;
+        const auto put = [&](int code) {
+            acc |= quint32(code) << bits;
+            bits += codeSize;
+            while (bits >= 8) {
+                data.append(char(acc & 0xFF));
+                acc >>= 8;
+                bits -= 8;
+            }
+        };
+        const int pixel = f % 2;   // 逐帧换色
+        const int count = w * h;
+        for (int i = 0; i < count; ++i) {
+            put(clearCode);
+            put(pixel);
+        }
+        put(endCode);
+        if (bits > 0)
+            data.append(char(acc & 0xFF));
+
+        int pos = 0;
+        while (pos < data.size()) {
+            const int n = qMin(255, data.size() - pos);
+            out.append(char(n));
+            out.append(data.constData() + pos, n);
+            pos += n;
+        }
+        out.append(char(0));   // 块结束符
+    }
+    out.append(char(0x3B));    // 文件结束符
+
+    if (truncateTo > 0 && truncateTo < out.size())
+        out.truncate(truncateTo);
+
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return file.write(out) == out.size();
+}
+
+bool Regression::sendKey(int key, const QString &text) const
+{
+    QQuickWindow *win = GateWindow();
+    if (!win)
+        return false;
+    const auto k = Qt::Key(key);
+    QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, text);
+    QCoreApplication::sendEvent(win, &press);
+    QKeyEvent release(QEvent::KeyRelease, k, Qt::NoModifier, text);
+    QCoreApplication::sendEvent(win, &release);
+    return true;
+}
+
+bool Regression::sendWheel(QQuickItem *item, int angleDeltaY) const
+{
+    if (!item || !item->window())
+        return false;
+    QQuickWindow *win = item->window();
+    const QPointF pos =
+        item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0));
+    QWheelEvent ev(pos, win->mapToGlobal(pos), QPoint(0, 0), QPoint(0, angleDeltaY),
+                   Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(win, &ev);
+    return true;
+}
+
+bool Regression::sendTap(QQuickItem *item, qreal fx, qreal fy) const
+{
+    if (!item || !item->window())
+        return false;
+    QQuickWindow *win = item->window();
+    const QPointF pos = item->mapToScene(QPointF(item->width() * fx, item->height() * fy));
+    const QPointF global = win->mapToGlobal(pos);
+    QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton,
+                        Qt::NoModifier);
+    // 合成事件默认时间戳是 0，TapHandler 的双击判定靠时间差：一直为 0 会让点击计数
+    // 永远不归零（实测：第二次双击再也判定不出来）。按真实时钟补上。
+    const auto now = quint64(QDateTime::currentMSecsSinceEpoch());
+    press.setTimestamp(now);
+    release.setTimestamp(now);
+    QCoreApplication::sendEvent(win, &press);
+    QCoreApplication::sendEvent(win, &release);
+    return true;
+}
+
+bool Regression::emitScaleSignal(QObject *target, qreal value) const
+{
+    if (!target)
+        return false;
+    // 直接触发信号（而不是构造触摸事件）：QML 侧的 onScaleChanged 绑定会照常执行，
+    // 用它验证「handler 的处理函数确实接到了页面逻辑」，这条链路与真实手势无关。
+    return QMetaObject::invokeMethod(target, "scaleChanged", Qt::DirectConnection,
+                                     Q_ARG(qreal, value));
+}
+
 QString Regression::tempDir(const QString &name) const
 {
     const QString dir = name.isEmpty() ? IsolatedRoot()
@@ -297,6 +489,21 @@ QString Regression::takeWarnings()
     const QString joined = warnings_.join(QStringLiteral(" | "));
     warnings_.clear();
     return joined;
+}
+
+QString Regression::takeApiLogs()
+{
+    if (apiLogs_.isEmpty())
+        return QString();
+    const QString joined = apiLogs_.join(QStringLiteral(" | "));
+    apiLogs_.clear();
+    return joined;
+}
+
+bool Regression::apiIdle() const
+{
+    const JmApi *api = AppContext::I().api();
+    return api && api->Idle();
 }
 
 void Regression::enqueueDownload(const QString &albumId, const QString &albumTitle,

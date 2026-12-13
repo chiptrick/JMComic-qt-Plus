@@ -27,6 +27,7 @@
 #include "core/regression.h"
 #include "core/theme.h"
 #include "core/vm_about.h"
+#include "core/vm_accountops.h"
 #include "core/vm_app.h"
 #include "core/vm_batchsr.h"
 #include "core/vm_category.h"
@@ -35,6 +36,7 @@
 #include "core/vm_detail.h"
 #include "core/vm_downloads.h"
 #include "core/vm_library.h"
+#include "core/vm_mycomments.h"
 #include "core/vm_nas.h"
 #include "core/vm_proxy.h"
 #include "core/vm_home.h"
@@ -55,6 +57,7 @@ void RegisterSingletons()
 {
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Theme", &Theme::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "App", &AppVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "AccountOps", &AccountOpsVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Home", &HomeVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Search", &SearchVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "ComicActions", &ComicActions::I());
@@ -68,6 +71,7 @@ void RegisterSingletons()
     qmlRegisterSingletonInstance("JmUi", 1, 0, "BatchSr", &BatchSrVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Category", &CategoryVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Comments", &CommentsVm::I());
+    qmlRegisterSingletonInstance("JmUi", 1, 0, "MyComments", &MyCommentsVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Nas", &NasVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "About", &AboutVm::I());
     qmlRegisterSingletonInstance("JmUi", 1, 0, "Update", &UpdateVm::I());
@@ -137,6 +141,10 @@ int main(int argc, char *argv[])
                                           QStringLiteral("只跑作品网格计算列数/实际排布一致性检查，打印 PASS/FAIL 后退出"));
     const QCommandLineOption noAnimOpt(QStringLiteral("no-anim"),
                                        QStringLiteral("本次运行关闭全部动效（不写设置）"));
+    const QCommandLineOption suiteOpt(QStringLiteral("regress-suite"),
+                                      QStringLiteral("只跑指定的回归套件（reader-autoscroll / reader-zoom / "
+                                                     "reader-fullscreen / reader-gif），其余用例不加载"),
+                                      QStringLiteral("id"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
     parser.addOption(shotOpt);
@@ -144,6 +152,7 @@ int main(int argc, char *argv[])
     parser.addOption(gridCheckOpt);
     parser.addOption(sizeOpt);
     parser.addOption(noAnimOpt);
+    parser.addOption(suiteOpt);
 
     // Android 没有命令行：回归/取证参数通过 intent extra "jm.args" 传进来，
     // 语义与桌面 CLI 完全一致（旧的 widget 入口也这么做）。
@@ -168,7 +177,24 @@ int main(int argc, char *argv[])
     parser.process(args);
 
     // --gridcheck 复用 --regress 的隔离/阻断/断言/退出码基础设施，只加载网格用例。
-    const bool regressMode = parser.isSet(regressOpt) || parser.isSet(gridCheckOpt);
+    // --regress-suite 同理：只加载一个套件，方便定位单个功能点。
+    const bool regressMode = parser.isSet(regressOpt) || parser.isSet(gridCheckOpt)
+        || parser.isSet(suiteOpt);
+
+    // 门禁 / 冒烟跑在没有人看着的窗口环境里：默认的 D3D11 + 线程渲染循环在这样的
+    // 环境只出 1 帧就停摆（present 拿不到完成信号），场景图不再出帧，Qt 6.12 的
+    // QML Timer 与动画驱动跟着停摆——步骤机永远等不到下一步，表现为 PASS 9 之后
+    // 一直卡到看门狗超时（--smoke 同样卡死，因为它的逐页导航也靠 QML Timer）。
+    // 软件渲染后端不依赖 GPU present，能稳定出帧，所以在引擎加载（第一个
+    // QQuickWindow）之前把它定死。用户显式给了 QT_QUICK_BACKEND / QSG_RENDER_LOOP
+    // 时不覆盖：那是他们自己选的渲染配置。
+    if ((regressMode || parser.isSet(smokeOpt))
+        && qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")
+        && qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP")) {
+        qputenv("QT_QUICK_BACKEND", "software");
+        qInfo("gate: 渲染后端强制为 software（QT_QUICK_BACKEND=software）；"
+              "默认 D3D11 线程渲染循环在无人值守窗口下不出帧，会让 QML 定时器停摆");
+    }
 
     // 回归门禁跑在隔离的配置目录里：不读写真实 ui.ini / session.ini，
     // 初始状态（未登录 / 直连）也因此是确定的。必须早于 DataMigrator / SessionStore。
@@ -286,6 +312,7 @@ int main(int argc, char *argv[])
         }
         driver->setProperty("host", QVariant::fromValue(root));
         driver->setProperty("gridOnly", parser.isSet(gridCheckOpt));
+        driver->setProperty("suite", parser.value(suiteOpt));
         // 挂进窗口：确认框（Popup/Overlay）必须在窗口里才能打开并拿到焦点。
         if (auto *item = qobject_cast<QQuickItem *>(driver)) {
             if (auto *win = qobject_cast<QQuickWindow *>(root))

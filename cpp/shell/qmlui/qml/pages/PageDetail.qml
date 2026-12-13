@@ -29,12 +29,14 @@ Item {
     // ---------------------------------------------------------------- 主体
     Flickable {
         id: flick
+        objectName: "detailFlick"
         anchors.fill: parent
         contentHeight: body.implicitHeight + Theme.spaceXxl
         clip: true
 
         Column {
             id: body
+            objectName: "detailBody"
             width: flick.width
             spacing: Theme.spaceMd
 
@@ -101,6 +103,22 @@ Item {
                         }
 
                         AppButton {
+                            text: Library.isLocalFavorite(Detail.albumId) ? qsTr("已本地收藏")
+                                                                          : qsTr("本地收藏")
+                            iconName: "bookmark"
+                            variant: "secondary"
+                            enabled: Detail.albumId !== ""
+                            onClicked: {
+                                if (Library.isLocalFavorite(Detail.albumId))
+                                    Library.removeLocalFavorite(Detail.albumId)
+                                else
+                                    Library.addLocalFavorite(Detail.albumId, Detail.title,
+                                                             Detail.author, Detail.coverSource,
+                                                             "", "")
+                            }
+                        }
+
+                        AppButton {
                             text: page.selecting ? qsTr("取消选择") : qsTr("选择章节")
                             variant: "ghost"
                             onClicked: {
@@ -113,6 +131,7 @@ Item {
             }
 
             AppText {
+                objectName: "detailDescription"
                 x: Theme.spaceMd
                 width: parent.width - Theme.spaceMd * 2
                 text: Detail.description
@@ -122,6 +141,7 @@ Item {
             }
 
             SectionHeader {
+                objectName: "detailChapterHeader"
                 width: parent.width
                 text: qsTr("章节（%1）").arg(Detail.chapters.length)
                 actionText: page.selecting ? qsTr("全选") : ""
@@ -133,15 +153,25 @@ Item {
                 }
             }
 
-            GridView {
-                id: chapterGrid
+            // 章节网格 + 它的滚动条必须包在一个普通 Item 里：滚动条用了
+            // anchors.fill，直接放在 Column 里会让 Qt 报
+            // "Cannot specify ... anchors for items inside Column. Column will not function"，
+            // 整个 Column 从此不再排版——章节网格与操作按钮就会盖在详情正文上
+            // （只在章节多到网格可滚、滚动条可见时触发，所以单章节作品看不出来）。
+            Item {
+                objectName: "chapterBox"
                 width: parent.width
-                height: Math.min(contentHeight, 420)
-                model: Detail.chapters
-                clip: true
-                interactive: contentHeight > height
-                cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 140)))
-                cellHeight: Theme.touchMin + Theme.spaceXs
+                height: Math.min(chapterGrid.contentHeight, 420)
+
+                GridView {
+                    id: chapterGrid
+                    objectName: "chapterGrid"
+                    anchors.fill: parent
+                    model: Detail.chapters
+                    clip: true
+                    interactive: contentHeight > height
+                    cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 140)))
+                    cellHeight: Theme.touchMin + Theme.spaceXs
 
                 delegate: Item {
                     required property var modelData
@@ -185,15 +215,19 @@ Item {
                         }
                     }
                 }
-            }
-            AppScrollBar {
-                anchors.fill: chapterGrid
-                target: chapterGrid
-                horizontal: false
+                }
+
+                AppScrollBar {
+                    objectName: "chapterScrollBar"
+                    anchors.fill: chapterGrid
+                    target: chapterGrid
+                    horizontal: false
+                }
             }
 
 
             Row {
+                objectName: "detailActions"
                 x: Theme.spaceMd
                 width: parent.width - Theme.spaceMd * 2
                 spacing: Theme.spaceSm

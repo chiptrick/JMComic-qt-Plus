@@ -17,6 +17,8 @@
 #include <QQueue>
 #include <QSet>
 #include <QStringList>
+#include <QVariantList>
+#include <QVector>
 
 #include <atomic>
 #include <memory>
@@ -34,6 +36,10 @@ class ReaderVm : public QObject
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(QString chapterId READ chapterId NOTIFY stateChanged)
     Q_PROPERTY(QString label READ label NOTIFY stateChanged)
+    // 本地目录的章节目录列表（全部阅读用）：[{dir, name}]，空 = 非本地或没有章节
+    Q_PROPERTY(QVariantList localChapters READ localChapters NOTIFY stateChanged)
+    // 当前页所属的章节下标（本地全部阅读时才有意义）
+    Q_PROPERTY(int localChapterIndex READ localChapterIndex NOTIFY stateChanged)
 
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY prefsChanged)
     Q_PROPERTY(int zoom READ zoom WRITE setZoom NOTIFY prefsChanged)
@@ -41,6 +47,9 @@ class ReaderVm : public QObject
     Q_PROPERTY(int turnMs READ turnMs WRITE setTurnMs NOTIFY prefsChanged)
     Q_PROPERTY(int scrollStep READ scrollStep WRITE setScrollStep NOTIFY prefsChanged)
     Q_PROPERTY(int scrollMs READ scrollMs WRITE setScrollMs NOTIFY prefsChanged)
+    // 亮度（10~100）与夜间滤镜：界面用一层遮罩实现，不动图片本身
+    Q_PROPERTY(int brightness READ brightness WRITE setBrightness NOTIFY prefsChanged)
+    Q_PROPERTY(bool nightFilter READ nightFilter WRITE setNightFilter NOTIFY prefsChanged)
 
     // ---- 超分 ----
     // 与 pages 等长：某页已超分时是超分后文件的路径，否则是空串（界面用原图）。
@@ -62,6 +71,15 @@ public:
     QString error() const { return error_; }
     QString chapterId() const { return chapterId_; }
     QString label() const { return label_; }
+    QVariantList localChapters() const { return localChapters_; }
+    int localChapterIndex() const { return localChapterIndex_; }
+    QVariantList chapters() const { return chapters_; }
+    int chapterIndex() const { return chapterIndex_; }
+    bool hasPrevChapter() const { return chapterIndex_ > 0; }
+    bool hasNextChapter() const
+    {
+        return chapterIndex_ >= 0 && chapterIndex_ + 1 < chapters_.size();
+    }
 
     int mode() const { return mode_; }
     int zoom() const { return zoom_; }
@@ -69,6 +87,8 @@ public:
     int turnMs() const { return turnMs_; }
     int scrollStep() const { return scrollStep_; }
     int scrollMs() const { return scrollMs_; }
+    int brightness() const { return brightness_; }
+    bool nightFilter() const { return nightFilter_; }
 
     QStringList srPaths() const { return srPaths_; }
     bool srAvailable() const { return srAvailable_; }
@@ -84,10 +104,15 @@ public:
     void setTurnMs(int ms);
     void setScrollStep(int px);
     void setScrollMs(int ms);
+    void setBrightness(int percent);
+    void setNightFilter(bool on);
 
     Q_INVOKABLE void open(const QString &chapterId, const QString &label);
     // 本地目录（已下载的章节）：直接扫文件，不走网络
     Q_INVOKABLE void openLocal(const QString &dir);
+    // 本地「全部阅读」：把多个章节目录按给定顺序串成一章，页序即章节序 × 章内文件名序。
+    // dirs 传的是 [{dir, name}]（Library.localAlbumDirs 的输出）。
+    Q_INVOKABLE void openLocalMany(const QVariantList &dirs);
     // 记录一次阅读：历史页据此显示，清空历史时才真的删数据
     Q_INVOKABLE void recordRead(const QString &albumId, const QString &albumTitle,
                                 const QString &chapterId, const QString &chapterName);
@@ -108,11 +133,30 @@ public:
     Q_INVOKABLE void cancelSrAll();
     // 界面翻页时告知当前页：自动超分据此把当前页插到队首
     Q_INVOKABLE void noteCurrentPage(int index);
+    // 本地全部阅读时跳到指定章节（界面章节列表 / 上/下一章都走这里）。
+    // 返回该章的起始页号；-1 = 越界（未做任何改动）。
+    Q_INVOKABLE int jumpToLocalChapter(int chapterIndex);
 
+    // ---- 跨章节连续阅读 ----
+    // 同本子的其它章节（/chapter 的 series 字段）：[{id, name}]
+    Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
+    Q_PROPERTY(int chapterIndex READ chapterIndex NOTIFY chaptersChanged)
+    Q_PROPERTY(bool hasPrevChapter READ hasPrevChapter NOTIFY chaptersChanged)
+    Q_PROPERTY(bool hasNextChapter READ hasNextChapter NOTIFY chaptersChanged)
+    // 打开上/下一章；成功返回 true（界面据此复位页码与滚动位置）
+    Q_INVOKABLE bool openPrevChapter();
+    Q_INVOKABLE bool openNextChapter();
+    Q_INVOKABLE bool openChapterAt(int index);
+
+    // ---- 图片动作 ----
+    // 把当前页复制到剪贴板 / 另存到下载根目录下的 saved/；成功返回 true
+    Q_INVOKABLE bool copyImage(int index);
+    Q_INVOKABLE bool saveImage(int index);
 signals:
     void pagesChanged();
     void stateChanged();
     void prefsChanged();
+    void chaptersChanged();
     // 某页的超分状态变了（已应用 / 已取消 / 失败）
     void srChanged(int index);
     void srPathsChanged();
@@ -156,6 +200,13 @@ private:
     QString error_;
     QString chapterId_;
     QString label_;
+    QVariantList localChapters_;
+    // 每个章节在 pages_ 里的起始下标（与 localChapters_ 等长）
+    QVector<int> localChapterStarts_;
+    int localChapterIndex_ = -1;
+    // 在线阅读时的同本子章节列表（/chapter 的 series）
+    QVariantList chapters_;
+    int chapterIndex_ = -1;
 
     int mode_ = 1;
     int zoom_ = 100;
@@ -163,6 +214,8 @@ private:
     int turnMs_ = 5000;
     int scrollStep_ = 20;
     int scrollMs_ = 100;
+    int brightness_ = 100;
+    bool nightFilter_ = false;
 
     QStringList srPaths_;
     QSet<int> srWanted_;

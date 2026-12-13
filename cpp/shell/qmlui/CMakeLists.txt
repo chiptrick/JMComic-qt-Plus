@@ -126,6 +126,7 @@ endfunction()
 jm_collect_qml(JM_QML_ROOT "qml")
 jm_collect_qml(JM_QML_COMPONENTS "qml/components")
 jm_collect_qml(JM_QML_PAGES "qml/pages")
+jm_collect_qml(JM_QML_REGRESS "qml/regress")
 
 # 单例：Nav（跳转意图）与 Toasts（消息队列）必须全局唯一。
 foreach(_singleton qml/Nav.qml qml/Toasts.qml)
@@ -140,7 +141,7 @@ endforeach()
 qt_add_qml_module(jmcomic_qml
     URI JmUi
     VERSION 1.0
-    QML_FILES ${JM_QML_ROOT} ${JM_QML_COMPONENTS} ${JM_QML_PAGES}
+    QML_FILES ${JM_QML_ROOT} ${JM_QML_COMPONENTS} ${JM_QML_PAGES} ${JM_QML_REGRESS}
 )
 
 target_include_directories(jmcomic_qml PRIVATE

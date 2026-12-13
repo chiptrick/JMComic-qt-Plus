@@ -22,6 +22,12 @@ namespace JmCrypto {
 // JM 移动端常量（2.7.7）。APP_VERSION 会被 /setting 返回的 jm3_version 覆盖。
 constexpr const char *kTokenSecret = "185Hcomic3PAPP7R";       // 普通接口
 constexpr const char *kTokenSecretView = "18comicAPPContent";   // /chapter_view_template 专用
+// /login 专用：Python 的 LoginReq2 走 GetHeader()，token 是 md5(ts + "18comicAPP")，
+// 与普通接口的 secret 不同。带着普通接口的 token 去登录会被服务端回 HTTP 401。
+constexpr const char *kTokenSecretLogin = "18comicAPP";
+// 客户端版本头（Python: header["version"] = config.UpdateVersion）。参考客户端每个
+// 接口请求都带，缺失时登录会被判为版本不合规。
+constexpr const char *kClientVersionHeader = "v1.3.7";
 constexpr const char *kDataSecret = "185Hcomic3PAPP7R";
 constexpr const char *kDomainServerSecret = "diosfjckwpqpdfjkvnqQjsik";
 constexpr const char *kAppVersion = "2.1.7";

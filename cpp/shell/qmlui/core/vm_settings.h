@@ -70,6 +70,9 @@ public:
     Q_INVOKABLE void resetCacheDir();
     Q_INVOKABLE bool setDownloadDir(const QString &dir);
     Q_INVOKABLE void resetDownloadDir();
+    // FolderDialog 给的是 "file:///C:/..."；转成本地路径后交给 set*Dir。
+    // 已经是本地路径时原样返回（手填路径走同一条入口）。
+    Q_INVOKABLE QString urlToPath(const QString &url) const;
     Q_INVOKABLE void resetFont();
 
 signals:

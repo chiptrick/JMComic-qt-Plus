@@ -142,6 +142,31 @@ JmComicItem JItem(const QJsonObject &o)
     return item;
 }
 
+// 服务端的错误正文是 GBK（实测 /login 的 401 回
+// {"code":401,"data":[],"errorMsg":"<GBK 字节>"}），按 UTF-8 解会变成一串
+// "锟斤拷"。先按 UTF-8 解，出现替换字符就退回本机 8 位编码（中文 Windows 是 GBK）。
+QString DecodeServerText(const QByteArray &bytes)
+{
+    QString s = QString::fromUtf8(bytes);
+    if (s.contains(QChar(0xFFFD)))
+        s = QString::fromLocal8Bit(bytes);
+    return s;
+}
+
+// 从原始正文里摘出 errorMsg 的字节再解码（QJsonDocument 会按 UTF-8 解，乱码就丢了）。
+QString ExtractServerErrorMsg(const QByteArray &body)
+{
+    const QByteArray key = "\"errorMsg\":\"";
+    int i = body.indexOf(key);
+    if (i < 0)
+        return QString();
+    i += key.size();
+    const int j = body.indexOf('"', i);
+    if (j <= i)
+        return QString();
+    return DecodeServerText(body.mid(i, j - i));
+}
+
 }  // namespace
 
 JmApi::JmApi(NetClient *net, QObject *parent)
@@ -261,9 +286,29 @@ void JmApi::RotateDomain(const QString &why)
     emit Log(QStringLiteral("domain -> %1 (%2)").arg(Domain(), why));
 }
 
+bool JmApi::IsLineFailure(const QString &path, const NetResult &r)
+{
+    if (!r.ok)
+        return true;   // 传输层失败：超时 / 连接被重置 / DNS 失败
+    // /login 没有会话可失效，HTTP 401 只能是线路 / 边缘节点问题。
+    return path == QLatin1String("/login") && r.httpError && r.httpStatus == 401;
+}
+
+bool JmApi::ShouldSendSession(const QString &path, bool withSession, bool hasAvs)
+{
+    if (path == QLatin1String("/login"))
+        return false;
+    return withSession && hasAvs;
+}
+
+bool JmApi::Idle() const
+{
+    return !pumping_ && jobs_.isEmpty() && net_ && !net_->IsBusy();
+}
+
 void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> &query,
                     const Handler &handler, bool post, const QByteArray &body,
-                    const QString &secret, qint64 maxBytes)
+                    const QString &secret, qint64 maxBytes, bool withSession)
 {
     const QString sec = secret.isEmpty() ? QString::fromLatin1(JmCrypto::kTokenSecret) : secret;
     // 域名轮换重发：每次尝试都重新取 ts（token 与 AES key 都绑 ts），
@@ -271,7 +316,7 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
     auto left = std::make_shared<int>(domains_.size());
     auto send = std::make_shared<std::function<void()>>();
 
-    *send = [this, path, query, post, body, sec, maxBytes, handler, left, send]() {
+    *send = [this, path, query, post, body, sec, maxBytes, withSession, handler, left, send]() {
         const QString ts = Ts();
         const QString apiHost = Domain();
         QUrl url(QStringLiteral("https://") + apiHost + path);
@@ -301,6 +346,9 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
         req.headers.insert(QStringLiteral("Referer"),
                            QStringLiteral("https://%1/").arg(Domain()));
         req.headers.insert(QStringLiteral("Accept"), QStringLiteral("application/json, */*"));
+        // 与参考客户端（Python GetHeader）对齐：每个接口请求都带 version 头。
+        req.headers.insert(QStringLiteral("version"),
+                           QString::fromLatin1(JmCrypto::kClientVersionHeader));
         if (nodeOverride_) {
             // Python 的 SetCurlOpt(dnsIpList) 同语义：TCP 连接落到节点 IP，
             // TLS 的 SNI / 证书校验名 / Host 仍是接口域名（NetClient 走 NodeHttp）。
@@ -319,7 +367,11 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
         }
         req.headers.insert(QStringLiteral("token"), JmCrypto::Token(ts, sec));
         req.headers.insert(QStringLiteral("tokenparam"), JmCrypto::TokenParam(ts, appVersion_));
-        if (!avs_.isEmpty())
+        // withSession=false：登录请求不能带旧会话。Python 的 LoginReq2 在发 /login 前
+        // 显式 pop 掉 authorization；这里的等价物就是 AVS Cookie——带着一个已失效的
+        // AVS 去登录，边缘节点会直接回 HTTP 401。
+        const bool sendAvs = ShouldSendSession(path, withSession, !avs_.isEmpty());
+        if (sendAvs)
             req.headers.insert(QStringLiteral("Cookie"),
                                QStringLiteral("AVS=%1").arg(QString::fromLatin1(avs_)));
         if (post) {
@@ -329,8 +381,14 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
         }
 
         handler_ = [this, ts, path, handler, left, send](const NetResult &r, const QString &) {
-            // 只在"网络层没连上"时换域名：4xx/5xx 说明服务端已经应答，换域名只会更慢。
-            if (!r.ok && *left > 1) {
+            // HTTP 错误的正文就是原因（"用户名或密码错误" / 版本不合规 / 节点拦截……），
+            // 只看状态码只能得到一句 "http 401"，没法定位。截断到 300 字节打出来。
+            if (r.httpError)
+                emit Log(QStringLiteral("http %1 %2 body=%3")
+                             .arg(r.httpStatus)
+                             .arg(path, DecodeServerText(r.body.left(300))));
+            // 只有"线路级失败"才换域名：4xx/5xx 说明服务端已经应答，换域名只会更慢。
+            if (IsLineFailure(path, r) && *left > 1) {
                 --*left;
                 const QString before = Domain();
                 RotateDomain(path + QLatin1Char(' ') + r.errorCode);
@@ -342,7 +400,14 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
             handler(r, ts);
         };
 
-        emit Log(QStringLiteral("api %1 %2").arg(req.method, url.toString(QUrl::RemoveQuery)));
+        emit Log(QStringLiteral("api %1 %2 cookie=%3 token=%4")
+                     .arg(req.method, url.toString(QUrl::RemoveQuery),
+                          sendAvs ? QStringLiteral("yes") : QStringLiteral("no"),
+                          sec == QLatin1String(JmCrypto::kTokenSecretLogin)
+                              ? QStringLiteral("login")
+                              : (sec == QLatin1String(JmCrypto::kTokenSecretView)
+                                     ? QStringLiteral("view")
+                                     : QStringLiteral("normal"))));
         if (!net_->Send(req)) {
             // busy 只可能来自"同一帧里有第二个调用"；这种请求必须显式失败，
             // 不能静默丢掉（否则 UI 永远转圈，且日志里什么都看不到）。
@@ -376,8 +441,12 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
         return QByteArray();
     }
     if (r.httpError) {
+        // 401 的正文就是原因（账号或密码错误 / 版本不合规 / 节点拦截……），直接把
+        // 服务端的 errorMsg 摆出来，比只给一句 "http 401" 有用得多。
+        const QString reason = ExtractServerErrorMsg(r.body);
         if (error)
-            *error = QStringLiteral("http %1").arg(r.httpStatus);
+            *error = reason.isEmpty() ? QStringLiteral("http %1").arg(r.httpStatus)
+                                      : QStringLiteral("http %1：%2").arg(r.httpStatus).arg(reason);
         // 401 有两种形态：CDN/节点线路直接回 HTTP 401（实测 100B 正文），
         // 源站则回 HTTP 200 + {"code":401}。两种都要能被"会话失效"识别。
         // 其余 4xx/5xx（含 403/429/5xx 风控页面）**一律不当作会话失效**：
@@ -743,12 +812,14 @@ JmUserInfo JmApi::ParseLoginPayload(const QByteArray &plain)
 
 void JmApi::Login(const QString &username, const QString &password)
 {
-    EnqueueFront([this, username, password] {
+    // 用户名首尾空格几乎一定是误输入，而服务端会把它当成"账号不存在"回 401。
+    const QString loginUser = username.trimmed();
+    EnqueueFront([this, loginUser, password] {
         QUrlQuery form;
-        form.addQueryItem(QStringLiteral("username"), username);
+        form.addQueryItem(QStringLiteral("username"), loginUser);
         form.addQueryItem(QStringLiteral("password"), password);
         const QByteArray body = form.toString(QUrl::FullyEncoded).toLatin1();
-        Request(QStringLiteral("/login"), {}, [this, username](const NetResult &r, const QString &ts) {
+        Request(QStringLiteral("/login"), {}, [this, loginUser](const NetResult &r, const QString &ts) {
             QString err;
             const QByteArray plain = Unwrap(r, ts, &err);
             if (plain.isEmpty()) {
@@ -758,7 +829,7 @@ void JmApi::Login(const QString &username, const QString &password)
             const QJsonObject o = QJsonDocument::fromJson(plain).object();
             JmUserInfo user = ParseLoginPayload(plain);
             if (user.name.isEmpty())
-                user.name = username;
+                user.name = loginUser;
             avs_ = JStr(o, "s").toLatin1();
             userName_ = user.name;
             // uid 是 /daily 与 /daily_chk 的必填参数（Python: user.uid）
@@ -772,7 +843,7 @@ void JmApi::Login(const QString &username, const QString &password)
                          .arg(user.favorites)
                          .arg(user.favoritesMax));
             emit LoginReady(true, user, QString());
-        }, true, body);
+        }, true, body, QString::fromLatin1(JmCrypto::kTokenSecretLogin), 512 * 1024, false);
     });
 }
 
@@ -1237,6 +1308,153 @@ void JmApi::FetchSerialization(int day, const QString &type, int page)
                     emit Log(QStringLiteral("serialization page=%1 items=%2 total=%3")
                                  .arg(page).arg(items.size()).arg(total));
                     emit SerializationReady(true, items, total, page, day, QString());
+                });
+    });
+}
+
+QVector<JmCategory> JmApi::ParseCategoriesPayload(const QByteArray &plain,
+                                                  QVector<JmCategoryBlock> *blocks, bool *ok)
+{
+    QVector<JmCategory> out;
+    if (blocks)
+        blocks->clear();
+    if (ok)
+        *ok = false;
+    const QJsonDocument doc = QJsonDocument::fromJson(plain);
+    if (!doc.isObject())
+        return out;
+    const QJsonObject o = doc.object();
+    // 与 ParseItemListPayload 同一原则：既没有 categories 也没有 blocks 就不是这个接口
+    // 的响应（风控页 / 错误包），必须显式失败，不能当成"没有分类"。
+    if (!o.contains(QLatin1String("categories")) && !o.contains(QLatin1String("blocks")))
+        return out;
+    for (const QJsonValue &v : o.value(QLatin1String("categories")).toArray()) {
+        const QJsonObject c = v.toObject();
+        JmCategory cat;
+        cat.id = JStr(c, "id");
+        cat.name = JStr(c, "name");
+        cat.slug = JStr(c, "slug");
+        cat.type = JStr(c, "type");
+        cat.total = JInt(c, "total_albums");
+        for (const QJsonValue &sv : c.value(QLatin1String("sub_categories")).toArray()) {
+            const QJsonObject s = sv.toObject();
+            JmCategory sub;
+            // Python ParseCategory2：子分类的 id 取 CID（不是 id）
+            sub.id = JStr(s, "CID");
+            sub.name = JStr(s, "name");
+            sub.slug = JStr(s, "slug");
+            if (!sub.name.isEmpty())
+                cat.subs.append(sub);
+        }
+        // 没有 slug 的分类无法用于筛选，直接丢（不能让界面出现一个点了没反应的页签）
+        if (!cat.slug.isEmpty() && !cat.name.isEmpty())
+            out.append(cat);
+    }
+    if (blocks) {
+        for (const QJsonValue &v : o.value(QLatin1String("blocks")).toArray()) {
+            const QJsonObject b = v.toObject();
+            JmCategoryBlock block;
+            block.title = JStr(b, "title");
+            for (const QJsonValue &kv : b.value(QLatin1String("content")).toArray()) {
+                if (kv.isString() && !kv.toString().isEmpty())
+                    block.keywords << kv.toString();
+            }
+            if (!block.title.isEmpty() && !block.keywords.isEmpty())
+                blocks->append(block);
+        }
+    }
+    if (ok)
+        *ok = true;
+    return out;
+}
+
+QVector<JmComicItem> JmApi::ParseCategoryFilterPayload(const QByteArray &plain, int *total,
+                                                       bool *ok)
+{
+    QVector<JmComicItem> items;
+    if (ok)
+        *ok = false;
+    const QJsonDocument doc = QJsonDocument::fromJson(plain);
+    if (!doc.isObject())
+        return items;
+    const QJsonObject o = doc.object();
+    // /categories/filter 与 /search 同形状：{content, total}
+    if (!o.contains(QLatin1String("content")) && !o.contains(QLatin1String("total")))
+        return items;
+    for (const QJsonValue &v : o.value(QLatin1String("content")).toArray())
+        items.append(JItem(v.toObject()));
+    if (total)
+        *total = JInt(o, "total");
+    if (ok)
+        *ok = true;
+    return items;
+}
+
+void JmApi::FetchCategories()
+{
+    // 公开接口：不需要登录态，也用不上 401 收口
+    Enqueue([this] {
+        Request(QStringLiteral("/categories"), {{QStringLiteral("lang"), QStringLiteral("cn")}},
+                [this](const NetResult &r, const QString &ts) {
+                    QString err;
+                    const QByteArray plain = Unwrap(r, ts, &err);
+                    if (plain.isEmpty()) {
+                        emit CategoriesReady(false, {}, {}, err);
+                        return;
+                    }
+                    QVector<JmCategoryBlock> blocks;
+                    bool parsed = false;
+                    const QVector<JmCategory> cats = ParseCategoriesPayload(plain, &blocks, &parsed);
+                    if (!parsed) {
+                        emit CategoriesReady(false, {}, {},
+                                             QStringLiteral("响应格式不符（缺少 categories）"));
+                        return;
+                    }
+                    emit Log(QStringLiteral("categories ok, cats=%1 blocks=%2")
+                                 .arg(cats.size())
+                                 .arg(blocks.size()));
+                    emit CategoriesReady(true, cats, blocks, QString());
+                });
+    });
+}
+
+void JmApi::FetchCategoryFilter(const QString &slug, int page, const QString &orderBy)
+{
+    // 公开接口：不需要登录态
+    const QString c = slug.trimmed();
+    Enqueue([this, c, page, orderBy] {
+        QVector<QPair<QString, QString>> q;
+        if (!c.isEmpty())
+            q.append({QStringLiteral("c"), c});
+        // Python GetSearchCategoryReq2：page > 1 才带 page，o 恒带
+        if (page > 1)
+            q.append({QStringLiteral("page"), QString::number(page)});
+        if (!orderBy.isEmpty())
+            q.append({QStringLiteral("o"), orderBy});
+        q.append({QStringLiteral("lang"), QStringLiteral("cn")});
+        Request(QStringLiteral("/categories/filter"), q,
+                [this, c, page](const NetResult &r, const QString &ts) {
+                    QString err;
+                    const QByteArray plain = Unwrap(r, ts, &err);
+                    if (plain.isEmpty()) {
+                        emit CategoryFilterReady(false, {}, 0, page, c, err);
+                        return;
+                    }
+                    int total = 0;
+                    bool parsed = false;
+                    const QVector<JmComicItem> items =
+                        ParseCategoryFilterPayload(plain, &total, &parsed);
+                    if (!parsed) {
+                        emit CategoryFilterReady(false, {}, 0, page, c,
+                                                 QStringLiteral("响应格式不符（缺少 content）"));
+                        return;
+                    }
+                    emit Log(QStringLiteral("categories/filter c=%1 page=%2 items=%3 total=%4")
+                                 .arg(c)
+                                 .arg(page)
+                                 .arg(items.size())
+                                 .arg(total));
+                    emit CategoryFilterReady(true, items, total, page, c, QString());
                 });
     });
 }

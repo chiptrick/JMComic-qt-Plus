@@ -1,4 +1,8 @@
-// 账号：登录 / 退出 / 签到。
+// 账号：登录 / 退出 / 签到 + 注册 / 找回密码 / 重发验证邮件。
+//
+// 注册、找回密码、重发验证与图形验证码走 AccountOps（内核 JmAccount 的网页表单
+// 流程，之前只有内核没有界面）。这些流程必须先取验证码：验证码与站点会话 Cookie
+// 绑定，所以每次打开注册面板都要重新拉一次。
 import QtQuick
 import QtQuick.Controls
 import JmUi
@@ -12,10 +16,30 @@ Item {
 
     property string error: ""
 
-    Column {
+    // 0 = 登录 / 1 = 注册 / 2 = 找回密码 / 3 = 重发验证
+    property int mode: 0
+    // 注册表单的 gender 字段（Male / Female）
+    property string gender: "Male"
+    readonly property var modeTitles: [qsTr("登录"), qsTr("注册"), qsTr("找回密码"), qsTr("重发验证")]
+
+    function switchMode(m) {
+        page.mode = m
+        page.error = ""
+        AccountOps.clearMessage()
+        if (m === 1)
+            AccountOps.refreshCaptcha()
+    }
+
+    Flickable {
         anchors.fill: parent
-        anchors.margins: Theme.spaceMd
-        spacing: Theme.spaceMd
+        contentHeight: outer.implicitHeight + Theme.spaceXxl
+        clip: true
+
+        Column {
+            id: outer
+            x: Theme.spaceMd
+            width: parent.width - Theme.spaceMd * 2
+            spacing: Theme.spaceMd
 
         // ------------------------------------------------------ 已登录
         AppCard {
@@ -85,7 +109,27 @@ Item {
                 anchors.margins: Theme.spaceLg
                 spacing: Theme.spaceMd
 
-                AppText { text: qsTr("登录"); variant: "subtitle" }
+                // 模式切换：登录 / 注册 / 找回密码 / 重发验证
+                Flow {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+
+                    Repeater {
+                        model: page.modeTitles
+                        delegate: AppChip {
+                            required property int index
+                            required property string modelData
+                            text: modelData
+                            selected: page.mode === index
+                            onClicked: page.switchMode(index)
+                        }
+                    }
+                }
+
+                AppText {
+                    text: page.modeTitles[page.mode]
+                    variant: "subtitle"
+                }
 
                 TextField {
                     id: userField
@@ -93,6 +137,7 @@ Item {
                     width: parent.width
                     height: Theme.touchMin
                     placeholderText: qsTr("用户名")
+                    visible: page.mode !== 2
                     color: Theme.text
                     font.pixelSize: Theme.fontBody
                     background: Rectangle {
@@ -104,12 +149,30 @@ Item {
                 }
 
                 TextField {
+                    id: emailField
+                    Accessible.name: qsTr("邮箱")
+                    width: parent.width
+                    height: Theme.touchMin
+                    placeholderText: qsTr("邮箱")
+                    visible: page.mode === 1 || page.mode === 2
+                    color: Theme.text
+                    font.pixelSize: Theme.fontBody
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: emailField.activeFocus ? Theme.accent : Theme.divider
+                    }
+                }
+
+                TextField {
                     id: passField
                     Accessible.name: qsTr("密码")
                     width: parent.width
                     height: Theme.touchMin
                     placeholderText: qsTr("密码")
                     echoMode: TextInput.Password
+                    visible: page.mode !== 2
                     color: Theme.text
                     font.pixelSize: Theme.fontBody
                     background: Rectangle {
@@ -119,6 +182,122 @@ Item {
                         border.color: passField.activeFocus ? Theme.accent : Theme.divider
                     }
                     onAccepted: page.submit()
+                }
+
+                TextField {
+                    id: pass2Field
+                    Accessible.name: qsTr("确认密码")
+                    width: parent.width
+                    height: Theme.touchMin
+                    placeholderText: qsTr("再输一次密码")
+                    echoMode: TextInput.Password
+                    visible: page.mode === 1
+                    color: Theme.text
+                    font.pixelSize: Theme.fontBody
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: pass2Field.activeFocus ? Theme.accent : Theme.divider
+                    }
+                }
+
+                // 性别（注册表单的 gender 字段：Male / Female）
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+                    visible: page.mode === 1
+
+                    AppText {
+                        text: qsTr("性别")
+                        tone: "dim"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    AppChip {
+                        text: qsTr("男")
+                        selected: page.gender === "Male"
+                        onClicked: page.gender = "Male"
+                    }
+                    AppChip {
+                        text: qsTr("女")
+                        selected: page.gender === "Female"
+                        onClicked: page.gender = "Female"
+                    }
+                }
+
+                // 验证码：与站点会话绑定，换图必须重新拉（否则必然校验失败）
+                Row {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+                    visible: page.mode === 1
+
+                    TextField {
+                        id: captchaField
+                        Accessible.name: qsTr("验证码")
+                        width: parent.width - captchaBox.width - refreshBtn.width
+                               - Theme.spaceSm * 2
+                        height: Theme.touchMin
+                        placeholderText: qsTr("验证码")
+                        color: Theme.text
+                        font.pixelSize: Theme.fontBody
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: captchaField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                    }
+
+                    Rectangle {
+                        id: captchaBox
+                        width: 120
+                        height: Theme.touchMin
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceAlt
+                        border.width: 1
+                        border.color: Theme.divider
+                        clip: true
+
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            source: AccountOps.captchaSource
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            visible: AccountOps.captchaSource !== ""
+                        }
+
+                        AppBusy {
+                            running: page.visible && AccountOps.captchaLoading
+                            size: Theme.fontBody
+                            anchors.centerIn: parent
+                        }
+
+                        AppText {
+                            text: qsTr("无图")
+                            variant: "caption"
+                            tone: "faint"
+                            anchors.centerIn: parent
+                            visible: !AccountOps.captchaLoading
+                                     && AccountOps.captchaSource === ""
+                        }
+                    }
+
+                    AppIconButton {
+                        id: refreshBtn
+                        iconName: "refresh"
+                        accessibleName: qsTr("换一个验证码")
+                        enabled: !AccountOps.captchaLoading
+                        onClicked: AccountOps.refreshCaptcha()
+                    }
+                }
+
+                AppText {
+                    width: parent.width
+                    text: AccountOps.captchaError
+                    tone: "danger"
+                    wrap: true
+                    visible: page.mode === 1 && AccountOps.captchaError !== ""
                 }
 
                 AppText {
@@ -131,20 +310,73 @@ Item {
                     visible: page.error !== ""
                 }
 
+                // 结果：注册 / 找回 / 重发 的服务端文案（toastr）
+                AppText {
+                    width: parent.width
+                    text: AccountOps.message
+                    tone: "success"
+                    wrap: true
+                    visible: page.mode !== 0 && AccountOps.message !== ""
+                }
+                AppText {
+                    width: parent.width
+                    text: AccountOps.error
+                    tone: "danger"
+                    wrap: true
+                    visible: page.mode !== 0 && AccountOps.error !== ""
+                }
+
                 AppButton {
                     width: parent.width
-                    text: App.busy ? qsTr("登录中…") : qsTr("登录")
-                    busy: App.busy
-                    enabled: userField.text !== "" && passField.text !== ""
+                    text: {
+                        if (page.mode === 0)
+                            return App.busy ? qsTr("登录中…") : qsTr("登录")
+                        if (AccountOps.busy)
+                            return qsTr("提交中…")
+                        return page.modeTitles[page.mode]
+                    }
+                    busy: page.mode === 0 ? App.busy : AccountOps.busy
+                    enabled: {
+                        if (page.mode === 0)
+                            return userField.text !== "" && passField.text !== ""
+                        if (page.mode === 1)
+                            return userField.text !== "" && emailField.text !== ""
+                                   && passField.text !== "" && captchaField.text !== ""
+                        if (page.mode === 2)
+                            return emailField.text !== ""
+                        return userField.text !== "" && passField.text !== ""
+                    }
                     onClicked: page.submit()
                 }
             }
         }
     }
+    }
 
     function submit() {
         page.error = ""
-        App.login(userField.text, passField.text)
+        if (page.mode === 0) {
+            App.login(userField.text, passField.text)
+            return
+        }
+        var ok = false
+        if (page.mode === 1) {
+            ok = AccountOps.registerAccount(userField.text, emailField.text, passField.text,
+                                            pass2Field.text, page.gender, captchaField.text)
+            // 验证码一次性：提交后无论成败都换一张，否则下一次必然失败
+            if (ok) {
+                captchaField.text = ""
+                AccountOps.refreshCaptcha()
+            }
+        } else if (page.mode === 2) {
+            ok = AccountOps.resetPassword(emailField.text)
+        } else {
+            ok = AccountOps.resendVerifyMail(userField.text, passField.text)
+        }
+        if (ok) {
+            passField.text = ""
+            pass2Field.text = ""
+        }
     }
 
     ConfirmDialog {
@@ -159,6 +391,11 @@ Item {
     Connections {
         target: App
         function onLoginFailed(err) { page.error = err }
+        function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
+    }
+
+    Connections {
+        target: AccountOps
         function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
     }
 }

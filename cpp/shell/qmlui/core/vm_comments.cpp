@@ -23,6 +23,7 @@ CommentsVm::CommentsVm()
                 if (albumId != albumId_)
                     return;
                 loading_ = false;
+                loadingMore_ = false;
                 if (!ok) {
                     error_ = err;
                     emit stateChanged();
@@ -30,6 +31,7 @@ CommentsVm::CommentsVm()
                 }
                 error_.clear();
                 total_ = total;
+                page_ = qMax(1, page);
                 if (page <= 1)
                     comments_.clear();
                 for (const JmComment &c : items) {
@@ -58,6 +60,9 @@ CommentsVm::CommentsVm()
                         {QStringLiteral("replies"), replies},
                     });
                 }
+                // 本页一条都没回来时必须判定为到底，否则会对着空页无限翻页
+                hasMore_ =
+                    !items.isEmpty() && (total > 0 ? (comments_.size() < total) : true);
                 emit changed();
                 emit stateChanged();
             });
@@ -83,21 +88,40 @@ CommentsVm::CommentsVm()
 
 void CommentsVm::load(const QString &albumId, int page)
 {
-    if (albumId.isEmpty())
+    if (albumId.isEmpty()) {
+        // 空作品 id 不会发请求，但上一部作品留下的 loading 必须收口，
+        // 否则界面会对着一个永远不会回来的请求永久转圈。
+        loading_ = false;
+        loadingMore_ = false;
+        error_ = QStringLiteral("缺少作品 ID");
+        emit stateChanged();
         return;
+    }
     if (albumId != albumId_) {
         // 换作品：回复目标属于上一部作品，必须清掉
         replyToId_.clear();
         replyToUser_.clear();
     }
     albumId_ = albumId;
-    loading_ = true;
+    loading_ = page <= 1;
+    loadingMore_ = page > 1;
     error_.clear();
-    if (page <= 1)
+    if (page <= 1) {
         comments_.clear();
+        page_ = 0;
+        total_ = 0;
+        hasMore_ = false;
+    }
     emit changed();
     emit stateChanged();
     AppContext::I().api()->FetchComments(albumId, qMax(1, page));
+}
+
+void CommentsVm::loadMore()
+{
+    if (albumId_.isEmpty() || loading_ || loadingMore_ || !hasMore_)
+        return;
+    load(albumId_, page_ + 1);
 }
 
 bool CommentsVm::send(const QString &text)

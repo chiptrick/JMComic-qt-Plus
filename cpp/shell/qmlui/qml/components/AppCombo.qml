@@ -6,6 +6,7 @@ import JmUi
 
 ComboBox {
     id: control
+    objectName: "appCombo"
 
     // [{label: "10 秒", value: 10}]
     property var options: []

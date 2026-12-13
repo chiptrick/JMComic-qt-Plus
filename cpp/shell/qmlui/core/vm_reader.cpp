@@ -2,13 +2,15 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QGuiApplication>
 #include <QImage>
 #include <QSettings>
-#include <QDateTime>
 #include <QStandardPaths>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -16,6 +18,8 @@
 #include "cache_path.h"
 #include "historystore.h"
 #include "appcontext.h"
+#include "download_manager.h"
+#include "jm_api.h"
 #include "page_loader.h"
 #include "sr_engine.h"
 
@@ -77,6 +81,8 @@ void ReaderVm::LoadPrefs()
     turnMs_ = qBound(500, s.value(QStringLiteral("reader/turnMs"), 5000).toInt(), 120000);
     scrollStep_ = qBound(1, s.value(QStringLiteral("reader/scrollStep"), 20).toInt(), 400);
     scrollMs_ = qBound(16, s.value(QStringLiteral("reader/scrollMs"), 100).toInt(), 2000);
+    brightness_ = qBound(10, s.value(QStringLiteral("reader/brightness"), 100).toInt(), 100);
+    nightFilter_ = s.value(QStringLiteral("reader/nightFilter"), false).toBool();
 }
 
 void ReaderVm::SavePref(const QString &key, const QVariant &value)
@@ -88,8 +94,52 @@ void ReaderVm::SavePref(const QString &key, const QVariant &value)
 void ReaderVm::Wire()
 {
     PageLoader *loader = AppContext::I().pages();
+    JmApi *api = AppContext::I().api();
     if (!loader)
         return;
+
+    // 跨章节连续阅读：/chapter 的 series 给出同本子的其它章节。
+    // 只认当前章节的响应（切章时旧的 series 晚到会把章节列表换成上一本/上一章的）。
+    if (api) {
+        connect(api, &JmApi::ChapterReady, this,
+                [this](bool ok, const JmChapterDetail &ch, const QString &) {
+                    if (!ok || ch.id.isEmpty() || ch.id != chapterId_)
+                        return;
+                    QVariantList list;
+                    int current = -1;
+                    for (const JmChapter &c : ch.siblings) {
+                        if (c.id.isEmpty())
+                            continue;
+                        if (c.id == ch.id)
+                            current = int(list.size());
+                        list.append(QVariantMap{
+                            {QStringLiteral("id"), c.id},
+                            {QStringLiteral("name"), c.name},
+                        });
+                    }
+                    // 单章节作品：series 为空时至少把当前章放进去，
+                    // 否则界面的「上/下一章」永远不可用且没有任何章节信息。
+                    if (list.isEmpty()) {
+                        current = 0;
+                        list.append(QVariantMap{
+                            {QStringLiteral("id"), ch.id},
+                            {QStringLiteral("name"), ch.name},
+                        });
+                    }
+                    // series 里没有当前章（服务端偶尔会漏）：补一个，否则章节列表
+                    // 会缺少「正在读的这一章」，上/下一章的定位也会错位。
+                    if (current < 0) {
+                        current = int(list.size());
+                        list.append(QVariantMap{
+                            {QStringLiteral("id"), ch.id},
+                            {QStringLiteral("name"), ch.name},
+                        });
+                    }
+                    chapters_ = list;
+                    chapterIndex_ = current;
+                    emit chaptersChanged();
+                });
+    }
 
     connect(loader, &PageLoader::Progress, this, [this](int done, int total) {
         done_ = done;
@@ -139,6 +189,14 @@ void ReaderVm::open(const QString &chapterId, const QString &label)
     ResetSr();
     chapterId_ = chapterId;
     label_ = label;
+    // 在线章节不是「全部阅读」，清掉本地章节状态
+    localChapters_.clear();
+    localChapterStarts_.clear();
+    localChapterIndex_ = -1;
+    // 章节列表要等这一章的 /chapter 回来才有；先清空，避免界面显示上一本/上一章的
+    chapters_.clear();
+    chapterIndex_ = -1;
+    emit chaptersChanged();
     pages_.clear();
     total_ = 0;
     done_ = 0;
@@ -165,6 +223,11 @@ void ReaderVm::openLocal(const QString &dir)
     }
     ResetSr();
     chapterId_.clear();
+    chapters_.clear();
+    chapterIndex_ = -1;
+    localChapters_.clear();
+    localChapterStarts_.clear();
+    localChapterIndex_ = -1;
     label_ = QFileInfo(dir).fileName();
     pages_ = files;
     total_ = int(files.size());
@@ -179,6 +242,72 @@ void ReaderVm::openLocal(const QString &dir)
         for (int i = 0; i < pages_.size(); ++i)
             EnqueueAuto(i);
     }
+}
+
+void ReaderVm::openLocalMany(const QVariantList &dirs)
+{
+    QStringList files;
+    QVariantList chapters;
+    QVector<int> starts;
+    for (const QVariant &v : dirs) {
+        const QVariantMap m = v.toMap();
+        const QString dir = m.value(QStringLiteral("dir")).toString();
+        if (dir.isEmpty())
+            continue;
+        QDir d(dir);
+        if (!d.exists())
+            continue;
+        const QStringList names = d.entryList(QDir::Files, QDir::Name);
+        QStringList chapterFiles;
+        for (const QString &n : names) {
+            const QString ext = QFileInfo(n).suffix().toLower();
+            if (ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")
+                || ext == QLatin1String("png") || ext == QLatin1String("webp")
+                || ext == QLatin1String("bmp") || ext == QLatin1String("gif"))
+                chapterFiles << d.filePath(n);
+        }
+        // 空章节目录直接跳过：不能让界面出现一个点了没反应 / 跳到别处的章节
+        if (chapterFiles.isEmpty())
+            continue;
+        chapters.append(QVariantMap{
+            {QStringLiteral("dir"), dir},
+            {QStringLiteral("name"), m.value(QStringLiteral("name")).toString()},
+        });
+        starts.append(int(files.size()));
+        files << chapterFiles;
+    }
+
+    ResetSr();
+    chapterId_.clear();
+    chapters_.clear();
+    chapterIndex_ = -1;
+    localChapters_ = chapters;
+    localChapterStarts_ = starts;
+    localChapterIndex_ = chapters.isEmpty() ? -1 : 0;
+    label_ = chapters.isEmpty() ? QStringLiteral("本地") : QStringLiteral("全部阅读");
+    pages_ = files;
+    total_ = int(files.size());
+    done_ = total_;
+    error_ = files.isEmpty() ? QStringLiteral("这些目录里没有可读的图片") : QString();
+    loading_ = false;
+    SyncSrSize();
+    emit srPathsChanged();
+    emit pagesChanged();
+    emit stateChanged();
+    if (autoSr_) {
+        for (int i = 0; i < pages_.size(); ++i)
+            EnqueueAuto(i);
+    }
+}
+
+int ReaderVm::jumpToLocalChapter(int chapterIndex)
+{
+    if (chapterIndex < 0 || chapterIndex >= localChapterStarts_.size())
+        return -1;
+    localChapterIndex_ = chapterIndex;
+    currentPage_ = localChapterStarts_.at(chapterIndex);
+    emit stateChanged();
+    return currentPage_;
 }
 
 void ReaderVm::recordRead(const QString &albumId, const QString &albumTitle,
@@ -281,6 +410,108 @@ void ReaderVm::setScrollMs(int ms)
     emit prefsChanged();
 }
 
+void ReaderVm::setBrightness(int percent)
+{
+    percent = qBound(10, percent, 100);
+    if (percent == brightness_)
+        return;
+    brightness_ = percent;
+    SavePref(QStringLiteral("reader/brightness"), percent);
+    emit prefsChanged();
+}
+
+void ReaderVm::setNightFilter(bool on)
+{
+    if (on == nightFilter_)
+        return;
+    nightFilter_ = on;
+    SavePref(QStringLiteral("reader/nightFilter"), on);
+    emit prefsChanged();
+}
+
+// ============================================================ 跨章节
+
+bool ReaderVm::openChapterAt(int index)
+{
+    if (index < 0 || index >= chapters_.size())
+        return false;
+    const QVariantMap m = chapters_.at(index).toMap();
+    const QString id = m.value(QStringLiteral("id")).toString();
+    if (id.isEmpty())
+        return false;
+    // open() 会清空章节列表（等这一章的 /chapter 回来重建），
+    // 所以这里不预设 chapterIndex_，否则会被 open() 立刻清掉。
+    open(id, m.value(QStringLiteral("name")).toString());
+    return true;
+}
+
+bool ReaderVm::openPrevChapter()
+{
+    // chapterIndex_ < 0 = 章节列表还没回来（或刚换章），此时不能拿 -1+1 去重开第一章
+    if (chapterIndex_ <= 0)
+        return false;
+    return openChapterAt(chapterIndex_ - 1);
+}
+
+bool ReaderVm::openNextChapter()
+{
+    if (chapterIndex_ < 0)
+        return false;
+    return openChapterAt(chapterIndex_ + 1);
+}
+
+// ============================================================ 图片动作
+
+bool ReaderVm::copyImage(int index)
+{
+    if (index < 0 || index >= pages_.size() || pages_.at(index).isEmpty()) {
+        emit srToast(QStringLiteral("当前页还没有图片"), QStringLiteral("text"));
+        return false;
+    }
+    const QImage img(pages_.at(index));
+    if (img.isNull()) {
+        emit srToast(QStringLiteral("当前页图片解码失败"), QStringLiteral("danger"));
+        return false;
+    }
+    QClipboard *clip = QGuiApplication::clipboard();
+    if (!clip) {
+        emit srToast(QStringLiteral("剪贴板不可用"), QStringLiteral("danger"));
+        return false;
+    }
+    clip->setImage(img);
+    emit srToast(QStringLiteral("已复制到剪贴板"), QStringLiteral("success"));
+    return true;
+}
+
+bool ReaderVm::saveImage(int index)
+{
+    if (index < 0 || index >= pages_.size() || pages_.at(index).isEmpty()) {
+        emit srToast(QStringLiteral("当前页还没有图片"), QStringLiteral("text"));
+        return false;
+    }
+    const QString src = pages_.at(index);
+    // 另存到下载根目录下的 saved/：跟着用户设的下载目录走，不另造一个目录
+    const QString dir = QDir(DownloadManager::Root()).filePath(QStringLiteral("saved"));
+    if (!QFileInfo::exists(dir) && !QDir().mkpath(dir)) {
+        emit srToast(QStringLiteral("保存目录不可写"), QStringLiteral("danger"));
+        return false;
+    }
+    const QString base = ChapterKey();
+    const QString name = QStringLiteral("%1_p%2.%3")
+                             .arg(SafeToken(base).left(24))
+                             .arg(index + 1, 3, 10, QLatin1Char('0'))
+                             .arg(QFileInfo(src).suffix().isEmpty() ? QStringLiteral("jpg")
+                                                                    : QFileInfo(src).suffix());
+    const QString dst = QDir(dir).filePath(name);
+    QFile::remove(dst);
+    if (!QFile::copy(src, dst)) {
+        emit srToast(QStringLiteral("保存失败：%1").arg(dst), QStringLiteral("danger"));
+        return false;
+    }
+    emit srToast(QStringLiteral("已保存到 %1").arg(dst), QStringLiteral("success"));
+    return true;
+}
+
 // ============================================================ 超分
 
 void ReaderVm::refreshSr()
@@ -352,6 +583,20 @@ void ReaderVm::cancelSrAll()
 void ReaderVm::noteCurrentPage(int index)
 {
     currentPage_ = index;
+    // 本地全部阅读：按页序反推当前所在章节，界面章节列表据此高亮
+    if (!localChapterStarts_.isEmpty()) {
+        int chapter = 0;
+        for (int i = 0; i < localChapterStarts_.size(); ++i) {
+            if (localChapterStarts_.at(i) <= index)
+                chapter = i;
+            else
+                break;
+        }
+        if (chapter != localChapterIndex_) {
+            localChapterIndex_ = chapter;
+            emit stateChanged();
+        }
+    }
     if (!autoSr_)
         return;
     if (index < 0 || index >= pages_.size() || pages_.at(index).isEmpty())

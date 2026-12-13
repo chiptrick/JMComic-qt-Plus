@@ -97,6 +97,14 @@ Item {
                 }
                 AppListRow {
                     width: parent.width
+                    iconName: "comment"
+                    title: qsTr("我的评论")
+                    subtitle: qsTr("你在全站发过的评论")
+                    clickable: true
+                    onClicked: Nav.push("myComments", {})
+                }
+                AppListRow {
+                    width: parent.width
                     iconName: "layers"
                     title: qsTr("批量超分")
                     subtitle: qsTr("对本地目录里的图片逐张超分")

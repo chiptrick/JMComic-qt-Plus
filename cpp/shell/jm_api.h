@@ -112,6 +112,28 @@ struct JmUserInfo
     bool hasProfile = false;
 };
 
+// /categories 返回的一个分类。字段对应 Python ToolUtil.ParseCategory2：
+//   categories[]      → id / name / slug / type / total_albums
+//   sub_categories[]  → CID / name / slug
+// slug 是 /categories/filter 的 c 参数；子分类的过滤值是 "<父 slug>_<子 slug>"
+// （Python CategoryView.GetSlug），子分类 slug 为空时退回父 slug。
+struct JmCategory
+{
+    QString id;
+    QString name;
+    QString slug;
+    QString type;
+    int total = 0;
+    QVector<JmCategory> subs;
+};
+
+// /categories 的 blocks[]：一组「标题 + 关键词」，点击后等价于按关键词搜索。
+struct JmCategoryBlock
+{
+    QString title;
+    QStringList keywords;
+};
+
 struct JmAlbum
 {
     QString id;
@@ -171,6 +193,21 @@ public:
     void FetchAlbum(const QString &albumId);
     void FetchChapter(const QString &chapterId);
     void Login(const QString &username, const QString &password);
+    // 线路级失败判定（决定要不要换域名重试）：
+    //   * 传输层失败（超时 / 连接被重置 / DNS 失败）一律算；
+    //   * /login 没有会话可失效，它收到的 HTTP 401 只能是线路 / 边缘节点问题
+    //     （实测节点线路直接回 401 + 100B 正文），必须换域名重试，而不是把
+    //     "http 401" 原样丢给用户。
+    // 其余 4xx/5xx 一律不算：服务端已经应答，换域名只会更慢。
+    static bool IsLineFailure(const QString &path, const NetResult &r);
+    // 这次请求要不要带会话 Cookie（AVS）：
+    //   * /login 一律不带——带着一个已失效的 AVS 去登录，边缘节点会直接回 HTTP 401
+    //     （Python 的 LoginReq2 在发 /login 前同样显式 pop 掉 authorization）；
+    //   * 其它接口：调用方允许带会话（withSession）且确实持有 AVS 时才带。
+    static bool ShouldSendSession(const QString &path, bool withSession, bool hasAvs);
+    // 队列是否已排空（没有任何在途或排队的请求）。只读状态，不改变行为；
+    // 回归门禁用它判断"可以发下一条请求了"，避免靠猜等待时长。
+    bool Idle() const;
     // 收藏列表：GET /favorite?page&o=mr&folder_id=<fid>&lang
     // folder_id 缺省 "0"（Python GetFavoritesReq2 的默认值，=「全部」），
     // 旧调用方 FavoriteFolder(1) / FavoriteFolder(0) 语义不变。
@@ -203,6 +240,19 @@ public:
     // date=0 表示"全部"，1~7 = 周一~周日（与 Python index_view 的 weekBox 同义）。
     // 响应形状同样是 {list,total}，与观看记录共用解析。
     void FetchSerialization(int day, const QString &type, int page = 1);
+    // 分类树：GET /categories?lang=cn（Python GetCategoryReq2）
+    void FetchCategories();
+    // 分类筛选：GET /categories/filter?c=<slug>&o=<sort>&page=N&lang=cn
+    // （Python GetSearchCategoryReq2）。slug 为空 = 不带 c 参数（服务端默认全部）。
+    // 响应是 {content,total}，与 /search 同形状，因此复用搜索的条目解析。
+    void FetchCategoryFilter(const QString &slug, int page = 1,
+                             const QString &orderBy = QStringLiteral("mr"));
+    // 回归/单测：/categories 与 /categories/filter 的明文解析（不发网络请求）
+    static QVector<JmCategory> ParseCategoriesPayload(const QByteArray &plain,
+                                                      QVector<JmCategoryBlock> *blocks,
+                                                      bool *ok);
+    static QVector<JmComicItem> ParseCategoryFilterPayload(const QByteArray &plain, int *total,
+                                                           bool *ok);
     // 作品评论：GET /forum?mode=manhua&aid=<id>&page&lang ；POST /comment (aid, comment, comment_id)
     // 列表形状与 /watch_list 同源（{list,total}），评论字段由 ParseCommentListPayload 解析。
     void FetchComments(const QString &albumId, int page = 1);
@@ -276,6 +326,11 @@ signals:
                          const QString &error);
     void SerializationReady(bool ok, const QVector<JmComicItem> &items, int total, int page,
                             int day, const QString &error);
+    // 分类树与筛选结果：slug 原样带回，调用方据此丢弃过期响应（快速切分类会连发）
+    void CategoriesReady(bool ok, const QVector<JmCategory> &categories,
+                         const QVector<JmCategoryBlock> &blocks, const QString &error);
+    void CategoryFilterReady(bool ok, const QVector<JmComicItem> &items, int total, int page,
+                             const QString &slug, const QString &error);
     void CommentsReady(bool ok, const QVector<JmComment> &items, int total, int page,
                        const QString &albumId, const QString &error);
     void CommentSendReady(bool ok, const QString &message, const QString &error);
@@ -306,7 +361,8 @@ private:
     void FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form);
     void Request(const QString &path, const QVector<QPair<QString, QString>> &query,
                  const Handler &handler, bool post = false, const QByteArray &body = QByteArray(),
-                 const QString &secret = QString(), qint64 maxBytes = 512 * 1024);
+                 const QString &secret = QString(), qint64 maxBytes = 512 * 1024,
+                 bool withSession = true);
     void RotateDomain(const QString &why);
     QString Ts() const;
     QByteArray Unwrap(const NetResult &r, const QString &ts, QString *error,

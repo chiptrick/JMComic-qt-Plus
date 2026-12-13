@@ -67,6 +67,33 @@ public:
     // （cpp/shell/qmlui/build）向上 4 级；都找不到时返回 -1。
     Q_INVOKABLE int seedReaderImages(const QString &dir);
 
+    // ---- P1-9 / P1-10 / P1-12 / P1-15 的测试支撑（只走测试路径，不改产品逻辑）----
+    //
+    // 最小多帧 GIF 夹具：Qt 的图像插件只读 GIF、不能写，夹具必须自己拼字节。
+    //   frames      帧数；0 = 只有文件头 + 循环扩展、没有任何图像块（零帧）
+    //   delayCs     帧间隔（百分之一秒）
+    //   truncateTo  >0 时只写前 N 个字节（截断 / 损坏夹具）
+    // 逐帧换色（红 / 蓝），便于断言「帧确实在推进」。
+    Q_INVOKABLE bool writeGif(const QString &path, int frames, int w, int h, int delayCs,
+                              int truncateTo) const;
+
+    // 真实输入注入：直接把事件发给 QQuickWindow，走的是与真实设备完全相同的
+    // 派发链路（命中测试 → 祖先链上的 handler / Keys / 焦点项），因此能覆盖
+    // 「handler 到底接没接上」这一层，而不是只测被抽出来的函数。
+    // 返回 false 仅表示「没有窗口可发」；事件是否被处理由 QML 侧断言效果。
+    //   * 按键 / 滚轮 / 单击：QQuickWindow 覆写了对应入口，合成事件可以送达；
+    //   * 双指捏合：QQuickWindow 不覆写 touchEvent，合成触摸事件进不了派发链
+    //     （实测：窗口收到事件但 PinchHandler 从未激活），所以双指只做接线断言 +
+    //     走 handler 调用的同一组函数（pinchBegin / applyPinch）。
+    Q_INVOKABLE bool sendKey(int key, const QString &text) const;
+    Q_INVOKABLE bool sendWheel(QQuickItem *item, int angleDeltaY) const;
+    // 在 item 的 (fx, fy) 相对位置（0..1）点一下（按下 + 抬起）。
+    Q_INVOKABLE bool sendTap(QQuickItem *item, qreal fx, qreal fy) const;
+    // 直接触发 PinchHandler 的 scaleChanged 信号：合成触摸事件进不了派发链
+    // （QQuickWindow 不覆写 touchEvent），用它验证 QML 侧的 onScaleChanged
+    // 处理函数确实接到了页面逻辑。
+    Q_INVOKABLE bool emitScaleSignal(QObject *target, qreal value) const;
+
     Q_INVOKABLE void check(bool ok, const QString &name, const QString &expected,
                            const QString &actual);
     Q_INVOKABLE void skip(const QString &name, const QString &reason);
@@ -74,6 +101,12 @@ public:
 
     // 取走自上次调用以来收集到的 QML 警告（页面实例化是否干净的判据）。
     Q_INVOKABLE QString takeWarnings();
+    // 取走自上次调用以来收集到的接口日志行（JmApi::Log）：用于断言"这次请求带没带
+    // 会话 Cookie"这类只能从请求侧看出来的行为。
+    Q_INVOKABLE QString takeApiLogs();
+    // 接口队列是否已排空（没有在途/排队请求）。门禁用它决定何时发下一条请求，
+    // 免得靠猜等待时长（离线请求每次要 4s 左右，队列里可能压着好几条）。
+    Q_INVOKABLE bool apiIdle() const;
 
     // 下载队列：用内核的入队接口造一条"假任务"，随后的暂停/继续/移除都在
     // 这条任务上做，且入队与暂停在同一个事件循环 tick 内完成，不给网络失败留窗口。
@@ -105,6 +138,7 @@ private:
 
     QQmlEngine *engine_ = nullptr;
     QStringList warnings_;
+    QStringList apiLogs_;
     QStringList failed_;
     QTimer watchdog_;
     bool finished_ = false;

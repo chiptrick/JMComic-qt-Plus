@@ -95,6 +95,30 @@ void DetailVm::simulateAlbumFailedForTest(const QString &albumId, const QString 
     HandleAlbumReady(false, album, err);
 }
 
+void DetailVm::simulateAlbumChaptersForTest(const QString &albumId, const QString &title,
+                                            int chapterCount)
+{
+    JmAlbum album;
+    album.id = albumId;
+    album.name = title;
+    album.author = QStringLiteral("回归测试作者");
+    // 简介故意写长：详情页必须因此可滚动，滚轮用例才能验证「滚网格不连带滚页面」。
+    QString desc = QStringLiteral("回归测试简介：用于多章节布局与滚轮用例的合成数据。");
+    for (int i = 0; i < 30; ++i)
+        desc += QStringLiteral("\n第 %1 行：合成简介文本，用于把页面撑到可滚动高度。").arg(i + 1);
+    album.description = desc;
+    album.tags = {QStringLiteral("回归"), QStringLiteral("多章节")};
+    const int n = qMax(0, chapterCount);
+    for (int i = 0; i < n; ++i) {
+        JmChapter c;
+        c.id = QStringLiteral("%1-ch%2").arg(albumId).arg(i + 1);
+        c.name = QStringLiteral("第 %1 话").arg(i + 1);
+        album.chapters.append(c);
+    }
+    albumId_ = albumId;
+    HandleAlbumReady(true, album, QString());
+}
+
 void DetailVm::open(const QString &albumId)
 {
     if (albumId.isEmpty())

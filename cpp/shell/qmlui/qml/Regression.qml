@@ -21,6 +21,8 @@ Item {
     // 也就是 --smoke 走的那条逐页导航路径，不另造一份页面清单。
     property var host: null
     property bool gridOnly: false
+    // 非空 = 只跑这一个套件（--regress-suite <id>）
+    property string suite: ""
 
     property var steps: []
     property int idx: 0
@@ -78,6 +80,16 @@ Item {
     RegressionGrid {
         id: gridProbe
     }
+
+    // 按功能点拆分的套件（qml/regress/*.qml）：每个套件自带夹具与收尾，
+    // 可以整轮跑，也可以用 --regress-suite <id> 单独跑。
+    TestReaderAutoScroll { id: suiteAutoScroll }
+    TestReaderZoom { id: suiteZoom }
+    TestReaderFullscreen { id: suiteFullscreen }
+    TestReaderGif { id: suiteGif }
+    TestDetailChapters { id: suiteDetail }
+    TestPopupWheel { id: suitePopup }
+    TestLoginRequest { id: suiteLogin }
 
     Connections {
         target: Proxy
@@ -235,6 +247,53 @@ Item {
         return null
     }
 
+    // 按 objectName 定位对象。必须遍历 data 而不是 children：PinchHandler /
+    // WheelHandler / TapHandler 不是 Item，只出现在父项的 data 列表里。
+    function findAllByName(obj, name, depth) {
+        var d = depth || 0
+        var out = []
+        if (!obj || d > 24)
+            return out
+        if (obj.objectName === name)
+            out.push(obj)
+        var kids = obj.data !== undefined ? obj.data : obj.children
+        if (!kids)
+            return out
+        for (var i = 0; i < kids.length; ++i) {
+            var c = kids[i]
+            if (!c || c === obj)
+                continue
+            out = out.concat(root.findAllByName(c, name, d + 1))
+        }
+        return out
+    }
+
+    function findByName(obj, name, depth) {
+        var all = root.findAllByName(obj, name, depth || 0)
+        return all.length > 0 ? all[0] : null
+    }
+
+    function buildSuite(id) {
+        if (id === "reader-autoscroll")
+            suiteAutoScroll.build(root)
+        else if (id === "reader-zoom")
+            suiteZoom.build(root)
+        else if (id === "reader-fullscreen")
+            suiteFullscreen.build(root)
+        else if (id === "reader-gif")
+            suiteGif.build(root)
+        else if (id === "detail-chapters")
+            suiteDetail.build(root)
+        else if (id === "popup-wheel")
+            suitePopup.build(root)
+        else if (id === "login-request")
+            suiteLogin.build(root)
+        else
+            Regress.check(false, "未知回归套件 " + id,
+                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / detail-chapters / popup-wheel / login-request",
+                          id)
+    }
+
     function hasFocusWithin(item) {
         if (!item)
             return false
@@ -388,6 +447,17 @@ Item {
             return
         }
 
+        if (suite !== "") {
+            Regress.note("== 单套件：" + suite)
+            addStep("阻断网络", function() { Regress.blockNetwork() }, function() {
+                Regress.check(Regress.apiDomain() === root.deadHost,
+                              "单套件运行前网络已阻断（全程不触网）",
+                              root.deadHost, Regress.apiDomain())
+            }, 0)
+            buildSuite(suite)
+            return
+        }
+
         Regress.note("== 0. 离线前置")
         addStep("阻断网络", function() {
             Regress.blockNetwork()
@@ -473,7 +543,9 @@ Item {
                               "关闭动效时加载指示器直接隐藏",
                               "visible=false", "visible=" + busyProbe.visible)
             }
-        }, 50)
+            // 采样点必须跟着淡出时长走：低性能档 durationFast 只有 60ms，固定等 50ms
+            // 会贴着动画尾部，步骤机晚到一帧就读到 0（软件渲染下必然晚到），断言变假失败。
+        }, Math.max(8, Math.round(Theme.durationFast * 0.4)))
 
         addStep("加载指示器淡出完成", function() {}, function() {
             Regress.check(!busyProbe.visible && busyProbe.opacity < 0.01,
@@ -1455,6 +1527,21 @@ Item {
                           "page=" + Nav.currentPage + " item.pageId="
                           + (item ? item.pageId : "-") + " loading=" + Reader.loading)
         }, 200)
+
+        Regress.note("== 6.6 详情页多章节（布局不覆盖 / 滚轮不连带滚页面）")
+        buildSuite("detail-chapters")
+        Regress.note("== 6.6b 下拉选项框滚轮不连带滚页面")
+        buildSuite("popup-wheel")
+        Regress.note("== 6.6c 登录请求不带旧会话（HTTP 401 回归）")
+        buildSuite("login-request")
+        Regress.note("== 6.7 P1-9 自动滚动 / 自动翻页")
+        buildSuite("reader-autoscroll")
+        Regress.note("== 6.8 P1-10 滚轮翻页 / 双指缩放 / 双击缩放")
+        buildSuite("reader-zoom")
+        Regress.note("== 6.9 P1-12 全屏阅读")
+        buildSuite("reader-fullscreen")
+        Regress.note("== 6.10 P1-15 GIF 动图播放")
+        buildSuite("reader-gif")
 
         Regress.note("== 7. 离线不可判定项（记 SKIP，不冒充通过）")
         addStep("SKIP 汇总", function() {}, function() {

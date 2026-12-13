@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network Gui)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network Gui Concurrent Quick)
 
 add_executable(host_test_net_client
     host_test_net_client.cpp
@@ -322,3 +322,233 @@ target_include_directories(host_test_config_lock PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
 target_link_libraries(host_test_config_lock PRIVATE Qt6::Core)
+
+# ============================================================================
+# P0/P1 新功能测试（2026-12-12）
+# ============================================================================
+
+# P0-1 分类接口解析：JmApi 的两个 static 解析函数，纯函数、无网络。
+# 链接真实 jm_api.cpp（不是替身），依赖与 host_test_jm_api 同一份。
+add_executable(test_category_api_parse
+    test_category_api_parse.cpp
+    ../jm_api.cpp
+    ../jm_api.h
+    ../jm_crypto.cpp
+    ../jm_crypto.h
+    ../net_client.cpp
+    ../net_client.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../node_http.cpp
+    ../node_http.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(test_category_api_parse PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(test_category_api_parse PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+
+# 登录 HTTP 401 的线路判定：JmApi::IsLineFailure 纯函数，无网络。
+# 链接真实 jm_api.cpp，依赖与 host_test_jm_api 同一份。
+add_executable(test_login_request
+    test_login_request.cpp
+    ../jm_api.cpp
+    ../jm_api.h
+    ../jm_crypto.cpp
+    ../jm_crypto.h
+    ../net_client.cpp
+    ../net_client.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../node_http.cpp
+    ../node_http.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(test_login_request PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(test_login_request PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+
+# P0-7 本地收藏夹：LocalFavoriteStore 纯文件操作，无网络。
+add_executable(test_local_favorites
+    test_local_favorites.cpp
+    ../qmlui/core/localfavoritestore.cpp
+    ../qmlui/core/localfavoritestore.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(test_local_favorites PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/../qmlui/core)
+target_link_libraries(test_local_favorites PRIVATE Qt6::Core Qt6::Gui)
+
+# P0-1/3/4/5/6：QML ViewModel 层行为测试（不含 ReaderVm，它依赖超分栈）。
+# 通过 AppContext 拿到真实 JmApi / JmAccount / PageLoader，直接 emit 它们的
+# 信号来驱动 VM（与产品的信号接线完全一致），全程不发任何网络请求。
+set(JM_VM_BASE_SOURCES
+    ../qmlui/core/appcontext.cpp
+    ../qmlui/core/appcontext.h
+    ../qmlui/core/comicmodel.cpp
+    ../qmlui/core/comicmodel.h
+    ../qmlui/core/localfavoritestore.cpp
+    ../qmlui/core/localfavoritestore.h
+    ../qmlui/core/historystore.cpp
+    ../qmlui/core/historystore.h
+    ../qmlui/core/theme.cpp
+    ../qmlui/core/theme.h
+    ../jm_api.cpp
+    ../jm_api.h
+    ../jm_crypto.cpp
+    ../jm_crypto.h
+    ../jm_account.cpp
+    ../jm_account.h
+    ../jm_webp.cpp
+    ../jm_webp.h
+    ../net_client.cpp
+    ../net_client.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../node_http.cpp
+    ../node_http.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../update_checker.cpp
+    ../update_checker.h
+    ../ui/app_font.cpp
+    ../ui/app_font.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+    ../ui/cache_path.cpp
+    ../ui/cache_path.h
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/cover_art.cpp
+    ../ui/cover_art.h
+    ../ui/cover_cache.cpp
+    ../ui/cover_cache.h
+    ../ui/cover_provider.cpp
+    ../ui/cover_provider.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/download_manager.cpp
+    ../ui/download_manager.h
+    ../ui/node_tester.cpp
+    ../ui/node_tester.h
+    ../ui/node_bench_pool.cpp
+    ../ui/node_bench_pool.h
+    ../ui/page_loader.cpp
+    ../ui/page_loader.h
+    ../ui/proxy_config.cpp
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/search_history.cpp
+    ../ui/search_history.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/ui_log.cpp
+    ../ui/ui_log.h
+    ../ui/ui_prefs.cpp
+    ../ui/ui_prefs.h
+)
+set(JM_VM_INCLUDE_DIRS
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/../qmlui/core
+)
+
+add_executable(test_qml_viewmodels
+    test_qml_viewmodels.cpp
+    ${JM_VM_BASE_SOURCES}
+    ../qmlui/core/vm_accountops.cpp
+    ../qmlui/core/vm_accountops.h
+    ../qmlui/core/vm_app.cpp
+    ../qmlui/core/vm_app.h
+    ../qmlui/core/vm_category.cpp
+    ../qmlui/core/vm_category.h
+    ../qmlui/core/vm_comments.cpp
+    ../qmlui/core/vm_comments.h
+    ../qmlui/core/vm_library.cpp
+    ../qmlui/core/vm_library.h
+    ../qmlui/core/vm_mycomments.cpp
+    ../qmlui/core/vm_mycomments.h
+    ../qmlui/core/vm_settings.cpp
+    ../qmlui/core/vm_settings.h
+)
+target_include_directories(test_qml_viewmodels PRIVATE ${JM_VM_INCLUDE_DIRS})
+target_link_libraries(test_qml_viewmodels PRIVATE
+    Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick jmwebp)
+
+# P0-8 + P1-11/13/14：ReaderVm 行为测试。ReaderVm 构造时会调 SrEngine::CanAttempt，
+# 因此必须把超分栈（sr_engine / sr_plugin / vk/*）一并链接，与 qmlui 目标同口径。
+add_executable(test_reader_vm
+    test_reader_vm.cpp
+    ${JM_VM_BASE_SOURCES}
+    ../qmlui/core/vm_reader.cpp
+    ../qmlui/core/vm_reader.h
+    ../sr_engine.cpp
+    ../sr_engine.h
+    ../sr_plugin.cpp
+    ../sr_plugin.h
+    ../vk/vk_api.h
+    ../vk/vk_device.h
+    ../vk/vk_onnx.h
+    ../vk/sr_graph.h
+    ../vk/vk_api.cpp
+    ../vk/vk_device.cpp
+    ../vk/vk_onnx.cpp
+    ../vk/sr_graph.cpp
+    ../vk/sr_vk.h
+    ../vk/sr_vk.cpp
+)
+target_include_directories(test_reader_vm PRIVATE
+    ${JM_VM_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/vulkan/include
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+target_compile_definitions(test_reader_vm PRIVATE VK_NO_PROTOTYPES=1)
+target_link_libraries(test_reader_vm PRIVATE
+    Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick jmwebp)
+if (WIN32)
+    target_link_libraries(test_reader_vm PRIVATE psapi)
+endif()
