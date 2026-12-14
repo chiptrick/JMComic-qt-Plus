@@ -97,6 +97,11 @@ public:
     Q_INVOKABLE bool setOutputDirUrl(const QString &url);
     Q_INVOKABLE void useDefaultOutputDir();
     Q_INVOKABLE bool scan();
+    // 导入单张 / 多张本地图片（FileDialog 给的是 file:// URL；addPaths 收本地路径）。
+    // 与目录扫描共用同一份列表：重复路径、非图片、不存在的文件都会被跳过。
+    // 返回实际新增的条数。
+    Q_INVOKABLE int addFiles(const QStringList &urls);
+    Q_INVOKABLE int addPaths(const QStringList &paths);
 
     Q_INVOKABLE void start();
     Q_INVOKABLE void pause();
@@ -122,6 +127,9 @@ private:
         QString name;
         QString src;
         QString dst;
+        // 输出文件名：空 = 按源文件名推导；导入的图片与已有条目重名时给唯一名，
+        // 否则两张同名图会互相覆盖结果。
+        QString outName;
         int state = Pending;
         QString error;
         QString note;
@@ -134,7 +142,9 @@ private:
     void Rebuild();
     void Pump();
     void OnJobDone(int index, const BatchSrJob &job);
-    BatchSrJob RunOne(const QString &src, const QString &outDir, const QString &model);
+    bool OutputOverlapsSources(const QString &dir) const;
+    BatchSrJob RunOne(const QString &src, const QString &outDir, const QString &model,
+                      const QString &outName);
 
     QVector<Item> items_;
     QVariantList rows_;

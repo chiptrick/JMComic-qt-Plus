@@ -59,6 +59,24 @@ inline void RememberChapters(const QString &id, int count)
     ChapterMap().insert(id, count);
 }
 
+// 章节显示名：与 Python 的 EpisodeTitle / EpisodeTitleWithName 对齐。
+// 接口 series[].name 经常是空串（实测多数作品如此），直接拿它当标题会让章节卡片
+// 一片空白；这里按数组序号补出「第 N 话」，name 非空时再接上。
+// name 本身已经是「第N话」形态时不重复拼，避免出现「第 1 话 第1话」。
+// 详情页章节网格、下载任务名、阅读器章节菜单都必须用这一份，不能各自拼。
+inline QString ChapterTitle(int index, const QString &name)
+{
+    const QString base = QStringLiteral("第 %1 话").arg(index + 1);
+    const QString n = name.trimmed();
+    if (n.isEmpty())
+        return base;
+    // 注意：这两个比较必须用 QStringLiteral——QLatin1Char / QLatin1String 装不下
+    // 中文，会被截断成单字节，判定永远不成立（回归缺陷）。
+    if (n.startsWith(QStringLiteral("第")) && n.contains(QStringLiteral("话")))
+        return n;
+    return base + QLatin1Char(' ') + n;
+}
+
 }  // namespace ComicFacts
 
 // 卡片副标题（封面下方第二行）：作者 + 话数。

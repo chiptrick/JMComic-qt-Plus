@@ -428,7 +428,7 @@ void NasVm::StartDownload(const QString &file, const QString &url, qint64 size,
                     Qt::QueuedConnection);
             },
             [this] { return cancel_.load(); }, &r.error);
-        r.canceled = !r.ok && r.error == QLatin1String("已取消");
+        r.canceled = !r.ok && r.error == QStringLiteral("已取消");
         return r;
     }));
 }

@@ -20,6 +20,8 @@
 #include "appcontext.h"
 #include "download_manager.h"
 #include "jm_api.h"
+#include "jm_webp.h"
+#include "models.h"
 #include "page_loader.h"
 #include "sr_engine.h"
 
@@ -53,6 +55,22 @@ QString SafeToken(const QString &in)
     while (out.endsWith(QLatin1Char('_')))
         out.chop(1);
     return out.isEmpty() ? QStringLiteral("model") : out.left(40);
+}
+
+// 读图：Qt 安装包不带 qwebp 插件，本地目录 / 导入的 zip 里常有 webp，
+// 直接 QImage(path) 会整页判成"解码失败"（批量超分走的是同一套回退）。
+QImage DecodeImage(const QString &path)
+{
+    QImage img;
+    if (img.load(path))
+        return img;
+    QFile f(path);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray data = f.readAll();
+        if (JmWebp::IsWebp(data))
+            img = JmWebp::Decode(data);
+    }
+    return img;
 }
 
 }  // namespace
@@ -118,6 +136,9 @@ void ReaderVm::Wire()
                         list.append(QVariantMap{
                             {QStringLiteral("id"), c.id},
                             {QStringLiteral("name"), c.name},
+                            // 显示名走 ComicFacts::ChapterTitle：接口 name 常为空串。
+                            {QStringLiteral("title"),
+                             ComicFacts::ChapterTitle(int(list.size()), c.name)},
                         });
                     }
                     // 单章节作品：series 为空时至少把当前章放进去，
@@ -127,6 +148,7 @@ void ReaderVm::Wire()
                         list.append(QVariantMap{
                             {QStringLiteral("id"), ch.id},
                             {QStringLiteral("name"), ch.name},
+                            {QStringLiteral("title"), ComicFacts::ChapterTitle(0, ch.name)},
                         });
                     }
                     // series 里没有当前章（服务端偶尔会漏）：补一个，否则章节列表
@@ -136,6 +158,8 @@ void ReaderVm::Wire()
                         list.append(QVariantMap{
                             {QStringLiteral("id"), ch.id},
                             {QStringLiteral("name"), ch.name},
+                            {QStringLiteral("title"),
+                             ComicFacts::ChapterTitle(int(list.size()), ch.name)},
                         });
                     }
                     chapters_ = list;
@@ -453,7 +477,8 @@ bool ReaderVm::openChapterAt(int index)
         return false;
     // open() 会清空章节列表（等这一章的 /chapter 回来重建），
     // 所以这里不预设 chapterIndex_，否则会被 open() 立刻清掉。
-    open(id, m.value(QStringLiteral("name")).toString());
+    const QString title = m.value(QStringLiteral("title")).toString();
+    open(id, title.isEmpty() ? m.value(QStringLiteral("name")).toString() : title);
     return true;
 }
 
@@ -480,7 +505,7 @@ bool ReaderVm::copyImage(int index)
         emit srToast(QStringLiteral("当前页还没有图片"), QStringLiteral("text"));
         return false;
     }
-    const QImage img(pages_.at(index));
+    const QImage img = DecodeImage(pages_.at(index));
     if (img.isNull()) {
         emit srToast(QStringLiteral("当前页图片解码失败"), QStringLiteral("danger"));
         return false;
@@ -670,8 +695,14 @@ void ReaderVm::ResetSr()
     srWanted_.clear();
     srPending_.clear();
     srPaths_.clear();
-    srRunning_ = false;
-    srJobPage_ = -1;
+    // 在途任务还没回来时不能把 srRunning_ 清掉：srWatcher_ 只有一份，提前放行会让
+    // 下一次 StartSr 顶掉在途 future（旧任务的 finished 丢失、两个推理并发抢引擎锁）。
+    // 已置取消标志，任务在 tile 之间就会收手；OnSrFinished 按 generation 丢弃结果后
+    // 再把 srRunning_ 收口并放行队列。
+    if (!srWatcher_ || !srWatcher_->isRunning()) {
+        srRunning_ = false;
+        srJobPage_ = -1;
+    }
 }
 
 void ReaderVm::EnqueueAuto(int index)
@@ -792,7 +823,7 @@ void ReaderVm::StartSr(int index, bool manual)
             return job;
         }
 
-        const QImage img(src);
+        const QImage img = DecodeImage(src);
         if (img.isNull()) {
             job.error = QStringLiteral("当前页图片解码失败");
             return job;

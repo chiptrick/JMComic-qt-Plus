@@ -620,7 +620,7 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
 
     if (aborted) {
         QFile::remove(partPath);
-        const bool isCancel = (errStr == QLatin1String("已取消"));
+        const bool isCancel = (errStr == QStringLiteral("已取消"));
         if (cancelled)
             *cancelled = isCancel;
         setErr(errStr.isEmpty() ? QStringLiteral("下载中止") : errStr);

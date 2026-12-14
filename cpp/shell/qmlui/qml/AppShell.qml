@@ -23,6 +23,26 @@ Item {
     // 过渡中再次切换顶层页签：记下最后一次意图，等过渡结束再执行。
     property var pendingSwitch: null
 
+    // ------------------------------------------------------------ 过渡风格
+    // 换页不再所有页面一律横滑：按**目标页的样式**选动效，页面自己的性格才立得住。
+    //   slide —— 列表下钻（详情 / 评论 / 搜索）：横向位移，沿用已取证的行为
+    //   sheet —— 「我的」下的设置类子页：自下而上浮起，底下的页面同时后退变暗
+    //   fade  —— 沉浸式页面（阅读器）：整页淡入 + 轻微放大，不位移
+    readonly property var pageMotion: ({
+        "reader": "fade",
+        "settings": "sheet", "proxy": "sheet", "sr": "sheet", "batchSr": "sheet",
+        "batchAdd": "sheet", "account": "sheet", "help": "sheet", "about": "sheet",
+        "nas": "sheet"
+    })
+    // push / pop 进入用：目标页的风格
+    property string enterStyle: "slide"
+    // pop 退出用：被弹出的那一页的风格（退出必须与它进来时对称）
+    property string leaveStyle: "slide"
+
+    function motionOf(page) {
+        return pageMotion[page] !== undefined ? pageMotion[page] : "slide"
+    }
+
     readonly property var tabs: [
         { id: "home", title: qsTr("首页"), icon: "home" },
         { id: "category", title: qsTr("分类"), icon: "grid" },
@@ -34,7 +54,21 @@ Item {
     // ------------------------------------------------------------ 页面注册表
     Item {
         id: registry
-        property var map: ({})
+        // 注册表必须声明式绑定：StackView.initialItem 在组件完成之前就求值，
+        // 而 Component.onCompleted 要到之后才执行。此前 map 在 onCompleted 里才
+        // 赋值，initialItem 首次求值为 undefined，且 var 属性赋值不会让绑定重新
+        // 求值，结果是正常启动时栈为空、首页永不创建（只有 --page/--regress
+        // 这类主动导航过的路径才掩盖了它）。
+        readonly property var map: ({
+            "home": cHome, "category": cCategory, "library": cLibrary,
+            "downloads": cDownloads, "me": cMe, "search": cSearch,
+            "detail": cDetail, "reader": cReader, "settings": cSettings,
+            "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "batchAdd": cBatchAdd,
+            "account": cAccount,
+            "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments,
+            "myComments": cMyComments, "allComments": cAllComments,
+            "subComments": cSubComments
+        })
 
         Component { id: cHome; PageHome {} }
         Component { id: cCategory; PageCategory {} }
@@ -57,17 +91,6 @@ Item {
         Component { id: cMyComments; PageMyComments {} }
         Component { id: cAllComments; PageAllComments {} }
         Component { id: cSubComments; PageSubComments {} }
-
-        Component.onCompleted: map = {
-            "home": cHome, "category": cCategory, "library": cLibrary,
-            "downloads": cDownloads, "me": cMe, "search": cSearch,
-            "detail": cDetail, "reader": cReader, "settings": cSettings,
-            "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "batchAdd": cBatchAdd,
-            "account": cAccount,
-            "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments,
-            "myComments": cMyComments, "allComments": cAllComments,
-            "subComments": cSubComments
-        }
     }
 
     function componentFor(page) {
@@ -169,6 +192,7 @@ Item {
             return
         rememberFocus()
         var t = normalizeTarget(page, params)
+        shell.enterStyle = motionOf(t.page)
         stack.push(componentFor(t.page), { params: t.params, pageId: t.page })
         syncNav()
     }
@@ -204,6 +228,10 @@ Item {
         if (stack.busy || stack.depth <= 1)
             return
         rememberFocus()
+        // 退场必须与进场对称：按**被弹出的这一页**的风格收回去，
+        // 否则「浮起来的抽屉」会被横滑收走，「淡入的阅读器」会被横滑推出。
+        var cur = stack.currentItem
+        shell.leaveStyle = motionOf(cur && cur.pageId ? cur.pageId : "")
         stack.pop()
         syncNav()
     }
@@ -282,29 +310,57 @@ Item {
             clip: true
             initialItem: registry.map["home"]
 
+            // 四条过渡各自只动一条属性会"风格写死"；这里统一把 x / y / opacity / scale
+            // 都挂上，由 shell.enterStyle / leaveStyle 决定哪一条真正产生位移，
+            // 其余的 from == to，等于空跑（时长一致，busy 语义不变）。
             pushEnter: Transition {
                 enabled: Theme.motionEnabled
-                NumberAnimation { property: "x"; from: stack.width; to: 0
+                NumberAnimation { property: "x"; from: shell.enterStyle === "slide" ? stack.width : 0; to: 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "y"; from: shell.enterStyle === "sheet" ? stack.height : 0; to: 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "opacity"; from: shell.enterStyle === "fade" ? 0 : 1; to: 1
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: shell.enterStyle === "fade" ? 0.96 : 1; to: 1
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             pushExit: Transition {
                 enabled: Theme.motionEnabled
-                NumberAnimation { property: "x"; from: 0; to: -stack.width * 0.25
+                NumberAnimation { property: "x"; from: 0; to: shell.enterStyle === "slide" ? -stack.width * 0.25 : 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "opacity"; from: 1
+                                  to: shell.enterStyle === "fade" ? 0 : (shell.enterStyle === "sheet" ? 0.5 : 1)
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 1; to: shell.enterStyle === "sheet" ? 0.96 : 1
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             popEnter: Transition {
                 enabled: Theme.motionEnabled
-                NumberAnimation { property: "x"; from: -stack.width * 0.25; to: 0
+                NumberAnimation { property: "x"; from: shell.leaveStyle === "slide" ? -stack.width * 0.25 : 0; to: 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "opacity"; from: shell.leaveStyle === "fade" ? 0
+                                                                     : (shell.leaveStyle === "sheet" ? 0.5 : 1)
+                                  to: 1
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: shell.leaveStyle === "sheet" ? 0.96 : 1; to: 1
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             popExit: Transition {
                 enabled: Theme.motionEnabled
-                NumberAnimation { property: "x"; from: 0; to: stack.width
+                NumberAnimation { property: "x"; from: 0; to: shell.leaveStyle === "slide" ? stack.width : 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "y"; from: 0; to: shell.leaveStyle === "sheet" ? stack.height : 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "opacity"; from: 1; to: shell.leaveStyle === "fade" ? 0 : 1
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 1; to: shell.leaveStyle === "fade" ? 0.96 : 1
                                   duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
 
             onWidthChanged: if (busy && currentItem) {
                 currentItem.x = 0
+                currentItem.y = 0
+                currentItem.scale = 1
                 currentItem.opacity = 1
             }
             onHeightChanged: if (busy && currentItem) currentItem.y = 0
@@ -321,13 +377,17 @@ Item {
                 syncNav()
                 Qt.callLater(restoreFocus)
             }
+            // 顶层页签是同级切换：不位移只淡入（沿用旧层已取证的行为），
+            // 但补上缓动——原来缺 easing.type 是线性，和全站的 OutCubic 不是一套。
             replaceEnter: Transition {
                 enabled: Theme.motionEnabled
-                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durationBase }
+                NumberAnimation { property: "opacity"; from: 0; to: 1
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
             replaceExit: Transition {
                 enabled: Theme.motionEnabled
-                NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.durationBase }
+                NumberAnimation { property: "opacity"; from: 1; to: 0
+                                  duration: Theme.durationBase; easing.type: Easing.OutCubic }
             }
         }
 
@@ -519,3 +579,4 @@ Item {
         forceActiveFocus()
     }
 }
+

@@ -625,3 +625,72 @@ target_link_libraries(test_reader_vm PRIVATE
 if (WIN32)
     target_link_libraries(test_reader_vm PRIVATE psapi)
 endif()
+
+# 批量超分（目录扫描 + 本地图片导入 + 状态机）：BatchSrVm 依赖超分栈与下载根，
+# 链接口径与 test_reader_vm 相同。
+add_executable(test_batch_sr
+    test_batch_sr.cpp
+    ${JM_VM_BASE_SOURCES}
+    ../qmlui/core/vm_batchsr.cpp
+    ../qmlui/core/vm_batchsr.h
+    ../sr_engine.cpp
+    ../sr_engine.h
+    ../sr_plugin.cpp
+    ../sr_plugin.h
+    ../vk/vk_api.h
+    ../vk/vk_device.h
+    ../vk/vk_onnx.h
+    ../vk/sr_graph.h
+    ../vk/vk_api.cpp
+    ../vk/vk_device.cpp
+    ../vk/vk_onnx.cpp
+    ../vk/sr_graph.cpp
+    ../vk/sr_vk.h
+    ../vk/sr_vk.cpp
+)
+target_include_directories(test_batch_sr PRIVATE
+    ${JM_VM_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/vulkan/include
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+target_compile_definitions(test_batch_sr PRIVATE VK_NO_PROTOTYPES=1)
+target_link_libraries(test_batch_sr PRIVATE
+    Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick jmwebp)
+if (WIN32)
+    target_link_libraries(test_batch_sr PRIVATE psapi)
+endif()
+
+# Vulkan 超分路径实测：真的建实例/设备/arena、真的跑 compute pipeline、真的做推理，
+# 并与 ORT CPU 逐像素对比。着色器走 JM_VK_SHADER_DIR（qsb 产物目录），不依赖 qrc。
+add_executable(test_sr_vulkan
+    test_sr_vulkan.cpp
+    ../sr_engine.cpp
+    ../sr_engine.h
+    ../sr_plugin.cpp
+    ../sr_plugin.h
+    ../vk/vk_api.h
+    ../vk/vk_device.h
+    ../vk/vk_onnx.h
+    ../vk/sr_graph.h
+    ../vk/vk_api.cpp
+    ../vk/vk_device.cpp
+    ../vk/vk_onnx.cpp
+    ../vk/sr_graph.cpp
+    ../vk/sr_vk.h
+    ../vk/sr_vk.cpp
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(test_sr_vulkan PRIVATE
+    ${JM_VM_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/vulkan/include
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
+    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+target_compile_definitions(test_sr_vulkan PRIVATE VK_NO_PROTOTYPES=1)
+target_link_libraries(test_sr_vulkan PRIVATE
+    Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick)
+if (WIN32)
+    target_link_libraries(test_sr_vulkan PRIVATE psapi)
+endif()

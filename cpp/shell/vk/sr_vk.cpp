@@ -17,7 +17,6 @@ namespace SrVk {
 namespace {
 
 QString g_why;
-bool g_tried = false;
 
 }  // namespace
 
@@ -29,15 +28,17 @@ bool Available(QString *why)
             *why = msg;
         return false;
     }
-    if (!g_tried && !vk::Device::I().valid()) {
-        // 首次探测：Ensure 会建实例/设备/arena。valid() 已为真时跳过，
-        // 避免每次调用都重复打印设备摘要。
-        g_tried = true;
-        g_tried = true;
+    if (!vk::Device::I().valid()) {
+        // 不能只探测一次：设备会被 Shutdown（离开超分页 ReleaseForIdle、换 GPU、
+        // 关 Vulkan 开关、设备丢失恢复、测速收尾），一次性闩锁会让此后整段进程
+        // 都拿不到设备，超分悄悄退回 CPU 却没有任何提示。
+        // valid() 已为真时 Ensure 自己立刻返回，不会重复打印设备摘要。
         QString err;
         if (!vk::Device::I().Ensure(&err)) {
             g_why = err;
             qWarning("vk: unavailable: %s", qPrintable(err));
+        } else {
+            g_why.clear();
         }
     }
     const bool ok = vk::Device::I().valid();

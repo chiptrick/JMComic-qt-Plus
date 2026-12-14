@@ -97,7 +97,7 @@ QString NodeTester::FailText(const QString &error, bool forDownload)
     // 延迟列常见「连接超时」，速度列常见「下载失败」；Qt 的 "Operation timed out"
     // 会把 70~100px 宽的单元格撑破，也没法横向比较。完整错误留给 tooltip。
     const QString e = error.toLower();
-    if (e.contains(QLatin1String("未选节点")))
+    if (e.contains(QStringLiteral("未选节点")))
         return QStringLiteral("未选节点");
     if (e.startsWith(QLatin1String("http ")))
         return error;   // "http 403" 本身就很短

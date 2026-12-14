@@ -156,10 +156,10 @@ int main(int argc, char *argv[])
     const QCommandLineOption suiteOpt(QStringLiteral("regress-suite"),
                                       QStringLiteral("只跑指定的回归套件（reader-autoscroll / "
                                                      "reader-zoom / reader-fullscreen / reader-gif / "
-                                                     "detail-chapters / popup-wheel / login-request / "
-                                                     "reader-help / proxy-type / hide-words / "
-                                                     "settings-new / downloads-actions / detail-extras / "
-                                                     "back-key），其余用例不加载"),
+                                                     "reader-sr / detail-chapters / popup-wheel / "
+                                                     "login-request / reader-help / proxy-type / "
+                                                     "hide-words / settings-new / downloads-actions / "
+                                                     "detail-extras / back-key / startup-home），其余用例不加载"),
                                       QStringLiteral("id"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
@@ -282,15 +282,19 @@ int main(int argc, char *argv[])
     if (regressMode) {
         Regression::I().blockNetwork();
         qmlRegisterSingletonInstance("JmUi", 1, 0, "Regress", &Regression::I());
-    } else if (JmApi *api = AppContext::I().api()) {
-        // P0：QML 启动时拉一次 /setting，让服务端下发的 jm3_version 覆盖兜底
-        // 常量 kAppVersion（Python 2.7.8+ 初始化即拉取）。旧层只有 browse_page
-        // 调过，页面层迁移后这里一直是空档——tokenparam 永远停在兜底版本。
-        // 回归模式全程不触网，所以只在非回归启动时发。
-        api->FetchSetting();
     }
+    // 启动预热 /setting 不在这里发：它是单通道请求队列的第一个任务，
+    // 若抢先入队，首页首屏请求会被一个与渲染无关的请求挡住；改由 Main.qml 的
+    // Qt.callLater(App.startupWarmup) 在首屏请求入队之后排一次（回归模式同样关闭）。
 
     RegisterSingletons();
+    AppVm::I().SetStartupWarmupEnabled(!regressMode);
+
+    // SettingsVm 构造时会按 ui.ini 的 logLevel 再设一次等级，会把上面门禁强制的
+    // debug 等级盖回 warn —— 超分/ Vulkan 的 qInfo 诊断与门禁结论就全被吞掉。
+    // 门禁必须在单例注册之后重新钉住等级。
+    if (regressMode)
+        JmLog::SetLevel(2);
 
     // i18n：必须在 QML 引擎加载前安装 QTranslator。语言取自 ui.ini 的
     // ui/language（zh_CN / en_US）；未设置时用系统语言，非中/英回退 zh_CN。

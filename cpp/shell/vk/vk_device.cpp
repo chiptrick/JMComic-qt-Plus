@@ -665,24 +665,32 @@ bool Device::Ensure(QString *error, int preferIndex)
             *error = Get().error;
         return false;
     }
+    // 中途失败必须把半成品（instance + 已解析的 instance 级入口）收干净：
+    // 留着既泄漏，又会让下一次 Ensure 复用指向旧 instance 的指针。
+    auto abort = [&]() {
+        Shutdown();
+        return false;
+    };
     if (!createInstance(error))
-        return false;
+        return abort();
     if (!pickDevice(error, preferIndex))
-        return false;
+        return abort();
     if (!createDevice(error))
-        return false;
+        return abort();
     if (!createArena(error))
-        return false;
+        return abort();
     qInfo("vk: %s", qPrintable(summary()));
     return true;
 }
 
 void Device::Shutdown()
 {
-    if (!valid())
+    // 半成品也要回收：Ensure 中途失败（枚举不到设备 / 没有计算队列 / 显存不足）
+    // 时 device_ 还是空，但 instance_ 已经建好并占着 instance 级入口指针。
+    if (!device_ && !instance_)
         return;
     // DEVICE_LOST 之后 DeviceWaitIdle 不再可靠（驱动可能永久不返回），直接销毁。
-    if (!g_deviceLost)
+    if (device_ && !g_deviceLost)
         Get().DeviceWaitIdle(device_);
     for (VkPipeline p : pipelines_)
         Get().DestroyPipeline(device_, p, nullptr);
@@ -719,6 +727,9 @@ void Device::Shutdown()
         Get().DestroyDevice(device_, nullptr);
     if (instance_ && Get().DestroyInstance)
         Get().DestroyInstance(instance_, nullptr);
+    // instance 已销毁：instance 级入口指针全部悬空，清掉才能让下一次 Ensure
+    // 用新 instance 重新解析（否则会复用上一台设备的死指针）。
+    vk::ResetInstanceEntries();
     device_ = VK_NULL_HANDLE;
     instance_ = VK_NULL_HANDLE;
     staging_ = VK_NULL_HANDLE;

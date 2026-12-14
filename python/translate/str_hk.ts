@@ -1160,7 +1160,7 @@
     </message>
     <message>
         <location filename="../src/tools/str.py" line="538"/>
-        <source>导入多章节目录</source>
+        <source>导入中多章节目录</source>
         <translation>導入多章節目錄</translation>
     </message>
     <message>

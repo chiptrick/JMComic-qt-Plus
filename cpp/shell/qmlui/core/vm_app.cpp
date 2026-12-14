@@ -17,6 +17,19 @@ AppVm &AppVm::I()
 
 AppVm::AppVm() { Wire(); }
 
+void AppVm::startupWarmup()
+{
+    if (startupWarmupQueued_)
+        return;
+    startupWarmupQueued_ = true;
+    emit userChanged();
+    // 门禁模式（--regress）不触网：标记已排入，但不发 /setting。
+    if (startupWarmupEnabled_) {
+        if (JmApi *api = AppContext::I().api())
+            api->FetchSetting();
+    }
+}
+
 bool AppVm::loggedIn() const { return UserSession::User().loggedIn; }
 QString AppVm::userName() const { return UserSession::User().name; }
 QString AppVm::userTitle() const { return UserSession::User().title; }

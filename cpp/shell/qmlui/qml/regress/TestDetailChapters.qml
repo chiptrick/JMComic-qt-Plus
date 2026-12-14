@@ -19,6 +19,11 @@
 //   边界   DT-06 1 话：网格只占一行高度
 //   极端   DT-07 300 话：高度仍封顶、布局仍不覆盖、滚轮仍只滚网格
 //   极端   DT-08 网格滚到顶部 / 底部边界时页面仍不被连带滚动
+//   正常   CT-01 接口 name 为空（最常见形态）：卡片显示「第 N 话」，不再空白
+//   正常   CT-02 接口 name 有值：显示「第 N 话 名称」
+//   边界   CT-03 name 自带「第N话」：不重复拼接成「第 1 话 第1话」
+//   极端   CT-04 name 只有空白字符：按空处理
+//   正常   CT-05 卡片文字与 Detail.chapters[i].title 同源（VM 与 UI 不各拼各的）
 //
 // 前置条件：
 //   * 以门禁方式启动（配置/数据目录已隔离、网络已阻断）：
@@ -96,6 +101,17 @@ Item {
         suite.flick.contentY = Math.max(0, Math.min(top - 40,
                                                    suite.flick.contentHeight
                                                    - suite.flick.height))
+    }
+
+    // 章节卡片上真正渲染出来的文字（delegate 里的 AppText）。
+    function cardTexts() {
+        var out = []
+        if (!suite.grid)
+            return out
+        var all = ctx.findAllByName(suite.grid, "chapterTitle", 0)
+        for (var i = 0; i < all.length; ++i)
+            out.push(String(all[i].text))
+        return out
     }
 
     function build(ctx) {
@@ -248,6 +264,79 @@ Item {
                           "DT-08 网格已在底部时滚轮也不带动页面",
                           String(suite.pageY0), String(suite.flick.contentY))
         }, 260)
+
+        ctx.addStep("CT-01 接口 name 为空：卡片显示「第 N 话」", function() {
+            Detail.simulateAlbumChaptersForTest("regress-noname", "无名章节作品", 6, "")
+        }, function() {
+            suite.grab()
+            suite.revealGrid()
+            var texts = suite.cardTexts()
+            Regress.check(texts.length === 6,
+                          "CT-01 6 个章节卡片都渲染出了文字节点", "6",
+                          String(texts.length))
+            Regress.check(texts.length === 6 && texts[0] === "第 1 话"
+                          && texts[5] === "第 6 话",
+                          "CT-01 name 为空时按序号补出章节号", "第 1 话 / 第 6 话",
+                          texts.join(" | "))
+            Regress.check(texts.length > 0 && texts.every(function(t) {
+                return t !== ""
+            }), "CT-01 没有空白卡片（回归缺陷：直接渲染 name）", "全部非空",
+                texts.join(" | "))
+        }, 320)
+
+        ctx.addStep("CT-02 接口 name 有值：章节号 + 名称", function() {
+            Detail.simulateAlbumChaptersForTest("regress-named", "有名章节作品", 6, "番外")
+        }, function() {
+            suite.grab()
+            suite.revealGrid()
+            var texts = suite.cardTexts()
+            Regress.check(texts.length === 6 && texts[0] === "第 1 话 番外"
+                          && texts[5] === "第 6 话 番外",
+                          "CT-02 有 name 时显示「第 N 话 名称」",
+                          "第 1 话 番外 / 第 6 话 番外", texts.join(" | "))
+        }, 320)
+
+        ctx.addStep("CT-03 name 已是「第N话」：不重复拼接", function() {
+            Detail.simulateAlbumChaptersForTest("regress-numbered", "自带序号作品", 6,
+                                                "第%1话")
+        }, function() {
+            suite.grab()
+            suite.revealGrid()
+            var texts = suite.cardTexts()
+            Regress.check(texts.length === 6 && texts[0] === "第1话"
+                          && texts[5] === "第6话",
+                          "CT-03 name 自带序号时不重复拼成「第 1 话 第1话」",
+                          "第1话 / 第6话", texts.join(" | "))
+        }, 320)
+
+        ctx.addStep("CT-04 name 只有空白：按空处理", function() {
+            Detail.simulateAlbumChaptersForTest("regress-blank", "空白名作品", 6, "   ")
+        }, function() {
+            suite.grab()
+            suite.revealGrid()
+            var texts = suite.cardTexts()
+            Regress.check(texts.length === 6 && texts[0] === "第 1 话",
+                          "CT-04 只有空白的 name 按空处理", "第 1 话",
+                          texts.join(" | "))
+        }, 320)
+
+        ctx.addStep("CT-05 VM 的 title 与卡片文字同源", function() {
+            Detail.simulateAlbumChaptersForTest("regress-sync", "同源校验作品", 6, "")
+        }, function() {
+            suite.grab()
+            suite.revealGrid()
+            var texts = suite.cardTexts()
+            var same = texts.length === 6
+            for (var i = 0; i < texts.length && same; ++i)
+                same = texts[i] === Detail.chapters[i].title
+            Regress.check(same,
+                          "CT-05 卡片文字与 Detail.chapters[i].title 完全一致",
+                          "6 条全部一致",
+                          "cards=" + texts.join(" | ") + " vm="
+                          + JSON.stringify(Detail.chapters.map(function(c) {
+                              return c.title
+                          })))
+        }, 320)
 
         ctx.addStep("DT-09 收尾：离开详情页", function() {
             Nav.go("home", {})

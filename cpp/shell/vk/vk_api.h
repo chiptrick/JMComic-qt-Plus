@@ -122,6 +122,10 @@ Api &Get();
 bool Load();
 // 用已创建的 instance 补齐 instance 级入口（CreateInstance 之后调用）
 bool ResolveInstance(VkInstance inst);
+// 丢弃 instance 级入口指针。instance 级函数指针是**按 instance 解析**的，
+// instance 销毁后这些指针即悬空；留着不清，下一次建 instance 时 ResolveInstance
+// 会因为"槽位已有值"而跳过解析，直接复用上一个（已销毁）instance 的指针。
+void ResetInstanceEntries();
 
 // 枚举设备（需已 Load）。失败时 error 有原因。
 bool EnumerateDevices(QList<DeviceInfo> *out, QString *error);

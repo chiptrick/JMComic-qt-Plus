@@ -49,6 +49,8 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -58,15 +60,18 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
 
 #include <cstdio>
+#include <functional>
 
 #include "../jm_api.h"
 #include "../qmlui/core/appcontext.h"
 #include "../qmlui/core/vm_reader.h"
+#include "../sr_engine.h"
 #include "../ui/app_paths.h"
 #include "../ui/download_manager.h"
 
@@ -141,6 +146,34 @@ static QVector<JmChapter> Chapters(const QStringList &ids, const QStringList &na
     return out;
 }
 
+// 超分是异步的（QtConcurrent + QFutureWatcher）：轮询直到条件成立，
+// 期间必须跑事件循环，否则 finished 信号永远送不到主线程。
+static bool WaitFor(const std::function<bool()> &done, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > timeoutMs)
+            return false;
+        QEventLoop loop;
+        QTimer::singleShot(20, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return true;
+}
+
+static QString g_lastToast;
+static QString g_lastToastTone;
+
+// 从 exe 所在目录向上找仓库根，再拼相对路径（宿主测试跑在 host_tests/build-win）
+static QString RepoFile(const QString &rel)
+{
+    QDir d(QCoreApplication::applicationDirPath());
+    for (int i = 0; i < 8 && !QFileInfo::exists(d.filePath(rel)); ++i)
+        d.cdUp();
+    return d.filePath(rel);
+}
+
 int main(int argc, char **argv)
 {
     QStandardPaths::setTestModeEnabled(true);
@@ -175,6 +208,11 @@ int main(int argc, char **argv)
     Api()->SetImageDomains({QStringLiteral("127.0.0.1:1")});
 
     ReaderVm &r = ReaderVm::I();
+    QObject::connect(&r, &ReaderVm::srToast, [](QString text, QString tone) {
+        g_lastToast = text;
+        g_lastToastTone = tone;
+        std::printf("   [sr-toast:%s] %s\n", qPrintable(tone), qPrintable(text));
+    });
     std::printf("== ReaderVm 行为测试 ==\n");
     std::printf("configDir=%s\ndownloadRoot=%s\n", qPrintable(AppPaths::ConfigDir()),
                 qPrintable(DownloadManager::Root()));
@@ -733,6 +771,181 @@ int main(int argc, char **argv)
         r.close();
         CHECK(r.loading() == false);
         CHECK(r.srBusy() == false);
+    }
+
+    // ======================================================== 超分（真实推理）
+    // 需要 onnxruntime + 模型文件（JM_ORT_DIR / JM_SR_MODEL_DIR，或程序目录）。
+    // 没有就跳过：这一段只验证接线与状态机，不验证推理本身能否跑通。
+    Begin("SR-00 超分可用性探测");
+    QString srWhy;
+    const bool srReady = SrEngine::CanAttempt(&srWhy);
+    std::printf("   CanAttempt=%d why='%s' model='%s' scale=%d\n", int(srReady),
+                qPrintable(srWhy), qPrintable(SrEngine::CurrentModel()), r.srScale());
+    std::printf("   backend: %s\n", qPrintable(SrEngine::BackendReport()));
+    if (!srReady) {
+        std::printf("SKIP: 超分不可用（%s）\n", qPrintable(srWhy));
+    } else {
+        const QString srDir = QDir(root.path()).filePath(QStringLiteral("srpages"));
+        CHECK(SeedImages(srDir, 2) == 2);
+        const int scale = qMax(1, r.srScale());
+
+        Begin("SR-N01 本张超分：真实推理并顶替原图");
+        {
+            r.openLocal(srDir);
+            CHECK(r.pages().size() == 2);
+            g_lastToast.clear();
+            g_lastToastTone.clear();
+            r.toggleSr(0);
+            CHECK(WaitFor([&r] { return !r.srBusy(); }, 180000));
+            CHECK(r.srActive(0));
+            CHECK(!r.srPaths().value(0).isEmpty());
+            CHECK(r.srPending(0) == false);
+            const QImage up(r.srPaths().value(0));
+            CHECK(!up.isNull());
+            CHECK(up.width() == 8 * scale && up.height() == 8 * scale);
+            CHECK(g_lastToastTone == QStringLiteral("success"));
+            std::printf("   sr path=%s status=%s\n", qPrintable(r.srPaths().value(0)),
+                        qPrintable(SrEngine::Status()));
+            std::printf("   backend detail: %s\n", qPrintable(SrEngine::BackendDetail()));
+        }
+
+        Begin("SR-N02 再次触发同一页 = 取消并回到原图");
+        {
+            r.toggleSr(0);
+            CHECK(r.srActive(0) == false);
+            CHECK(r.srPaths().value(0).isEmpty());
+            CHECK(r.srBusy() == false);
+        }
+
+        Begin("SR-N03 取消后重发命中缓存（同一模型/倍数/页序不重算）");
+        {
+            r.toggleSr(0);
+            CHECK(WaitFor([&r] { return !r.srBusy(); }, 180000));
+            CHECK(r.srActive(0));
+            const QString cached = r.srPaths().value(0);
+            CHECK(!cached.isEmpty());
+            CHECK(QFileInfo::exists(cached));
+        }
+
+        Begin("SR-N04 自动超分：已到货的页全部排队跑完");
+        {
+            r.cancelSrAll();
+            CHECK(r.srAnyActive() == false);
+            r.setAutoSr(true);
+            const bool all = WaitFor(
+                [&r] { return r.srActive(0) && r.srActive(1) && !r.srBusy(); }, 240000);
+            CHECK(all);
+            CHECK(r.srActive(0) && r.srActive(1));
+            r.setAutoSr(false);
+            r.cancelSrAll();
+            CHECK(r.srAnyActive() == false);
+        }
+
+        Begin("SR-E01 越界页号：空操作，不崩不改状态");
+        {
+            r.openLocal(srDir);
+            const QStringList pagesBefore = r.pages();
+            r.toggleSr(-1);
+            r.toggleSr(99);
+            r.toggleSr(pagesBefore.size());
+            CHECK(r.srBusy() == false);
+            CHECK(r.srAnyActive() == false);
+            CHECK(r.pages() == pagesBefore);
+        }
+
+        Begin("SR-E02 源文件缺失：如实失败，不写超分路径");
+        {
+            r.openLocal(srDir);
+            CHECK(r.pages().size() == 2);
+            const QString victim = r.pages().at(1);
+            QFile::remove(victim);
+            g_lastToast.clear();
+            g_lastToastTone.clear();
+            r.toggleSr(1);
+            CHECK(WaitFor([&r] { return !r.srBusy(); }, 60000));
+            CHECK(r.srActive(1) == false);
+            CHECK(r.srPaths().value(1).isEmpty());
+            CHECK(g_lastToastTone == QStringLiteral("danger"));
+        }
+
+        Begin("SR-N06 webp 源图能超分（Qt 无 qwebp 插件，走内嵌解码器）");
+        {
+            const QString src = RepoFile(QStringLiteral("docs/testdata/cover.webp"));
+            const QString dir = QDir(root.path()).filePath(QStringLiteral("srwebp"));
+            QDir().mkpath(dir);
+            const QString dst = QDir(dir).filePath(QStringLiteral("cover.webp"));
+            const bool copied = QFileInfo::exists(src) && QFile::copy(src, dst);
+            CHECK(copied);
+            if (copied) {
+                r.openLocal(dir);
+                CHECK(r.pages().size() == 1);
+                g_lastToast.clear();
+                g_lastToastTone.clear();
+                r.toggleSr(0);
+                CHECK(WaitFor([&r] { return !r.srBusy(); }, 300000));
+                CHECK(r.srActive(0));
+                const QImage up(r.srPaths().value(0));
+                CHECK(!up.isNull());
+                CHECK(g_lastToastTone == QStringLiteral("success"));
+                r.cancelSrAll();
+            }
+        }
+
+        Begin("SR-N07 偏好模型没装时回退到已安装模型（不把超分判成不可用）");
+        {
+            // 只留一个模型文件的目录：声明表里的其它模型在这里都"没装"
+            const QString only = QDir(root.path()).filePath(QStringLiteral("only-model"));
+            QDir().mkpath(only);
+            const QString cur = SrEngine::ModelPath();
+            const bool copied = !cur.isEmpty()
+                                && QFile::copy(cur, QDir(only).filePath(QFileInfo(cur).fileName()));
+            CHECK(copied);
+            if (copied) {
+                const QByteArray prevDir = qgetenv("JM_SR_MODEL_DIR");
+                qputenv("JM_SR_MODEL_DIR", QDir::toNativeSeparators(only).toUtf8());
+                {
+                    QSettings s(IniPath(), QSettings::IniFormat);
+                    // 声明表里有、这个目录里没有的模型
+                    s.setValue(QStringLiteral("ui/srModelName"),
+                               QStringLiteral("Real-ESRGAN x4plus 4x"));
+                    s.sync();
+                }
+                SrEngine::ReleaseForIdle();   // 清掉进程内已选模型，回到"只读 ui.ini"
+                QString why;
+                CHECK(SrEngine::CanAttempt(&why) == true);
+                CHECK(SrEngine::CurrentModel() != QStringLiteral("Real-ESRGAN x4plus 4x"));
+                bool installed = false;
+                const QVector<SrEngine::ModelInfo> cat = SrEngine::Catalog();
+                for (const SrEngine::ModelInfo &m : cat) {
+                    if (m.name == SrEngine::CurrentModel() && m.installed)
+                        installed = true;
+                }
+                CHECK(installed);
+                std::printf("   fallback model='%s' why='%s'\n",
+                            qPrintable(SrEngine::CurrentModel()), qPrintable(why));
+                {
+                    QSettings s(IniPath(), QSettings::IniFormat);
+                    s.remove(QStringLiteral("ui/srModelName"));
+                    s.sync();
+                }
+                if (prevDir.isEmpty())
+                    qunsetenv("JM_SR_MODEL_DIR");
+                else
+                    qputenv("JM_SR_MODEL_DIR", prevDir);
+            }
+        }
+
+        Begin("SR-N08 选模型落盘 ui.ini（重启 / 释放会话后仍生效）");
+        {
+            const QString model = SrEngine::CurrentModel();
+            CHECK(SrEngine::SetModel(model) == true);
+            {
+                QSettings s(IniPath(), QSettings::IniFormat);
+                CHECK(s.value(QStringLiteral("ui/srModelName")).toString() == model);
+                s.remove(QStringLiteral("ui/srModelName"));
+                s.sync();
+            }
+        }
     }
 
     std::printf("\nPASS %d / FAIL %d\n", g_pass, g_fail);

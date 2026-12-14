@@ -556,7 +556,7 @@ bool Install(const QString &fileOrName,
         QFile::remove(partPath);
         if (err)
             *err = errStr.isEmpty() ? QStringLiteral("下载中止") : errStr;
-        const bool cancelled = (errStr == QLatin1String("已取消"));
+        const bool cancelled = (errStr == QStringLiteral("已取消"));
         SetStatus(pkg.file, cancelled ? QStringLiteral("not_installed")
                                       : QStringLiteral("error"),
                   -1, err ? *err : QString());
@@ -1044,7 +1044,7 @@ bool InstallRuntime(const QString &idOrFile,
         QFile::remove(writePath);
         if (err)
             *err = errStr.isEmpty() ? QStringLiteral("下载失败：%1").arg(netErr) : errStr;
-        const bool cancelled = (errStr == QLatin1String("已取消"));
+        const bool cancelled = (errStr == QStringLiteral("已取消"));
         SetStatus(statusKey, cancelled ? QStringLiteral("not_installed")
                                        : QStringLiteral("error"),
                   -1, err ? *err : QString());
@@ -1437,7 +1437,7 @@ bool InstallBackend(const QString &id,
         QDir(tmpDir).removeRecursively();
         if (err)
             *err = errStr.isEmpty() ? QStringLiteral("下载失败：%1").arg(netErr) : errStr;
-        const bool cancelled = (errStr == QLatin1String("已取消"));
+        const bool cancelled = (errStr == QStringLiteral("已取消"));
         SetStatus(statusKey, cancelled ? QStringLiteral("not_installed") : QStringLiteral("error"),
                   -1, err ? *err : QString());
         return false;

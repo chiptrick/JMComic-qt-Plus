@@ -69,6 +69,15 @@ bool CanAttempt(QString *reason = nullptr);
 // 便宜的浅状态行（不建会话）。GUI 状态文本用它；CLI/真机自检仍用 Status()。
 QString LightStatus();
 
+// ---- GUI 线程专用的非阻塞读 ----
+// 推理期间引擎锁被整段占用（一张大图几十秒），上面那些带锁的 getter 会把界面卡死；
+// 这里拿不到锁就立刻返回"未知"（-1 / 空串 / 声明值），绝不建会话、绝不阻塞。
+int TileForCurrentModelLite();
+int CurrentScaleLite();
+QString BackendNameLite();
+QString BackendLabelLite();
+QString BackendDetailLite();
+
 // 引擎是否可用（ORT 库 + 当前模型都能找到且会话创建成功）。失败原因见 Status()。
 bool Available();
 // 一行状态：可用时 "waifu2x cunet 2× 降噪3 · CPU · 192px tile"；不可用时给出原因

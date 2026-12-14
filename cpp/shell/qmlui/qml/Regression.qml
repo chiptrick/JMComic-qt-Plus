@@ -87,6 +87,7 @@ Item {
     TestReaderZoom { id: suiteZoom }
     TestReaderFullscreen { id: suiteFullscreen }
     TestReaderGif { id: suiteGif }
+    TestReaderSr { id: suiteReaderSr }
     TestDetailChapters { id: suiteDetail }
     TestPopupWheel { id: suitePopup }
     TestLoginRequest { id: suiteLogin }
@@ -98,6 +99,7 @@ Item {
     TestDetailExtras { id: suiteDetailExtras }
     TestBackKey { id: suiteBackKey }
     TestApiParityUi { id: suiteApiParityUi }
+    TestStartupHome { id: suiteStartupHome }
 
     Connections {
         target: Proxy
@@ -120,13 +122,37 @@ Item {
         onTriggered: root.verify()
     }
 
+    // until 步骤：每 100ms 轮询一次条件，成立或超时（wait）后才进 verify()。
+    // 后台任务（超分推理、下载）动辄几秒到几十秒，固定等待要么白等要么假失败。
+    Timer {
+        id: untilPoll
+        repeat: true
+        interval: 100
+        property var step: null
+        property int elapsed: 0
+        onTriggered: {
+            elapsed += interval
+            var ok = false
+            try {
+                ok = step.until()
+            } catch (e) {
+                ok = true   // 条件本身抛错：交给 verify() 报出来
+            }
+            if (ok || elapsed >= step.wait) {
+                stop()
+                root.verify()
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- 步骤机
-    function addStep(name, run, verify, wait) {
+    function addStep(name, run, verify, wait, until) {
         steps.push({
             name: name,
             run: run,
             verify: verify,
-            wait: wait === undefined ? 150 : wait
+            wait: wait === undefined ? 150 : wait,
+            until: until === undefined ? null : until
         })
     }
 
@@ -170,6 +196,12 @@ Item {
             s.run()
         } catch (e) {
             Regress.check(false, s.name + "（执行抛错）", "无异常", String(e))
+        }
+        if (s.until) {
+            untilPoll.step = s
+            untilPoll.elapsed = 0
+            untilPoll.restart()
+            return
         }
         tick.interval = s.wait
         tick.restart()
@@ -294,6 +326,8 @@ Item {
             suiteFullscreen.build(root)
         else if (id === "reader-gif")
             suiteGif.build(root)
+        else if (id === "reader-sr")
+            suiteReaderSr.build(root)
         else if (id === "detail-chapters")
             suiteDetail.build(root)
         else if (id === "popup-wheel")
@@ -314,11 +348,13 @@ Item {
             suiteDetailExtras.build(root)
         else if (id === "back-key")
             suiteBackKey.build(root)
+        else if (id === "startup-home")
+            suiteStartupHome.build(root)
         else if (id === "api-parity-ui")
             suiteApiParityUi.build(root)
         else
             Regress.check(false, "未知回归套件 " + id,
-                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / detail-chapters / popup-wheel / login-request / reader-help / proxy-type / hide-words / settings-new / downloads-actions / detail-extras / back-key / api-parity-ui",
+                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / reader-sr / detail-chapters / popup-wheel / login-request / reader-help / proxy-type / hide-words / settings-new / downloads-actions / detail-extras / back-key / api-parity-ui / startup-home",
                           id)
     }
 
@@ -503,6 +539,9 @@ Item {
                           "数据目录已隔离（不读写真实 history.json / 下载队列）",
                           "隔离目录", Regress.dataDir())
         }, 0)
+
+        Regress.note("== 0.4 冷启动首屏（正常启动路径：无主动导航时当前页已就绪）")
+        buildSuite("startup-home")
 
         Regress.note("== 0.5 动效开关（V-01 / V-02）")
         addStep("动效令牌与命令行开关一致", function() {}, function() {

@@ -299,9 +299,13 @@ Item {
                     }
 
                     AppText {
+                        objectName: "chapterTitle"
                         anchors.centerIn: parent
                         width: parent.width - Theme.spaceMd
-                        text: modelData.name
+                        // 显示名由 ComicFacts::ChapterTitle 统一生成（接口 name 常为空，
+                        // 直接渲染会让卡片一片空白）；这里只做「没有 title 就退回 name」。
+                        text: modelData.title !== undefined ? modelData.title
+                                                            : modelData.name
                         horizontalAlignment: Text.AlignHCenter
                         tone: isSelected ? "accent" : "text"
                     }
@@ -317,7 +321,9 @@ Item {
                                     s[modelData.id] = true
                                 page.selected = s
                             } else {
-                                Nav.push("reader", { chapterId: modelData.id, label: modelData.name,
+                                Nav.push("reader", { chapterId: modelData.id,
+                                          label: modelData.title !== undefined ? modelData.title
+                                                                               : modelData.name,
                                           albumId: Detail.albumId, albumTitle: Detail.title })
                             }
                         }
@@ -346,7 +352,8 @@ Item {
                     enabled: Detail.chapters.length > 0
                     onClicked: {
                         var first = Detail.chapters[0]
-                        Nav.push("reader", { chapterId: first.id, label: first.name,
+                        Nav.push("reader", { chapterId: first.id,
+                                      label: first.title !== undefined ? first.title : first.name,
                                       albumId: Detail.albumId, albumTitle: Detail.title })
                     }
                 }

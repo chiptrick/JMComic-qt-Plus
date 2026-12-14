@@ -37,6 +37,15 @@ Item {
         onAccepted: BatchSr.setOutputDirUrl(selectedFolder.toString())
     }
 
+    // 单张 / 多张本地图片：与目录扫描共用同一份列表（导入的图排在目录条目之后）
+    FileDialog {
+        id: filesDialog
+        title: qsTr("选择要超分的图片")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [qsTr("图片 (*.jpg *.jpeg *.png *.webp *.bmp *.gif)")]
+        onAccepted: BatchSr.addFiles(selectedFiles.map(function(u) { return u.toString() }))
+    }
+
     Flickable {
         anchors.fill: parent
         contentHeight: body.implicitHeight + Theme.spaceXxl
@@ -87,7 +96,7 @@ Item {
                     anchors.margins: Theme.spaceLg
                     spacing: Theme.spaceSm
 
-                    AppText { text: qsTr("输入目录"); variant: "subtitle" }
+                    AppText { text: qsTr("输入（目录或图片）"); variant: "subtitle" }
 
                     TextField {
                         id: inputField
@@ -123,6 +132,13 @@ Item {
                             variant: "secondary"
                             visible: !page.noFolderPicker
                             onClicked: inputDialog.open()
+                        }
+                        AppButton {
+                            text: qsTr("导入图片…")
+                            variant: "secondary"
+                            visible: !page.noFolderPicker
+                            enabled: !BatchSr.running && !BatchSr.busy
+                            onClicked: filesDialog.open()
                         }
                         AppButton {
                             text: qsTr("重新扫描")
@@ -365,7 +381,7 @@ Item {
                 }
                 iconName: "folder"
                 title: qsTr("还没有图片")
-                description: qsTr("选一个本地目录，这里会按文件名列出里面的图片。")
+                description: qsTr("选一个本地目录或导入图片，这里会列出待处理的图片。")
             }
 
             AppCard {

@@ -511,7 +511,11 @@ Item {
                 delegate: MenuItem {
                     required property var modelData
                     required property int index
-                    text: modelData.name !== "" ? modelData.name : qsTr("第 %1 章").arg(index + 1)
+                    // 显示名由 ComicFacts::ChapterTitle 统一生成；没有 title 时才自己兜底。
+                    text: modelData.title !== undefined
+                          ? modelData.title
+                          : (modelData.name !== "" ? modelData.name
+                                                   : qsTr("第 %1 章").arg(index + 1))
                     checkable: true
                     checked: Reader.chapterIndex === index
                     onTriggered: page.openChapter(index)

@@ -39,7 +39,9 @@ SrVm::SrVm()
 {
     backends_ = BackendOptions();
     bench_ = &SrBenchVm::I();
-    Rebuild();
+    // 不在构造期扫模型目录：SrEngine::Catalog()/SrPlugin::Catalog() 会 stat
+    // 几十个模型并读取清单，冷启动时能占住主线程近一秒（真机更大）。
+    // PageSr 打开时会调用 Sr.refresh()，这里保持空状态即可。
 }
 
 void SrVm::Rebuild()
@@ -86,11 +88,13 @@ void SrVm::Rebuild()
 
     currentModel_ = SrEngine::CurrentModel();
     backendPref_ = SrEngine::BackendPref();
-    backendName_ = SrEngine::BackendName();
-    backendLabel_ = SrEngine::BackendLabel();
-    backendDetail_ = SrEngine::BackendDetail();
+    // 界面刷新必须用非阻塞读：推理期间（阅读器自动超分 / 批量超分在跑）引擎锁被整段
+    // 占用，带锁的 getter 会把整个页面卡死；TileForCurrentModel 还会同步建会话。
+    backendName_ = SrEngine::BackendNameLite();
+    backendLabel_ = SrEngine::BackendLabelLite();
+    backendDetail_ = SrEngine::BackendDetailLite();
     tilePref_ = SrEngine::TilePreference();
-    tileForModel_ = SrEngine::TileForCurrentModel();
+    tileForModel_ = SrEngine::TileForCurrentModelLite();
     // LightStatus 是轻量接口；Available()/Status() 会同步建会话（可能卡数秒），不用。
     status_ = SrEngine::LightStatus();
     anyActive_ = SrPlugin::AnyActive();

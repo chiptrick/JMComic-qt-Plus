@@ -146,10 +146,14 @@ void DetailVm::HandleAlbumReady(bool ok, const JmAlbum &album, const QString &er
                        + QStringLiteral("240.320.0");
 
         chapters_.clear();
-        for (const JmChapter &c : album.chapters) {
+        for (int i = 0; i < album.chapters.size(); ++i) {
+            const JmChapter &c = album.chapters.at(i);
             chapters_.append(QVariantMap{
                 {QStringLiteral("id"), c.id},
                 {QStringLiteral("name"), c.name},
+                // 显示名必须走 ComicFacts::ChapterTitle：接口的 name 常常是空串，
+                // 直接拿它渲染会让章节卡片一片空白（回归缺陷）。
+                {QStringLiteral("title"), ComicFacts::ChapterTitle(i, c.name)},
             });
         }
         // 列表接口不返回章节数：这里把真实值记住，卡片按 id 刷新成「N 话」
@@ -175,7 +179,7 @@ void DetailVm::simulateAlbumFailedForTest(const QString &albumId, const QString 
 }
 
 void DetailVm::simulateAlbumChaptersForTest(const QString &albumId, const QString &title,
-                                            int chapterCount)
+                                            int chapterCount, const QString &namePattern)
 {
     JmAlbum album;
     album.id = albumId;
@@ -191,7 +195,9 @@ void DetailVm::simulateAlbumChaptersForTest(const QString &albumId, const QStrin
     for (int i = 0; i < n; ++i) {
         JmChapter c;
         c.id = QStringLiteral("%1-ch%2").arg(albumId).arg(i + 1);
-        c.name = QStringLiteral("第 %1 话").arg(i + 1);
+        // 默认（namePattern 为空）复现接口最常见的形态：series[].name 是空串。
+        c.name = namePattern.contains(QLatin1String("%1")) ? namePattern.arg(i + 1)
+                                                           : namePattern;
         album.chapters.append(c);
     }
     albumId_ = albumId;
@@ -293,7 +299,9 @@ void DetailVm::download(const QVariantList &chapters)
         if (id.isEmpty())
             continue;
         ids << id;
-        names << m.value(QStringLiteral("name")).toString();
+        // 下载任务名用显示名：接口 name 为空时任务名也会是空的，下载列表就认不出来了。
+        const QString title = m.value(QStringLiteral("title")).toString();
+        names << (title.isEmpty() ? m.value(QStringLiteral("name")).toString() : title);
     }
     if (ids.isEmpty())
         return;

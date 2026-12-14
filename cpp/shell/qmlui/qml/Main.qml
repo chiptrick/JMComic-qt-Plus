@@ -117,7 +117,13 @@ ApplicationWindow {
         }
     }
 
-    Component.onCompleted: lastThemeName = Theme.themeName
+    Component.onCompleted: {
+        lastThemeName = Theme.themeName
+        // /setting 只影响后续请求的 tokenparam 版本，不是首页渲染的前置条件；
+        // 等首屏页面（Home）完成自己的首屏请求入队后再预热，避免单通道队列
+        // 被一个无关的启动请求挡住。
+        Qt.callLater(App.startupWarmup)
+    }
 
     // V-03：启动 4s 后采样 2s 帧率；持续低于约 42fps 时运行期降档。
     // --regress 下 autoDegradeEnabled=false，避免测试机负载影响断言。

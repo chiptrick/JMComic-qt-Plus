@@ -371,12 +371,11 @@ int main(int argc, char *argv[])
 
         Check(QStringLiteral("/cancel 取消后判定失败"), !r.ok,
               QStringLiteral("返回值=%1").arg(r.ok));
-        // update_checker.cpp 的 isCancel 用 QLatin1String("已取消") 比较 UTF-8 中文，
-        // 当前实现下 cancelled 出参恒为 false。本测试按任务要求断言取消的结果语义
-        // （失败 + 已取消错误 + 无产物），并把该出参缺陷显式记录为 INFO。
-        if (!r.cancelled)
-            std::printf("[INFO] cancelled out-param=false：update_checker.cpp 的 "
-                        "QLatin1String 中文比较疑似缺陷\n");
+        // 取消判定必须成立：update_checker.cpp 曾用 QLatin1String("已取消") 比较
+        // UTF-8 中文（Latin-1 装不下中文，被截断），cancelled 出参恒为 false。
+        // 已改成 QStringLiteral；这里把它从 INFO 升级为断言，防止回归。
+        Check(QStringLiteral("/cancel 取消出参 cancelled=true"), r.cancelled,
+              QStringLiteral("cancelled=%1").arg(r.cancelled));
         Check(QStringLiteral("/cancel 错误信息包含取消"),
               r.err.contains(QStringLiteral("取消")), r.err);
         Check(QStringLiteral("/cancel 快速中止（<5s）"), r.elapsedMs < 5000,

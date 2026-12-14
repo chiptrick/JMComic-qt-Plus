@@ -124,12 +124,29 @@ void BatchSrVm::SavePrefs() const
 QString BatchSrVm::defaultOutputDir() const
 {
     QString base = inputDir_.trimmed();
+    // 只导入了图片、没有输入目录：默认输出取第一张图所在目录的同级 _sr
+    if (base.isEmpty() && !items_.isEmpty())
+        base = QFileInfo(items_.first().src).absolutePath();
     while (base.endsWith(QLatin1Char('/')) || base.endsWith(QLatin1Char('\\')))
         base.chop(1);
     // 盘符根目录（"C:"）没有可用的同级目录名，让用户自己填
     if (base.isEmpty() || base.endsWith(QLatin1Char(':')))
         return QString();
     return QDir::cleanPath(base + QStringLiteral("_sr"));
+}
+
+bool BatchSrVm::OutputOverlapsSources(const QString &dir) const
+{
+    if (dir.isEmpty())
+        return false;
+    if (!inputDir_.isEmpty() && SamePath(dir, inputDir_))
+        return true;
+    // 文件模式没有"输入目录"：输出落到任何一张源图所在目录都会覆盖原图
+    for (const Item &it : items_) {
+        if (SamePath(QFileInfo(it.src).absolutePath(), dir))
+            return true;
+    }
+    return false;
 }
 
 QString BatchSrVm::defaultDir() const
@@ -161,9 +178,10 @@ void BatchSrVm::refreshAvailability()
     unavailableReason_ = why;
     status_ = SrEngine::LightStatus();
     if (!busy_) {
-        // CurrentScale 会拿引擎锁；有作业在跑时不取，免得主线程被卡住
+        // 倍数用非阻塞读：阅读器正在超分时引擎锁被整段占用，CurrentScale() 会把
+        // 批量超分页的打开动作卡到那张图跑完。
         modelName_ = SrEngine::CurrentModel();
-        scale_ = SrEngine::CurrentScale();
+        scale_ = SrEngine::CurrentScaleLite();
     }
     emit availabilityChanged();
 }
@@ -236,8 +254,8 @@ bool BatchSrVm::setOutputDir(const QString &dir)
         emit toast(QStringLiteral("正在处理，请先暂停或取消"), QStringLiteral("danger"));
         return false;
     }
-    if (SamePath(d, inputDir_)) {
-        emit toast(QStringLiteral("输出目录不能与输入目录相同"), QStringLiteral("danger"));
+    if (SamePath(d, inputDir_) || OutputOverlapsSources(d)) {
+        emit toast(QStringLiteral("输出目录不能与图片所在目录相同"), QStringLiteral("danger"));
         return false;
     }
     outputDir_ = QDir::cleanPath(QDir(d).absolutePath());
@@ -298,6 +316,77 @@ bool BatchSrVm::scan()
     return true;
 }
 
+int BatchSrVm::addPaths(const QStringList &paths)
+{
+    if (running_ || busy_) {
+        emit toast(QStringLiteral("正在处理，请先暂停或取消"), QStringLiteral("danger"));
+        return 0;
+    }
+    int added = 0;
+    for (const QString &raw : paths) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        const QFileInfo fi(trimmed);
+        if (!fi.isFile() || !IsImageSuffix(fi.suffix().toLower()))
+            continue;
+        const QString abs = QDir::cleanPath(fi.absoluteFilePath());
+        bool dup = false;
+        for (const Item &it : items_) {
+            if (SamePath(it.src, abs)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        Item it;
+        it.name = fi.fileName();
+        it.src = abs;
+        // 不同目录里的同名图会互相覆盖结果：给后来的那张一个唯一输出名
+        const QString base = fi.completeBaseName();
+        const QString suffix = fi.suffix();
+        QString outName = it.name;
+        for (int n = 2; n < 1000; ++n) {
+            bool clash = false;
+            for (const Item &other : items_) {
+                const QString otherOut = other.outName.isEmpty() ? other.name : other.outName;
+                if (otherOut.compare(outName, Qt::CaseInsensitive) == 0) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash)
+                break;
+            outName = QStringLiteral("%1_%2.%3").arg(base).arg(n).arg(suffix);
+        }
+        if (outName != it.name)
+            it.outName = outName;
+        items_.append(it);
+        ++added;
+    }
+    if (added > 0) {
+        error_.clear();
+        if (!outputCustom_)
+            outputDir_ = defaultOutputDir();
+        Rebuild();
+        emit stateChanged();
+        emit toast(QStringLiteral("已导入 %1 张图片").arg(added), QStringLiteral("success"));
+    } else {
+        emit toast(QStringLiteral("没有可导入的新图片"), QStringLiteral("text"));
+    }
+    return added;
+}
+
+int BatchSrVm::addFiles(const QStringList &urls)
+{
+    QStringList paths;
+    paths.reserve(urls.size());
+    for (const QString &u : urls)
+        paths << UrlToPath(u);
+    return addPaths(paths);
+}
+
 void BatchSrVm::start()
 {
     if (running_ && !paused_)
@@ -308,20 +397,17 @@ void BatchSrVm::start()
                    QStringLiteral("danger"));
         return;
     }
-    if (inputDir_.isEmpty()) {
-        emit toast(QStringLiteral("请先选择图片目录"), QStringLiteral("danger"));
-        return;
-    }
     if (items_.isEmpty()) {
-        emit toast(QStringLiteral("没有可处理的图片"), QStringLiteral("danger"));
+        emit toast(QStringLiteral("没有可处理的图片（先选目录或导入图片）"),
+                   QStringLiteral("danger"));
         return;
     }
     if (outputDir_.isEmpty()) {
         emit toast(QStringLiteral("请先指定输出目录"), QStringLiteral("danger"));
         return;
     }
-    if (SamePath(inputDir_, outputDir_)) {
-        emit toast(QStringLiteral("输出目录不能与输入目录相同"), QStringLiteral("danger"));
+    if (OutputOverlapsSources(outputDir_)) {
+        emit toast(QStringLiteral("输出目录不能与图片所在目录相同"), QStringLiteral("danger"));
         return;
     }
     if (!QDir().mkpath(outputDir_) || !AppPaths::IsWritable(outputDir_)) {
@@ -471,6 +557,7 @@ void BatchSrVm::Pump()
     emit progressChanged();
 
     const QString src = items_[idx].src;
+    const QString outName = items_[idx].outName;
     const QString model = modelName_;
     auto *watcher = new QFutureWatcher<BatchSrJob>(this);
     connect(watcher, &QFutureWatcher<BatchSrJob>::finished, this, [this, watcher, idx] {
@@ -478,8 +565,8 @@ void BatchSrVm::Pump()
         watcher->deleteLater();
         OnJobDone(idx, job);
     });
-    watcher->setFuture(
-        QtConcurrent::run([this, src, outDir, model] { return RunOne(src, outDir, model); }));
+    watcher->setFuture(QtConcurrent::run(
+        [this, src, outDir, model, outName] { return RunOne(src, outDir, model, outName); }));
 }
 
 void BatchSrVm::OnJobDone(int index, const BatchSrJob &job)
@@ -511,7 +598,8 @@ void BatchSrVm::OnJobDone(int index, const BatchSrJob &job)
 }
 
 // 在工作线程里跑：读图 → UpscaleEx → 原子写盘。
-BatchSrJob BatchSrVm::RunOne(const QString &src, const QString &outDir, const QString &model)
+BatchSrJob BatchSrVm::RunOne(const QString &src, const QString &outDir, const QString &model,
+                             const QString &outName)
 {
     BatchSrJob job;
     if (cancel_.load()) {
@@ -539,9 +627,11 @@ BatchSrJob BatchSrVm::RunOne(const QString &src, const QString &outDir, const QS
     QByteArray fmt = ext.toLatin1();
     if (!QImageWriter::supportedImageFormats().contains(fmt))
         fmt = QByteArrayLiteral("png");
-    const QString outName =
-        QFileInfo(src).completeBaseName() + QLatin1Char('.') + QString::fromLatin1(fmt);
-    const QString dst = QDir(outDir).filePath(outName);
+    // 导入的图片与已有条目重名时用调用方给的唯一名，否则按源文件名
+    const QString baseName = outName.isEmpty() ? QFileInfo(src).completeBaseName()
+                                               : QFileInfo(outName).completeBaseName();
+    const QString dstName = baseName + QLatin1Char('.') + QString::fromLatin1(fmt);
+    const QString dst = QDir(outDir).filePath(dstName);
 
     if (skipExisting_ && QFileInfo::exists(dst)) {
         job.ok = true;

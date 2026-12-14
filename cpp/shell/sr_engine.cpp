@@ -2763,6 +2763,26 @@ QString BackendLabelLite()
     return v;
 }
 
+QString BackendNameLite()
+{
+    State &s = S();
+    if (!s.mutex.tryLock(0))
+        return QString();
+    const QString v = s.backend;
+    s.mutex.unlock();
+    return v;
+}
+
+QString BackendDetailLite()
+{
+    State &s = S();
+    if (!s.mutex.tryLock(0))
+        return QString();
+    const QString v = s.backendNote;
+    s.mutex.unlock();
+    return v;
+}
+
 bool CanAttempt(QString *reason)
 {
     // 只做文件系统层面的判断：不加载 ORT、不建会话、不编译 Vulkan/OpenVINO。
@@ -3402,6 +3422,18 @@ int TileForCurrentModel()
     return TileForModel(spec, true);
 }
 
+int TileForCurrentModelLite()
+{
+    // GUI 专用：不建会话（EnsureModel 会同步编译/探针，卡数秒），拿不到锁直接返回 -1。
+    State &s = S();
+    if (!s.mutex.tryLock(0))
+        return -1;
+    const Spec *spec = SpecByName(CurrentModel());
+    const int tile = spec ? TileForModel(spec, true) : -1;
+    s.mutex.unlock();
+    return tile;
+}
+
 QString ModelPath()
 {    State &s = S();
     QMutexLocker<QRecursiveMutex> lock(&s.mutex);
@@ -3421,31 +3453,42 @@ QString CurrentModel()
     State &s = S();
     if (!s.modelName.isEmpty())
         return s.modelName;
-    static const QString pref = PrefModelName();
-    if (!pref.isEmpty() && SpecByName(pref))
-        return pref;
-    static const QString fallback = FirstUsableModel();
-    return fallback;
+    // 偏好模型必须真的装了才用：声明表里有、磁盘上没有时直接返回它，会把整个超分
+    // 判成"模型文件不存在"（其余模型明明装着），阅读器菜单里就只剩一个灰掉的
+    // "超分不可用"。每次都重新解析，模型包在运行期装上之后立刻生效。
+    const QString pref = PrefModelName();
+    if (!pref.isEmpty()) {
+        const Spec *spec = SpecByName(pref);
+        if (spec && !ResolveFile(QString::fromUtf8(spec->file)).isEmpty())
+            return pref;
+    }
+    return FirstUsableModel();
 }
 
 bool SetModel(const QString &name)
 {
     State &s = S();
     QMutexLocker<QRecursiveMutex> lock(&s.mutex);
-    if (!SpecByName(name)) {
+    const Spec *spec = SpecByName(name);
+    if (!spec) {
         s.err = QStringLiteral("未知模型：%1").arg(name);
         return false;
     }
-    if (s.modelName == name && s.session)
-        return true;
-    const QString path = ResolveFile(SpecByName(name)->file);
+    const QString path = ResolveFile(spec->file);
     if (path.isEmpty()) {
-        s.err = QStringLiteral("模型文件不存在：%1").arg(SpecByName(name)->file);
+        s.err = QStringLiteral("模型文件不存在：%1").arg(spec->file);
         return false;
     }
     // 立刻重建会话：界面点"使用"后就能在状态行看到真实 tile/输出尺寸
-    s.modelName.clear();
-    return EnsureModel(name);
+    if (!(s.modelName == name && s.session)) {
+        s.modelName.clear();
+        if (!EnsureModel(name))
+            return false;
+    }
+    // 落盘：进程内选的模型在重启后、以及离开批量超分页（ReleaseForIdle 清掉
+    // s.modelName）之后仍然生效，否则每次都要重新点一遍。
+    SrIniWrite("ui/srModelName", name);
+    return true;
 }
 
 int CurrentScale()
@@ -3456,6 +3499,19 @@ int CurrentScale()
         return s.scale;
     const Spec *spec = SpecByName(CurrentModel());
     return spec ? spec->scale : 2;
+}
+
+int CurrentScaleLite()
+{
+    // GUI 专用：推理期间锁被占满时退回声明倍数，不阻塞界面。
+    const Spec *spec = SpecByName(CurrentModel());
+    const int declared = spec ? spec->scale : 2;
+    State &s = S();
+    if (!s.mutex.tryLock(0))
+        return declared;
+    const int v = (s.session && s.probed) ? s.scale : declared;
+    s.mutex.unlock();
+    return v;
 }
 
 Result Upscale(const QImage &src)
@@ -3608,7 +3664,7 @@ Result UpscaleEx(const QImage &src, const QString &model,
             r.ms = double(timer.elapsed());
             return r;
         }
-        if (streamErr == QLatin1String("已取消")) {
+        if (streamErr == QStringLiteral("已取消")) {
             r.error = QStringLiteral("已取消");
             return r;
         }

@@ -67,8 +67,10 @@ public:
     Q_INVOKABLE void simulateAlbumFailedForTest(const QString &albumId, const QString &err);
     // 测试支撑：不触发任何网络请求，直接注入一条带 N 话的作品（多章节布局 /
     // 滚轮用例用）。open() 会发请求，离线时失败的响应会把注入的数据盖掉。
+    // namePattern 为空 = 接口常见的「name 为空串」形态；含 %1 时按序号替换。
     Q_INVOKABLE void simulateAlbumChaptersForTest(const QString &albumId, const QString &title,
-                                                 int chapterCount);
+                                                 int chapterCount,
+                                                 const QString &namePattern = QString());
     // 测试支撑：直接注入 /album 的扩展字段（点赞 / 浏览 / 评论数 / 价格 / 已购）
     Q_INVOKABLE void simulateAlbumExtrasForTest(int likes, int views, int commentTotal,
                                                 int price, bool purchased);

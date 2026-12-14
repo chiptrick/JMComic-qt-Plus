@@ -4,6 +4,7 @@
 #include <QVector>
 
 #include <cstring>
+#include <type_traits>
 
 namespace vk {
 namespace {
@@ -130,28 +131,47 @@ bool ResolveInstance(VkInstance inst)
     }
     QString missing;
     auto gipa = a.GetInstanceProcAddr;
-    Resolve(&a.DestroyInstance, gipa, inst, "vkDestroyInstance", &missing);
-    Resolve(&a.GetDeviceProcAddr, gipa, inst, "vkGetDeviceProcAddr", &missing);
-    Resolve(&a.EnumeratePhysicalDevices, gipa, inst, "vkEnumeratePhysicalDevices", &missing);
-    Resolve(&a.GetPhysicalDeviceProperties, gipa, inst, "vkGetPhysicalDeviceProperties", &missing);
-    Resolve(&a.GetPhysicalDeviceFeatures, gipa, inst, "vkGetPhysicalDeviceFeatures", &missing);
-    Resolve(&a.GetPhysicalDeviceMemoryProperties, gipa, inst,
-            "vkGetPhysicalDeviceMemoryProperties", &missing);
-    Resolve(&a.GetPhysicalDeviceQueueFamilyProperties, gipa, inst,
-            "vkGetPhysicalDeviceQueueFamilyProperties", &missing);
-    Resolve(&a.CreateDevice, gipa, inst, "vkCreateDevice", &missing);
+    // 这里必须**无条件重新解析**：instance 级入口是按 instance 解析的，上一个
+    // instance（EnumerateDevices 的临时实例 / 上一次 Shutdown 的实例）销毁后，
+    // 旧指针就是悬空的。Resolve() 遇到非空槽位会直接返回成功，所以不能复用它。
+    auto R = [&](auto &slot, const char *name) {
+        slot = reinterpret_cast<std::remove_reference_t<decltype(slot)>>(gipa(inst, name));
+        if (!slot && !missing.contains(QString::fromLatin1(name)))
+            missing += QString::fromLatin1(name) + QLatin1Char(' ');
+        return slot != nullptr;
+    };
+    R(a.DestroyInstance, "vkDestroyInstance");
+    R(a.GetDeviceProcAddr, "vkGetDeviceProcAddr");
+    R(a.EnumeratePhysicalDevices, "vkEnumeratePhysicalDevices");
+    R(a.GetPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties");
+    R(a.GetPhysicalDeviceFeatures, "vkGetPhysicalDeviceFeatures");
+    R(a.GetPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties");
+    R(a.GetPhysicalDeviceQueueFamilyProperties, "vkGetPhysicalDeviceQueueFamilyProperties");
+    R(a.CreateDevice, "vkCreateDevice");
     // 1.1+ 入口可选：解析不到只是能力降级（fp16 / push descriptor 关闭）
-    Resolve(&a.EnumerateDeviceExtensionProperties, gipa, inst,
-            "vkEnumerateDeviceExtensionProperties", &missing);
-    Resolve(&a.GetPhysicalDeviceFeatures2, gipa, inst, "vkGetPhysicalDeviceFeatures2", &missing);
-    if (!a.GetPhysicalDeviceFeatures2)
-        Resolve(&a.GetPhysicalDeviceFeatures2, gipa, inst,
-                "vkGetPhysicalDeviceFeatures2KHR", &missing);
+    R(a.EnumerateDeviceExtensionProperties, "vkEnumerateDeviceExtensionProperties");
+    if (!R(a.GetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2"))
+        R(a.GetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2KHR");
     if (!a.EnumeratePhysicalDevices || !a.CreateDevice || !a.GetDeviceProcAddr) {
         a.error = QStringLiteral("instance 级入口缺失：%1").arg(missing.trimmed());
         return false;
     }
     return true;
+}
+
+void ResetInstanceEntries()
+{
+    Api &a = g_api;
+    a.DestroyInstance = nullptr;
+    a.GetDeviceProcAddr = nullptr;
+    a.EnumeratePhysicalDevices = nullptr;
+    a.GetPhysicalDeviceProperties = nullptr;
+    a.GetPhysicalDeviceFeatures = nullptr;
+    a.GetPhysicalDeviceMemoryProperties = nullptr;
+    a.GetPhysicalDeviceQueueFamilyProperties = nullptr;
+    a.CreateDevice = nullptr;
+    a.EnumerateDeviceExtensionProperties = nullptr;
+    a.GetPhysicalDeviceFeatures2 = nullptr;
 }
 
 bool EnumerateDevices(QList<DeviceInfo> *out, QString *error)
@@ -215,6 +235,9 @@ bool EnumerateDevices(QList<DeviceInfo> *out, QString *error)
     // 用 instance 层销毁：此处只需枚举，立即销毁（DestroyInstance 可能未解析）
     if (g_api.DestroyInstance)
         g_api.DestroyInstance(inst, nullptr);
+    // 临时 instance 已销毁：instance 级入口指针随之悬空，必须清掉，
+    // 否则之后真正建设备时会复用这批死指针（表现为"枚举过设备后 Vulkan 就初始化失败"）。
+    ResetInstanceEntries();
     if (count == 0) {
         if (error)
             *error = QStringLiteral("没有可用 Vulkan 物理设备（驱动/显卡不支持）");

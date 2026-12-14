@@ -19,6 +19,8 @@ class HomeVm : public QObject
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(bool latestHasMore READ latestHasMore NOTIFY stateChanged)
+    // 观测：load() 被成功受理的累计次数（回归用它证明启动后首页自己发起过加载）。
+    Q_PROPERTY(int loadCount READ loadCount NOTIFY stateChanged)
 
 public:
     static HomeVm &I();
@@ -28,6 +30,7 @@ public:
     bool refreshing() const { return refreshing_; }
     QString error() const { return error_; }
     bool latestHasMore() const { return latestHasMore_; }
+    int loadCount() const { return loadCount_; }
 
     Q_INVOKABLE void load();
     Q_INVOKABLE void refresh();
@@ -65,4 +68,5 @@ private:
     bool latestHasMore_ = true;
     int coverW_ = 160;
     QTimer *timeout_ = nullptr;
+    int loadCount_ = 0;
 };

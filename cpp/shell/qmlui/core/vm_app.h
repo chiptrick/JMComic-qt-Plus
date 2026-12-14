@@ -21,6 +21,8 @@ class AppVm : public QObject
     Q_PROPERTY(QString proxyName READ proxyName NOTIFY userChanged)
     Q_PROPERTY(QString proxyImgName READ proxyImgName NOTIFY userChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // 观测：启动预热 /setting 是否已经排入队列（回归断言每条启动路径只排一次）。
+    Q_PROPERTY(bool startupWarmupQueued READ startupWarmupQueued NOTIFY userChanged)
     // ---- 多账号 ----
     // [{name, title, level, coins, active}]
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY userChanged)
@@ -46,6 +48,8 @@ public:
     QString proxyName() const;
     QString proxyImgName() const;
     bool busy() const { return busy_; }
+    // 观测：启动预热 /setting 是否已经排入队列（回归断言每条启动路径只排一次）。
+    bool startupWarmupQueued() const { return startupWarmupQueued_; }
     QVariantList accounts() const;
     int makeupLimit() const;
     int makeupUsed() const;
@@ -61,6 +65,9 @@ public:
     // 多账号：切换 / 删除（切换会写回 session.ini 并重新拉签到信息）
     Q_INVOKABLE bool switchAccount(const QString &name);
     Q_INVOKABLE bool removeAccount(const QString &name);
+    // 启动预热 /setting：必须等首屏请求入队后再调用（见 Main.qml 的 Qt.callLater）。
+    Q_INVOKABLE void startupWarmup();
+    void SetStartupWarmupEnabled(bool on) { startupWarmupEnabled_ = on; }
 
 signals:
     void userChanged();
@@ -74,6 +81,8 @@ private:
     void Wire();
 
     bool busy_ = false;
+    bool startupWarmupQueued_ = false;
+    bool startupWarmupEnabled_ = true;
     // 补签额度与签到记录：由 /daily 的 DailyDetailReady 带回后缓存在这里
     // （界面读属性时不再去问内核，测试也能直接喂信号驱动）
     int makeupLimit_ = 0;

@@ -76,6 +76,7 @@ void HomeVm::load()
 {
     if (loading_ || refreshing_)
         return;
+    ++loadCount_;
     if (!sections_.isEmpty())
         refreshing_ = true;
     else

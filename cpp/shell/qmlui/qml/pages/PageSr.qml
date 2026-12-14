@@ -1,6 +1,7 @@
-// 超分：模型选择 / 模型包安装卸载 / 推理后端 / Tile。
+// 超分：模型选择 / 模型包安装卸载 / 推理后端 / Tile / 本地图片超分。
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import JmUi
 
 Item {
@@ -9,6 +10,9 @@ Item {
     property var params: ({})
     property string pageId: "sr"
     property string pageTitle: qsTr("超分")
+
+    // Qt 在 Android 上没有文件选择器：不给点不动的按钮
+    readonly property bool noFilePicker: Qt.platform.os === "android"
 
     // 测速范围：installed | all | group
     property string benchScope: "installed"
@@ -30,6 +34,16 @@ Item {
         Sr.bench.reload()
         // 枚举 GPU 会建一次 Vulkan 实例：只在打开这个页面时做，列表页不碰
         Sr.refreshGpuDevices()
+        // 本地图片超分与「批量超分」页共用同一份列表：只刷新可用性，不重扫目录
+        BatchSr.refreshAvailability()
+    }
+
+    FileDialog {
+        id: filesDialog
+        title: qsTr("选择要超分的图片")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [qsTr("图片 (*.jpg *.jpeg *.png *.webp *.bmp *.gif)")]
+        onAccepted: BatchSr.addFiles(selectedFiles.map(function(u) { return u.toString() }))
     }
 
     // 模型包在下载/校验时轮询进度；测速是后台任务，同样靠轮询取快照
@@ -89,6 +103,110 @@ Item {
                         wrap: true
                         width: parent.width
                         visible: Sr.status !== ""
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 本地图片超分
+            SectionHeader { width: parent.width; text: qsTr("本地图片超分") }
+
+            AppCard {
+                width: parent.width
+                height: localCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: localCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceSm
+
+                    AppText {
+                        width: parent.width
+                        text: qsTr("导入本地图片后直接在这里超分；列表与「批量超分」页共用。")
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                    }
+
+                    AppText {
+                        width: parent.width
+                        text: BatchSr.canAttempt
+                              ? qsTr("模型 %1 · %2×").arg(BatchSr.modelName).arg(BatchSr.scale)
+                              : qsTr("超分不可用：%1").arg(BatchSr.unavailableReason)
+                        variant: "caption"
+                        tone: BatchSr.canAttempt ? "dim" : "danger"
+                        wrap: true
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+
+                        AppButton {
+                            text: qsTr("导入图片…")
+                            variant: "secondary"
+                            visible: !page.noFilePicker
+                            enabled: !BatchSr.running && !BatchSr.busy
+                            onClicked: filesDialog.open()
+                        }
+                        AppButton {
+                            text: BatchSr.running && !BatchSr.paused ? qsTr("暂停")
+                                     : (BatchSr.paused ? qsTr("继续") : qsTr("开始超分"))
+                            enabled: BatchSr.canAttempt && BatchSr.totalCount > 0
+                            onClicked: {
+                                if (BatchSr.running && !BatchSr.paused)
+                                    BatchSr.pause()
+                                else
+                                    BatchSr.start()
+                            }
+                        }
+                        AppButton {
+                            text: qsTr("取消")
+                            variant: "secondary"
+                            enabled: BatchSr.running || BatchSr.busy
+                            onClicked: BatchSr.cancel()
+                        }
+                        AppButton {
+                            text: qsTr("清空")
+                            variant: "ghost"
+                            enabled: BatchSr.totalCount > 0 && !BatchSr.busy
+                            onClicked: BatchSr.clear()
+                        }
+                        AppButton {
+                            text: qsTr("查看列表")
+                            variant: "ghost"
+                            onClicked: Nav.push("batchSr", {})
+                        }
+                    }
+
+                    AppText {
+                        width: parent.width
+                        text: qsTr("共 %1 张 · 已完成 %2 · 失败 %3")
+                              .arg(BatchSr.totalCount).arg(BatchSr.doneCount)
+                              .arg(BatchSr.failedCount)
+                        variant: "caption"
+                        tone: "dim"
+                    }
+
+                    AppText {
+                        width: parent.width
+                        text: qsTr("输出目录：%1").arg(BatchSr.outputDir !== ""
+                                                       ? BatchSr.outputDir
+                                                       : qsTr("导入图片后自动指定"))
+                        variant: "caption"
+                        tone: "faint"
+                        wrap: true
+                    }
+
+                    AppText {
+                        width: parent.width
+                        visible: BatchSr.error !== ""
+                        text: BatchSr.error
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
+                        variant: "caption"
+                        tone: "danger"
+                        wrap: true
                     }
                 }
             }
