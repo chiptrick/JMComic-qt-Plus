@@ -38,6 +38,19 @@ Item {
                           String(bad3))
             Regress.check(Proxy.proxyMode === 0, "PXT-01 校验失败不改变当前代理类型",
                           "mode=0", "mode=" + Proxy.proxyMode)
+            Regress.check(Proxy.dohEnabled === true,
+                          "PXT-01 DoH 默认开启", "true", String(Proxy.dohEnabled))
+            var l5 = ""
+            var l6 = ""
+            for (var li = 0; li < Proxy.lines.length; ++li) {
+                if (Proxy.lines[li].index === 5)
+                    l5 = Proxy.lines[li].name
+                else if (Proxy.lines[li].index === 6)
+                    l6 = Proxy.lines[li].name
+            }
+            Regress.check(l5 === "IP分流" && l6 === "US反代分流",
+                          "PXT-01 线路 5/6 使用真实名称",
+                          "IP分流 / US反代分流", l5 + " / " + l6)
         }, 120)
 
         ctx.addStep("PXT-02 应用 HTTP 代理并落盘", function() {

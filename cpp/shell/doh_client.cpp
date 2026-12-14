@@ -310,6 +310,19 @@ void DohClient::Resolve(const QString &host)
         return;
     if (!CachedIps(host).isEmpty())
         return;
+    // IP 字面量不需要 DoH（节点 IP / 测试用的 127.0.0.1:port 都不该发 DNS 查询）。
+    // host 可能带端口（本地测试 sink），先剥端口再判断。
+    QString literal = host.trimmed();
+    if (literal.startsWith(QLatin1Char('[')) && literal.endsWith(QLatin1Char(']')))
+        literal = literal.mid(1, literal.size() - 2);
+    QHostAddress addr;
+    if (addr.setAddress(literal))
+        return;
+    if (literal.count(QLatin1Char(':')) == 1) {
+        const QString noPort = literal.left(literal.lastIndexOf(QLatin1Char(':')));
+        if (addr.setAddress(noPort))
+            return;
+    }
     resolving_.insert(host, true);
     ResolveTry(host, 0);
 }

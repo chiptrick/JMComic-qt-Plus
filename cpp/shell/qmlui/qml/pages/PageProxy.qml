@@ -108,196 +108,14 @@ Item {
                         delegate: AppListRow {
                             required property var modelData
                             width: lineCol.width
-                            title: qsTr("分流 %1").arg(modelData.index)
+                            title: modelData.name && modelData.name !== ""
+                                   ? modelData.name
+                                   : qsTr("分流 %1").arg(modelData.index)
                             subtitle: modelData.pingOk
                                        ? qsTr("%1 ms · %2").arg(modelData.delayMs)
                                                            .arg(modelData.speedText)
                                        : modelData.error
                         }
-                    }
-                }
-            }
-
-            // ------------------------------------------------------ 代理
-            SectionHeader { width: parent.width; text: qsTr("代理") }
-
-            AppCard {
-                width: parent.width
-                height: proxyCol.implicitHeight + Theme.spaceLg * 2
-
-                Column {
-                    id: proxyCol
-                    anchors.fill: parent
-                    anchors.margins: Theme.spaceLg
-                    spacing: Theme.spaceMd
-
-                    AppText {
-                        text: qsTr("当前：%1").arg(Proxy.proxySummary)
-                        variant: "caption"
-                        tone: "dim"
-                        wrap: true
-                        width: parent.width
-                    }
-
-                    AppText { text: qsTr("代理类型") }
-                    AppCombo {
-                        width: parent.width
-                        options: [
-                            { label: qsTr("无（直连）"), value: 0 },
-                            { label: "HTTP", value: 1 },
-                            { label: "Socks5", value: 2 },
-                            { label: qsTr("系统代理"), value: 3 }
-                        ]
-                        optionValue: Proxy.proxyMode
-                        onValuePicked: function(v) {
-                            if (v !== null && v !== undefined)
-                                page.proxyModeDraft = v
-                        }
-                    }
-
-                    Row {
-                        width: parent.width
-                        spacing: Theme.spaceSm
-                        visible: page.proxyModeDraft === 1 || page.proxyModeDraft === 2
-
-                        TextField {
-                            id: proxyHostField
-                            Accessible.name: qsTr("代理主机")
-                            width: parent.width - proxyPortField.width - Theme.spaceSm
-                            height: Theme.touchMin
-                            text: Proxy.proxyHost
-                            placeholderText: qsTr("主机或 IP")
-                            color: Theme.text
-                            selectByMouse: true
-                            font.pixelSize: Theme.fontBody
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: Theme.surface
-                                border.width: 1
-                                border.color: proxyHostField.activeFocus ? Theme.accent : Theme.divider
-                            }
-                        }
-
-                        TextField {
-                            id: proxyPortField
-                            Accessible.name: qsTr("代理端口")
-                            width: 96
-                            height: Theme.touchMin
-                            text: Proxy.proxyPort > 0 ? String(Proxy.proxyPort) : ""
-                            placeholderText: qsTr("端口")
-                            inputMask: "00000"
-                            color: Theme.text
-                            selectByMouse: true
-                            font.pixelSize: Theme.fontBody
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: Theme.surface
-                                border.width: 1
-                                border.color: proxyPortField.activeFocus ? Theme.accent : Theme.divider
-                            }
-                        }
-                    }
-
-                    Row {
-                        width: parent.width
-                        spacing: Theme.spaceSm
-                        visible: page.proxyModeDraft === 1 || page.proxyModeDraft === 2
-
-                        TextField {
-                            id: proxyUserField
-                            Accessible.name: qsTr("代理用户名")
-                            width: (parent.width - Theme.spaceSm) / 2
-                            height: Theme.touchMin
-                            text: Proxy.proxyUser
-                            placeholderText: qsTr("用户名（可选）")
-                            color: Theme.text
-                            selectByMouse: true
-                            font.pixelSize: Theme.fontBody
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: Theme.surface
-                                border.width: 1
-                                border.color: proxyUserField.activeFocus ? Theme.accent : Theme.divider
-                            }
-                        }
-
-                        TextField {
-                            id: proxyPassField
-                            Accessible.name: qsTr("代理密码")
-                            width: (parent.width - Theme.spaceSm) / 2
-                            height: Theme.touchMin
-                            text: Proxy.proxyPass
-                            placeholderText: qsTr("密码（可选）")
-                            echoMode: TextInput.Password
-                            color: Theme.text
-                            selectByMouse: true
-                            font.pixelSize: Theme.fontBody
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: Theme.surface
-                                border.width: 1
-                                border.color: proxyPassField.activeFocus ? Theme.accent : Theme.divider
-                            }
-                        }
-                    }
-
-                    AppButton {
-                        text: qsTr("应用代理设置")
-                        onClicked: Proxy.applyProxy(page.proxyModeDraft, proxyHostField.text,
-                                                    parseInt(proxyPortField.text) || 0,
-                                                    proxyUserField.text, proxyPassField.text)
-                    }
-
-                    AppText {
-                        text: qsTr("节点直连（裸 socket）不走代理；启用代理后会自动关闭节点 IP 覆盖与 DoH 覆盖。")
-                        variant: "caption"
-                        tone: "dim"
-                        wrap: true
-                        width: parent.width
-                    }
-
-                    AppText { text: qsTr("自定义接口域名（留空 = 用线路）") }
-                    TextField {
-                        id: apiDomainField
-                        Accessible.name: qsTr("自定义接口域名")
-                        width: parent.width
-                        height: Theme.touchMin
-                        text: Proxy.customApiDomain
-                        placeholderText: qsTr("例如 jm.example.com")
-                        color: Theme.text
-                        selectByMouse: true
-                        font.pixelSize: Theme.fontBody
-                        background: Rectangle {
-                            radius: Theme.radiusMd
-                            color: Theme.surface
-                            border.width: 1
-                            border.color: apiDomainField.activeFocus ? Theme.accent : Theme.divider
-                        }
-                    }
-
-                    AppText { text: qsTr("自定义图床域名（留空 = 用线路）") }
-                    TextField {
-                        id: imgDomainField
-                        Accessible.name: qsTr("自定义图床域名")
-                        width: parent.width
-                        height: Theme.touchMin
-                        text: Proxy.customImgDomain
-                        placeholderText: qsTr("例如 img.example.com")
-                        color: Theme.text
-                        selectByMouse: true
-                        font.pixelSize: Theme.fontBody
-                        background: Rectangle {
-                            radius: Theme.radiusMd
-                            color: Theme.surface
-                            border.width: 1
-                            border.color: imgDomainField.activeFocus ? Theme.accent : Theme.divider
-                        }
-                    }
-
-                    AppButton {
-                        text: qsTr("应用自定义域名")
-                        variant: "secondary"
-                        onClicked: Proxy.applyCustomDomains(apiDomainField.text, imgDomainField.text)
                     }
                 }
             }
@@ -516,6 +334,190 @@ Item {
                     AppButton {
                         text: qsTr("保存自定义节点")
                         onClicked: Proxy.applyCustomIps(customIp.text)
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ 代理服务器（高级）
+            AppCard {
+                width: parent.width
+                height: proxyCol.implicitHeight + Theme.spaceLg * 2
+
+                Column {
+                    id: proxyCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceLg
+                    spacing: Theme.spaceMd
+
+                    AppText { text: qsTr("代理服务器"); variant: "subtitle" }
+
+                    AppText {
+                        text: qsTr("当前：%1").arg(Proxy.proxySummary)
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppText { text: qsTr("代理类型") }
+                    AppCombo {
+                        width: parent.width
+                        options: [
+                            { label: qsTr("无（直连）"), value: 0 },
+                            { label: "HTTP", value: 1 },
+                            { label: "Socks5", value: 2 },
+                            { label: qsTr("系统代理"), value: 3 }
+                        ]
+                        optionValue: Proxy.proxyMode
+                        onValuePicked: function(v) {
+                            if (v !== null && v !== undefined)
+                                page.proxyModeDraft = v
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: page.proxyModeDraft === 1 || page.proxyModeDraft === 2
+
+                        TextField {
+                            id: proxyHostField
+                            Accessible.name: qsTr("代理主机")
+                            width: parent.width - proxyPortField.width - Theme.spaceSm
+                            height: Theme.touchMin
+                            text: Proxy.proxyHost
+                            placeholderText: qsTr("主机或 IP")
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: proxyHostField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                        }
+
+                        TextField {
+                            id: proxyPortField
+                            Accessible.name: qsTr("代理端口")
+                            width: 96
+                            height: Theme.touchMin
+                            text: Proxy.proxyPort > 0 ? String(Proxy.proxyPort) : ""
+                            placeholderText: qsTr("端口")
+                            inputMask: "00000"
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: proxyPortField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSm
+                        visible: page.proxyModeDraft === 1 || page.proxyModeDraft === 2
+
+                        TextField {
+                            id: proxyUserField
+                            Accessible.name: qsTr("代理用户名")
+                            width: (parent.width - Theme.spaceSm) / 2
+                            height: Theme.touchMin
+                            text: Proxy.proxyUser
+                            placeholderText: qsTr("用户名（可选）")
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: proxyUserField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                        }
+
+                        TextField {
+                            id: proxyPassField
+                            Accessible.name: qsTr("代理密码")
+                            width: (parent.width - Theme.spaceSm) / 2
+                            height: Theme.touchMin
+                            text: Proxy.proxyPass
+                            placeholderText: qsTr("密码（可选）")
+                            echoMode: TextInput.Password
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: proxyPassField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                        }
+                    }
+
+                    AppButton {
+                        text: qsTr("应用代理设置")
+                        onClicked: Proxy.applyProxy(page.proxyModeDraft, proxyHostField.text,
+                                                    parseInt(proxyPortField.text) || 0,
+                                                    proxyUserField.text, proxyPassField.text)
+                    }
+
+                    AppText {
+                        text: qsTr("节点直连（裸 socket）不走代理；启用代理后会自动关闭节点 IP 覆盖与 DoH 覆盖。")
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
+                    }
+
+                    AppText { text: qsTr("自定义接口域名（留空 = 用线路）") }
+                    TextField {
+                        id: apiDomainField
+                        Accessible.name: qsTr("自定义接口域名")
+                        width: parent.width
+                        height: Theme.touchMin
+                        text: Proxy.customApiDomain
+                        placeholderText: qsTr("例如 jm.example.com")
+                        color: Theme.text
+                        selectByMouse: true
+                        font.pixelSize: Theme.fontBody
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: apiDomainField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                    }
+
+                    AppText { text: qsTr("自定义图床域名（留空 = 用线路）") }
+                    TextField {
+                        id: imgDomainField
+                        Accessible.name: qsTr("自定义图床域名")
+                        width: parent.width
+                        height: Theme.touchMin
+                        text: Proxy.customImgDomain
+                        placeholderText: qsTr("例如 img.example.com")
+                        color: Theme.text
+                        selectByMouse: true
+                        font.pixelSize: Theme.fontBody
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Theme.surface
+                            border.width: 1
+                            border.color: imgDomainField.activeFocus ? Theme.accent : Theme.divider
+                        }
+                    }
+
+                    AppButton {
+                        text: qsTr("应用自定义域名")
+                        variant: "secondary"
+                        onClicked: Proxy.applyCustomDomains(apiDomainField.text, imgDomainField.text)
                     }
                 }
             }

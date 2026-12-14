@@ -115,7 +115,8 @@ struct State {
     QString customImgDomain;
     // Python ProxySetting 三项；dohEnabled 是 C++ 侧「把 DoH 结果用于真实流量」的开关
     QString dohAddress = QString::fromLatin1(kDefaultDohAddress);
-    bool dohEnabled = false;
+    // DoH 默认开启（与 ECH/HTTP3 同档）：用户显式关闭才写 proxy/dohOn=false。
+    bool dohEnabled = true;
     bool echEnabled = true;
     // 0.90 产品决策：HTTP/3 默认开启。ECH 可用时先试 H3+ECH；服务端拒绝则
     // 按「隐藏 SNI 优先」回退 TCP+ECH，并在下次启动/换节点时重新尝试组合。
@@ -915,7 +916,10 @@ void Load()
     // Python ProxySetting 的三项配置（DohAddress / EnableEch / IsOpenHTTP3）
     S().dohAddress = s.value(QStringLiteral("proxy/dohAddress"),
                              QString::fromLatin1(kDefaultDohAddress)).toString();
-    S().dohEnabled = s.value(QStringLiteral("proxy/dohEnabled"), false).toBool();
+    // 0.86 之前默认关，且 Save() 写的是 proxy/dohEnabled=false。继续读旧键会让
+    // 老安装升级后仍然关闭，等于「默认开启」落不了地。改用新键 proxy/dohOn
+    // （缺省 true）；旧键只在 Save() 里继续写，供旧版本回读。
+    S().dohEnabled = s.value(QStringLiteral("proxy/dohOn"), true).toBool();
     S().echEnabled = s.value(QStringLiteral("proxy/enableEch"), true).toBool();
     // 0.90 之前默认关，且 Save() 会把这个默认值写进 ini；若继续读旧键，
     // 老安装升级后仍然是关，等于「默认开启」的决策落不了地。改读新键
@@ -997,7 +1001,8 @@ void Save()
     s.setValue(QStringLiteral("proxy/customApiDomain"), S().customApiDomain);
     s.setValue(QStringLiteral("proxy/customImgDomain"), S().customImgDomain);
     s.setValue(QStringLiteral("proxy/dohAddress"), S().dohAddress);
-    s.setValue(QStringLiteral("proxy/dohEnabled"), S().dohEnabled);
+    s.setValue(QStringLiteral("proxy/dohOn"), S().dohEnabled);              // 新键
+    s.setValue(QStringLiteral("proxy/dohEnabled"), S().dohEnabled);         // 旧版本回读
     s.setValue(QStringLiteral("proxy/enableEch"), S().echEnabled);
     s.setValue(QStringLiteral("proxy/http3On"), S().http3Enabled);
     s.setValue(QStringLiteral("proxy/http3"), S().http3Enabled);   // 旧版本回读兼容

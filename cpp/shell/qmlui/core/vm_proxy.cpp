@@ -100,8 +100,12 @@ void ProxyVm::Rebuild()
     lineResults_.clear();
     const QVector<LineTestResult> lr = ProxyConfig::LineResults();
     for (const LineTestResult &r : lr) {
+        // IP分流（5）由节点列表单独展示；旧版本写回的结果也要过滤掉。
+        if (r.index == 5)
+            continue;
         lineResults_.append(QVariantMap{
             {QStringLiteral("index"), r.index},
+            {QStringLiteral("name"), ProxyConfig::LineAt(r.index).name},
             {QStringLiteral("pingOk"), r.pingOk},
             {QStringLiteral("delayMs"), r.delayMs},
             {QStringLiteral("pingText"), r.pingText},

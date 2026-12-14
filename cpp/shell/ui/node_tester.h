@@ -11,8 +11,8 @@
 //     全部回来后 Sort + CheckSelectBox + 存 LastIpResult。
 //
 // C++ 侧差异（有意为之，均为"稳定、可比较"服务）：
-//   * 线路 5（IP分流）也纳入测速：有选中节点就走节点，没有则给出确定性状态"未选节点"；
-//     Python 跳过它是因为它由节点列表单独测，这里补齐后 6 条线路都有可比较的结果。
+//   * 线路 5（IP分流）不参与线路测速：它由下方节点列表单独测速/选择，
+//     因此 TestLines 只测 1..4 与 6，结果里也不出现线路 5。
 //   * 每条线路 ping 取 2 次采样的最小耗时、speed 取 2 次采样的最大吞吐：
 //     单次 3s 采样抖动很大，多样本后可横向比较；指标口径仍是 //4 与字节/秒。
 //   * 节点探测走 NodeHttp（QSslSocket 连 IP + 域名 SNI），等价 Python curl --resolve。
@@ -42,7 +42,7 @@ class NodeTester : public QObject
 public:
     explicit NodeTester(QObject *parent = nullptr);
 
-    void TestLines();   // 6 条线路：全部 ping（并发）→ 全部 speed（串行）
+    void TestLines();   // 线路 1..4 + 6：全部 ping（并发）→ 全部 speed（串行）；跳过 IP分流
     void TestNodes();   // 三类节点：取 ProxyIP 列表 → ping → 图片 → 排序 → 自动选中
     void Cancel();
     bool Busy() const { return busy_; }

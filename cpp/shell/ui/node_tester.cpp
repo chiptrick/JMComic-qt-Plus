@@ -252,20 +252,13 @@ void NodeTester::StartPingPhase()
         speedSamples_.append(QVector<double>());
     }
     linePingPending_ = 0;
-    const QString ip = ProxyConfig::SelectedIp();
-    const bool ipReady = !ip.isEmpty() && ProxyConfig::Mode() == HttpProxyMode::None
-                         && ProxyConfig::NodeUsable(ip);
-    emit Log(QStringLiteral("line-test: 6 lines (2 ping samples each, ip-line node=%1)")
-                 .arg(ipReady ? ip : QStringLiteral("none")));
+    emit Log(QStringLiteral("line-test: lines 1-4/6 (skip IP分流, 2 ping samples each)"));
 
     const int gen = generation_;
     for (int index = 1; index <= 6; ++index) {
-        if (index == 5 && !ipReady) {
-            // 没有可用节点也要给出确定性、可比较的状态，而不是把线路 5 藏起来
-            lineResults_[4].error = QStringLiteral("未选节点");
-            lineResults_[4].pingText = QStringLiteral("未选节点");
+        // 线路 5 是 IP分流：由下方节点列表单独测速/选择，不参与线路测速。
+        if (index == 5)
             continue;
-        }
         for (int s = 0; s < kPingSamples; ++s) {
             ++linePingPending_;
             Get(MakeLineProbe(index, true),
@@ -290,8 +283,10 @@ void NodeTester::StartSpeedPhase()
 {
     // 每条线路用"最小 ping 耗时 // 4"作为延迟，保持 Python 口径
     for (int i = 0; i < 6; ++i) {
-        QVector<qint64> &v = pingSamples_[i];
         LineTestResult &r = lineResults_[i];
+        if (r.index == 5)
+            continue;   // IP分流不测速
+        QVector<qint64> &v = pingSamples_[i];
         r.pingOk = !v.isEmpty();
         if (r.pingOk) {
             std::sort(v.begin(), v.end());
@@ -315,13 +310,9 @@ void NodeTester::SpeedLine(int index, int sample)
         FinishLines();
         return;
     }
-    const QString ip = ProxyConfig::SelectedIp();
-    const bool ipReady = !ip.isEmpty() && ProxyConfig::Mode() == HttpProxyMode::None
-                         && ProxyConfig::NodeUsable(ip);
-    if (index == 5 && !ipReady) {
-        lineResults_[4].speedText = QStringLiteral("未选节点");
-        emit LineSpeed(index, false, lineResults_[4].speedText);
-        SpeedLine(index + 1, 0);
+    // IP分流（线路 5）不参与线路测速：直接跳到 6。
+    if (index == 5) {
+        SpeedLine(6, 0);
         return;
     }
 
@@ -356,14 +347,21 @@ void NodeTester::SpeedLine(int index, int sample)
 
 void NodeTester::FinishLines()
 {
-    for (const LineTestResult &r : lineResults_)
+    // IP分流不参与线路测速，也不写回结果（否则界面下方仍会显示一条“分流 5”）。
+    QVector<LineTestResult> shown;
+    shown.reserve(lineResults_.size());
+    for (const LineTestResult &r : lineResults_) {
+        if (r.index == 5)
+            continue;
+        shown.append(r);
         emit LineResult(r.index, r);
-    ProxyConfig::SetLineResults(lineResults_);
+    }
+    ProxyConfig::SetLineResults(shown);
     ProxyConfig::Save();   // Python SaveHistory(LastProxyResult)
-    emit Log(QStringLiteral("line-test done: %1 lines").arg(lineResults_.size()));
+    emit Log(QStringLiteral("line-test done: %1 lines (IP分流 excluded)").arg(shown.size()));
     busy_ = false;
     emit LinesFinished();
-    emit LineResultsReady(lineResults_);
+    emit LineResultsReady(shown);
 }
 
 // ---------------------------------------------------------------- 节点
