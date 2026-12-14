@@ -26,6 +26,9 @@ class DetailVm : public QObject
     Q_PROPERTY(int commentTotal READ commentTotal NOTIFY changed)
     Q_PROPERTY(int price READ price NOTIFY changed)
     Q_PROPERTY(bool purchased READ purchased NOTIFY changed)
+    // 上游 2.7.15：album.liked / series_id（点赞态、所属本子 ID）
+    Q_PROPERTY(bool liked READ liked NOTIFY changed)
+    Q_PROPERTY(QString seriesId READ seriesId NOTIFY changed)
     Q_PROPERTY(QStringList works READ works NOTIFY changed)
     Q_PROPERTY(QStringList actors READ actors NOTIFY changed)
     // ---- 屏蔽词命中：详情页默认盖一层「已屏蔽」，点「仍然查看」才放行 ----
@@ -50,6 +53,8 @@ public:
     int commentTotal() const { return commentTotal_; }
     int price() const { return price_; }
     bool purchased() const { return purchased_; }
+    bool liked() const { return liked_; }
+    QString seriesId() const { return seriesId_; }
     QStringList works() const { return works_; }
     QStringList actors() const { return actors_; }
     bool hidden() const { return hidden_; }
@@ -103,6 +108,8 @@ private:
     int commentTotal_ = 0;
     int price_ = 0;
     bool purchased_ = false;
+    bool liked_ = false;
+    QString seriesId_;
     QStringList works_;
     QStringList actors_;
     bool hidden_ = false;

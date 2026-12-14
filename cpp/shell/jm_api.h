@@ -20,6 +20,7 @@
 
 #include <functional>
 
+#include "jm_crypto.h"
 #include "net_client.h"
 
 struct JmComicItem
@@ -154,6 +155,8 @@ struct JmAlbum
     int price = 0;          // price（0 = 免费）
     bool purchased = false; // purchased
     bool favorite = false;  // is_favorite
+    bool liked = false;     // liked（移动端 2.1.15 起返回，点赞态）
+    QString seriesId;       // series_id：章节 ID 会指向所属本子，"0" = 本身就是本子
     QStringList works;      // works
     QStringList actors;     // actors
 };
@@ -206,8 +209,22 @@ public:
     void Search(const QString &keyword, int page = 1, const QString &orderBy = QStringLiteral("mr"),
                 int token = 0, const QString &searchType = QString(),
                 const QString &year = QString(), const QString &month = QString());
-    void FetchAlbum(const QString &albumId);
+    // allowRedirect：传章节 ID 时自动重定向到父本子（Python 2.7.10 的
+    // get_album_detail(allow_redirect=True)）。判据是 album.series_id 不为
+    // "0"/空/自身；重定向后不再二次重定向（防环）。
+    void FetchAlbum(const QString &albumId, bool allowRedirect = true);
     void FetchChapter(const QString &chapterId);
+    // JM 车号归一化（Python JmcomicText.parse_to_jm_id）：
+    //   "43210" -> 原样；"JM43210"/"jm43210" -> "43210"；
+    //   "https://.../photo/412038"、".../album/?id=412038" -> "412038"；
+    //   识别不出时返回 trim 后的原串（保持旧行为，不抛异常）。
+    static QString NormalizeId(const QString &raw);
+    // 纯函数：/album 响应里的 series_id 是否要求重定向到父本子
+    // （"0"/空/等于请求的 albumId = 不需要）。
+    static bool AlbumNeedsRedirect(const QString &seriesId, const QString &albumId);
+    // 纯函数：点分版本号比较（Python JmcomicText.compare_versions）。
+    // v1>v2 返回 1，相等 0，v1<v2 返回 -1；任一段非数字按 0 处理。
+    static int CompareVersions(const QString &v1, const QString &v2);
     void Login(const QString &username, const QString &password);
     // 线路级失败判定（决定要不要换域名重试）：
     //   * 传输层失败（超时 / 连接被重置 / DNS 失败）一律算；
@@ -228,7 +245,14 @@ public:
     // folder_id 缺省 "0"（Python GetFavoritesReq2 的默认值，=「全部」），
     // 旧调用方 FavoriteFolder(1) / FavoriteFolder(0) 语义不变。
     void FavoriteFolder(int page = 1, const QString &folderId = QStringLiteral("0"));
-    void FavoriteAdd(const QString &albumId);
+    // 收藏：移动端 /favorite 是 Toggle 接口。expectedType 非空时校验服务端返回的
+    // type（add/remove）；不一致且 rollbackWhenMismatch=true 时再发一次请求回滚，
+    // 与 Python 2.7.15 的 toggle_favorite_album(rollback_when_mismatch=True) 一致。
+    // folderId 非空且不等于 "0"：收藏成功后继续 type=move 移入指定收藏夹
+    // （Python add_favorite_album(album_id, folder_id=...) 的两步语义）。
+    void FavoriteAdd(const QString &albumId, const QString &folderId = QString(),
+                     const QString &expectedType = QStringLiteral("add"),
+                     bool rollbackWhenMismatch = true);
     // Jcoin 购买本作品：POST /coin_buy_comics body: id=<albumId>
     // （Python GetBuyComicsReq2；服务端文案原样回传）
     void BuyAlbum(const QString &albumId);
@@ -239,12 +263,13 @@ public:
     //   add : folder_name=<name>
     //   del : folder_id=<fid>
     //   move: folder_id=<fid> & aid=<albumId>   （fid 传空串 = 移回「全部」，与 Python 一致）
+    //   edit: folder_id=<fid> & folder_name=<name>（2.7.15 的 rename_favorite_folder）
     // 服务端响应是 ParseMsgReq2 的 {status, msg}：status=="ok" 才算成功。
-    // 注意：Python 版**没有**收藏夹重命名接口（FavoriteFoldView 的编辑态只有
-    // 「新增一行」与「删除」），因此这里也不提供 rename，避免造一个发出去必失败的请求。
+    // 重命名按 2.7.7 的旧判断曾被写成「上游没有」，2.7.15 已补上 type=edit。
     void FavoriteFolderAdd(const QString &name);
     void FavoriteFolderDelete(const QString &folderId);
     void FavoriteFolderMove(const QString &albumId, const QString &folderId);
+    void FavoriteFolderRename(const QString &folderId, const QString &name);
     // 回归/单测：把 /favorite 解密后的明文里的 folder_list 解析出来（不发网络请求）
     static QVector<JmFavoriteFolder> ParseFavoriteFoldersPayload(const QByteArray &plain);
 
@@ -315,6 +340,11 @@ public:
     static int PickMakeupDay(const QMap<int, bool> &record, int today);
     // 纯函数：把年月日拼成服务端要的 "YYYY-MM-DD"
     static QString MakeupDate(int year, int month, int day);
+    // 纯函数：重复打卡文案识别（Python JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS）。
+    // 简体/繁体/"已完成"等变体都算「今天已签到」，不能当失败。
+    static bool IsAlreadySignedMsg(const QString &msg);
+    // 纯函数：剥 UTF-8 BOM（Python 2.7.8 的 try_parse_json_object）。
+    static QByteArray StripBom(const QByteArray &plain);
     qint64 Uid() const { return uid_; }
     // 会话恢复：AVS 与 uid 一起落库，冷启动后打卡仍可用
     void SetUid(qint64 uid) { uid_ = uid; }
@@ -383,7 +413,7 @@ signals:
     // 签到信息：signedToday 为"今天已打卡"，dailyId 为服务端下发的签到活动 id
     void DailyReady(bool ok, bool signedToday, int dailyId, const QString &message,
                     const QString &error);
-    // 打卡结果：ok 表示签到成功；message 用服务端文案（"今天已经签到"也算失败文案）
+    // 打卡结果：ok 表示签到成功（重复打卡也算成功，文案由 message 带回）
     void SignReady(bool ok, const QString &message, const QString &error);
     // 补签结果（与当日签到分开，避免两条在飞的操作互相把对方的响应当成自己的）
     void SignAgainReady(bool ok, const QString &message, const QString &error);
@@ -408,11 +438,20 @@ private:
     void EnqueueFront(const Job &job);
     void Pump();
     // POST /favorite_folder 的公共实现：type 之外的业务字段由 form 给出。
-    void FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form);
+    void FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form,
+                          int retries = 1);
+    // retries：NetClient 的额外尝试次数（总尝试 1+retries）。非幂等写操作
+    // （收藏 toggle / 新建收藏夹 / 评论 / 购买 / 签到）必须传 0，避免超时重发
+    // 导致评论重复、收藏状态反转（Python 2.7.15 对 fetchPost 一律不重试）。
     void Request(const QString &path, const QVector<QPair<QString, QString>> &query,
                  const Handler &handler, bool post = false, const QByteArray &body = QByteArray(),
                  const QString &secret = QString(), qint64 maxBytes = 512 * 1024,
-                 bool withSession = true);
+                 bool withSession = true, int retries = 1);
+    void FetchAlbumAttempt(const QString &albumId, bool allowRedirect);
+    void FetchChapterAttempt(const QString &chapterId, int emptyRetries);
+    using ToggleDone = std::function<void(bool ok, const QString &msg, const QString &error)>;
+    void PostFavoriteToggle(const QString &aid, const QString &expectedType, bool rollback,
+                            const ToggleDone &done);
     void RotateDomain(const QString &why);
     QString Ts() const;
     QByteArray Unwrap(const NetResult &r, const QString &ts, QString *error,
@@ -426,7 +465,7 @@ private:
     QVector<Job> jobs_;
     bool pumping_ = false;
     Handler handler_;
-    QString appVersion_ = QStringLiteral("2.1.7");
+    QString appVersion_ = QString::fromLatin1(JmCrypto::kAppVersion);
     QString userName_;
     QByteArray avs_;
     // ---- 签到 ----

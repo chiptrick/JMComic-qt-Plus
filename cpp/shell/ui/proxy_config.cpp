@@ -24,16 +24,22 @@
 namespace {
 
 // 与 Python GlobalConfig 的 Url2List / PicUrlList / Cdn* / Proxy* 一致
+// 2026-12-14 以连通性重新校准（只改字面量，不动 Lines() 结构与
+// ResolveRoute 的判定顺序）：
+//   * API：cdngwc.net / cdngwc.club 实测超时，换成上游 2.7.15 新增的
+//     cdnutc.cc / cdnutc.me（/setting 实测 HTTP 200 + code 200）；
+//   * 图床：移除上游已下线的 jmapinodeudzn.net，补 jmdanjonproxy.vip
+//     （封面图实测 200 image/jpeg）。
 const char *kApiList[] = {
     "https://www.cdnhjk.net",
     "https://www.cdngwc.cc",
-    "https://www.cdngwc.net",
-    "https://www.cdngwc.club",
+    "https://www.cdnutc.cc",
+    "https://www.cdnutc.me",
 };
 const char *kImgList[] = {
     "https://cdn-msp.jmapiproxy1.cc",
     "https://cdn-msp.jmapiproxy3.cc",
-    "https://cdn-msp.jmapinodeudzn.net",
+    "https://cdn-msp.jmdanjonproxy.vip",
     "https://cdn-msp.jmdanjonproxy.xyz",
 };
 constexpr const char *kCdnApi = "https://www.cdngwc.cc";

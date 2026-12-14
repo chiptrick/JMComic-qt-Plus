@@ -47,6 +47,7 @@
 #include "core/vm_settings.h"
 #include "core/vm_update.h"
 #include "data_migrator.h"
+#include "jm_api.h"
 #include "proxy_config.h"
 #include "session.h"
 #include "single_instance.h"
@@ -281,6 +282,12 @@ int main(int argc, char *argv[])
     if (regressMode) {
         Regression::I().blockNetwork();
         qmlRegisterSingletonInstance("JmUi", 1, 0, "Regress", &Regression::I());
+    } else if (JmApi *api = AppContext::I().api()) {
+        // P0：QML 启动时拉一次 /setting，让服务端下发的 jm3_version 覆盖兜底
+        // 常量 kAppVersion（Python 2.7.8+ 初始化即拉取）。旧层只有 browse_page
+        // 调过，页面层迁移后这里一直是空档——tokenparam 永远停在兜底版本。
+        // 回归模式全程不触网，所以只在非回归启动时发。
+        api->FetchSetting();
     }
 
     RegisterSingletons();

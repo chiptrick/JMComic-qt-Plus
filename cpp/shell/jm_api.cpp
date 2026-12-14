@@ -201,14 +201,26 @@ JmApi::JmApi(NetClient *net, QObject *parent)
 
 QStringList JmApi::DefaultDomains()
 {
+    // 上游 2.7.15 的 DOMAIN_API_LIST：cdnutc.club / cdnutc.cc / cdngwc.net /
+    // cdngwc.club / cdnutc.me。2026-12-14 实测 cdngwc.net 不可达、
+    // cdngwc.club 抖动，故在「连通性优先」的前提下取 cdnhjk.net + 上游新增的
+    // cdnutc.cc / cdnutc.me 与 cdngwc.cc（顺序固定，便于日志复现）。
     return {QStringLiteral("www.cdnhjk.net"), QStringLiteral("www.cdngwc.cc"),
-            QStringLiteral("www.cdngwc.net"), QStringLiteral("www.cdngwc.club")};
+            QStringLiteral("www.cdnutc.cc"), QStringLiteral("www.cdnutc.me")};
 }
 
 QStringList JmApi::DefaultImageDomains()
 {
-    return {QStringLiteral("cdn-msp.jmapiproxy1.cc"), QStringLiteral("cdn-msp.jmapiproxy2.cc"),
-            QStringLiteral("cdn-msp2.jmapiproxy2.cc")};
+    // 上游 2.7.15 的 DOMAIN_IMAGE_LIST（8 条）。这里按上游列表给全，请求失败时
+    // RotateImageDomain() 会自然跳过不可用节点。
+    return {QStringLiteral("cdn-msp.jmdanjonproxy.vip"),
+            QStringLiteral("cdn-msp2.jmdanjonproxy.vip"),
+            QStringLiteral("cdn-msp.jmdanjonproxy.xyz"),
+            QStringLiteral("cdn-msp12.jmdanjonproxy.xyz"),
+            QStringLiteral("cdn-msp.jmapiproxy3.cc"),
+            QStringLiteral("cdn-msp2.jmapiproxy3.cc"),
+            QStringLiteral("cdn-msp.jmapiproxy1.cc"),
+            QStringLiteral("cdn-msp.jmapiproxy2.cc")};
 }
 
 void JmApi::SetDomains(const QStringList &domains)
@@ -334,9 +346,116 @@ bool JmApi::Idle() const
     return !pumping_ && jobs_.isEmpty() && net_ && !net_->IsBusy();
 }
 
+QString JmApi::NormalizeId(const QString &raw)
+{
+    // Python JmcomicText.parse_to_jm_id 的 C++ 等价实现。识别不出时返回
+    // trim 后的原串（旧行为），不抛异常——界面里粘贴的内容不该让整个请求崩掉。
+    const QString text = raw.trimmed();
+    if (text.isEmpty())
+        return text;
+
+    bool allDigits = true;
+    for (const QChar c : text) {
+        if (!c.isDigit()) {
+            allDigits = false;
+            break;
+        }
+    }
+    if (allDigits)
+        return text;
+
+    if (text.size() >= 3 && (text.at(0) == QLatin1Char('J') || text.at(0) == QLatin1Char('j'))
+        && (text.at(1) == QLatin1Char('M') || text.at(1) == QLatin1Char('m'))) {
+        const QString rest = text.mid(2).trimmed();
+        bool restDigits = !rest.isEmpty();
+        for (const QChar c : rest) {
+            if (!c.isDigit()) {
+                restDigits = false;
+                break;
+            }
+        }
+        if (restDigits)
+            return rest;
+    }
+
+    // https://xxx/photo/412038、https://xxx/photos/412038、/album/412038 ...
+    static const QRegularExpression mediaRe(
+        QStringLiteral("(?:photos?|albums?|chapters?)/(\\d+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto media = mediaRe.match(text);
+    if (media.hasMatch())
+        return media.captured(1);
+
+    // https://xxx/album/?id=412038
+    static const QRegularExpression idRe(QStringLiteral("[?&]id=(\\d+)"));
+    const auto id = idRe.match(text);
+    if (id.hasMatch())
+        return id.captured(1);
+
+    return text;
+}
+
+bool JmApi::AlbumNeedsRedirect(const QString &seriesId, const QString &albumId)
+{
+    const QString s = seriesId.trimmed();
+    return !s.isEmpty() && s != QLatin1String("0") && s != albumId.trimmed();
+}
+
+int JmApi::CompareVersions(const QString &v1, const QString &v2)
+{
+    auto parts = [](const QString &v) {
+        QVector<int> out;
+        const QStringList list = v.trimmed().split(QLatin1Char('.'), Qt::SkipEmptyParts);
+        out.reserve(list.size());
+        for (const QString &p : list) {
+            bool ok = false;
+            const int n = p.toInt(&ok);
+            out.append(ok ? n : 0);
+        }
+        return out;
+    };
+    QVector<int> a = parts(v1);
+    QVector<int> b = parts(v2);
+    const int len = qMax(a.size(), b.size());
+    while (a.size() < len)
+        a.append(0);
+    while (b.size() < len)
+        b.append(0);
+    for (int i = 0; i < len; ++i) {
+        if (a.at(i) != b.at(i))
+            return a.at(i) > b.at(i) ? 1 : -1;
+    }
+    return 0;
+}
+
+QByteArray JmApi::StripBom(const QByteArray &plain)
+{
+    // Python 2.7.8：try_parse_json_object 先 lstrip('\ufeff')。服务端偶发在明文
+    // 前面带 BOM，QJsonDocument::fromJson 会直接判「不是 JSON」，进而被当成
+    // 解密失败空转到重试耗尽。
+    if (plain.startsWith(QByteArrayLiteral("\xEF\xBB\xBF")))
+        return plain.mid(3);
+    return plain;
+}
+
+bool JmApi::IsAlreadySignedMsg(const QString &msg)
+{
+    // 与 Python JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS 逐条一致。
+    static const char *const keywords[] = {
+        "今天已經簽到過了", "今天已经签到过了", "已完成打卡", "今天已经签到",
+        "今日已完成",       "已簽到",         "簽到過",     "已完成",
+        "已签到",           "签到过",
+    };
+    for (const char *kw : keywords) {
+        if (msg.contains(QString::fromUtf8(kw)))
+            return true;
+    }
+    return false;
+}
+
 void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> &query,
                     const Handler &handler, bool post, const QByteArray &body,
-                    const QString &secret, qint64 maxBytes, bool withSession)
+                    const QString &secret, qint64 maxBytes, bool withSession, int retries)
 {
     const QString sec = secret.isEmpty() ? QString::fromLatin1(JmCrypto::kTokenSecret) : secret;
     // 域名轮换重发：每次尝试都重新取 ts（token 与 AES key 都绑 ts），
@@ -344,7 +463,8 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
     auto left = std::make_shared<int>(domains_.size());
     auto send = std::make_shared<std::function<void()>>();
 
-    *send = [this, path, query, post, body, sec, maxBytes, withSession, handler, left, send]() {
+    *send = [this, path, query, post, body, sec, maxBytes, withSession, retries, handler, left,
+             send]() {
         const QString ts = Ts();
         const QString apiHost = Domain();
         QUrl url(QStringLiteral("https://") + apiHost + path);
@@ -366,7 +486,9 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
         // 15s 总预算：弱网/黑洞代理下必须在 15s 内进入错误态并停掉 loading
         // 动效；单次 7.5s 仍覆盖正常 5s 级响应。
         req.timeoutMs = 15000;
-        req.retries = 1;
+        // 默认 1 次重试（弱网覆盖）；非幂等写操作由调用方传 0
+        // （Python 2.7.15：移动端 fetchPost 完全不重试）。
+        req.retries = qMax(0, retries);
         req.maxBytes = maxBytes;
         req.headers.insert(QStringLiteral("User-Agent"),
                            uaProvider_ ? uaProvider_() : QString::fromLatin1(kUserAgent));
@@ -469,10 +591,11 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
             *code = 0;
         return QByteArray();
     }
+    const QByteArray body = StripBom(r.body);
     if (r.httpError) {
         // 401 的正文就是原因（账号或密码错误 / 版本不合规 / 节点拦截……），直接把
         // 服务端的 errorMsg 摆出来，比只给一句 "http 401" 有用得多。
-        const QString reason = ExtractServerErrorMsg(r.body);
+        const QString reason = ExtractServerErrorMsg(body);
         if (error)
             *error = reason.isEmpty() ? QStringLiteral("http %1").arg(r.httpStatus)
                                       : QStringLiteral("http %1：%2").arg(r.httpStatus).arg(reason);
@@ -486,14 +609,14 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
     }
 
     QJsonParseError perr{};
-    QJsonDocument doc = QJsonDocument::fromJson(r.body, &perr);
+    QJsonDocument doc = QJsonDocument::fromJson(body, &perr);
     if (!doc.isObject() && perr.error != QJsonParseError::NoError) {
         // /setting 的真实响应会带前后杂字节（Python 版用 try_parse_json_object 兼容），
         // 这里退一步：取第一个 '{' 到最后一个 '}' 之间的片段再解一次。
-        const int start = r.body.indexOf('{');
-        const int end = r.body.lastIndexOf('}');
+        const int start = body.indexOf('{');
+        const int end = body.lastIndexOf('}');
         if (start >= 0 && end > start)
-            doc = QJsonDocument::fromJson(r.body.mid(start, end - start + 1), &perr);
+            doc = QJsonDocument::fromJson(body.mid(start, end - start + 1), &perr);
     }
     if (!doc.isObject()) {
         if (error)
@@ -523,7 +646,7 @@ QByteArray JmApi::Unwrap(const NetResult &r, const QString &ts, QString *error, 
             *error = QStringLiteral("decrypt failed");
         return QByteArray();
     }
-    return plain;
+    return StripBom(plain);
 }
 
 void JmApi::FetchSetting()
@@ -538,9 +661,19 @@ void JmApi::FetchSetting()
             }
             const QJsonObject o = QJsonDocument::fromJson(plain).object();
             const QString ver = JStr(o, "jm3_version");
-            if (!ver.isEmpty())
+            // 只跟进「比内置更新」的版本（Python 2.7.15 的
+            // FLAG_USE_VERSION_NEWER_IF_BEHIND）。/setting 的 jm3_version
+            // 实测可能是 "1" 这种非语义化值：无条件覆盖会让 tokenparam
+            // 第二段从 "2.1.15" 退化成 "1"，请求被服务端判版本不合规。
+            if (!ver.isEmpty() && CompareVersions(ver, appVersion_) > 0) {
+                emit Log(QStringLiteral("setting: app version %1 -> %2")
+                             .arg(appVersion_, ver));
                 appVersion_ = ver;
-            emit Log(QStringLiteral("setting ok, jm3_version=%1").arg(appVersion_));
+            } else if (!ver.isEmpty()) {
+                emit Log(QStringLiteral("setting: keep built-in %1 (jm3_version=%2)")
+                             .arg(appVersion_, ver));
+            }
+            emit Log(QStringLiteral("setting ok, appVersion=%1").arg(appVersion_));
             emit SettingReady(true, appVersion_, QString());
         });
     });
@@ -696,6 +829,10 @@ JmAlbum JmApi::ParseAlbumPayload(const QByteArray &plain, const QString &albumId
     album.price = JInt(o, "price");
     album.purchased = JBool(o, "purchased");
     album.favorite = JBool(o, "is_favorite");
+    // Python 2.7.15 起 JmAlbumDetail 带 liked / series_id；series_id 同时用于
+    // 「传入的是章节 ID」的重定向判定（0/空/自身 = 无需重定向）。
+    album.liked = JBool(o, "liked");
+    album.seriesId = JStr(o, "series_id");
     album.works = JStrList(o, "works");
     album.actors = JStrList(o, "actors");
 
@@ -726,31 +863,45 @@ JmAlbum JmApi::ParseAlbumPayload(const QByteArray &plain, const QString &albumId
     return album;
 }
 
-void JmApi::FetchAlbum(const QString &albumId)
+void JmApi::FetchAlbum(const QString &albumId, bool allowRedirect)
 {
-    Enqueue([this, albumId] {
-        Request(QStringLiteral("/album"), {{QStringLiteral("id"), albumId}},
-                [this, albumId](const NetResult &r, const QString &ts) {
-                    QString err;
-                    const QByteArray plain = Unwrap(r, ts, &err);
-                    if (plain.isEmpty()) {
-                        // 失败也带上 album id：外壳据此丢弃"切作品后才到"的错误，
-                        // 否则会给当前作品弹一条别人的失败提示。
-                        JmAlbum failed;
-                        failed.id = albumId;
-                        emit AlbumReady(false, failed, err);
-                        return;
-                    }
-                    const JmAlbum album = ParseAlbumPayload(plain, albumId, ImageDomain());
-                    emit Log(QStringLiteral("album %1 '%2' chapters=%3 first=%4 photos=%5")
-                                 .arg(album.id, album.name)
-                                 .arg(album.chapters.size())
-                                 .arg(album.chapters.isEmpty() ? QStringLiteral("-")
-                                                               : album.chapters.first().id)
-                                 .arg(album.totalPhotos));
-                    emit AlbumReady(true, album, QString());
-                });
-    });
+    const QString aid = NormalizeId(albumId);
+    Enqueue([this, aid, allowRedirect] { FetchAlbumAttempt(aid, allowRedirect); });
+}
+
+void JmApi::FetchAlbumAttempt(const QString &albumId, bool allowRedirect)
+{
+    Request(QStringLiteral("/album"), {{QStringLiteral("id"), albumId}},
+            [this, albumId, allowRedirect](const NetResult &r, const QString &ts) {
+                QString err;
+                const QByteArray plain = Unwrap(r, ts, &err);
+                if (plain.isEmpty()) {
+                    // 失败也带上 album id：外壳据此丢弃"切作品后才到"的错误，
+                    // 否则会给当前作品弹一条别人的失败提示。
+                    JmAlbum failed;
+                    failed.id = albumId;
+                    emit AlbumReady(false, failed, err);
+                    return;
+                }
+                const JmAlbum album = ParseAlbumPayload(plain, albumId, ImageDomain());
+                // 传入章节 ID 时自动重定向到父本子（Python 2.7.10 get_album_detail
+                // 的 allow_redirect）。重定向后不再二次重定向，防环。
+                const QString series = album.seriesId.trimmed();
+                if (allowRedirect && AlbumNeedsRedirect(series, album.id)
+                    && AlbumNeedsRedirect(series, albumId)) {
+                    emit Log(QStringLiteral("album %1 is a chapter id, redirect -> %2")
+                                 .arg(albumId, series));
+                    FetchAlbumAttempt(series, false);
+                    return;
+                }
+                emit Log(QStringLiteral("album %1 '%2' chapters=%3 first=%4 photos=%5")
+                             .arg(album.id, album.name)
+                             .arg(album.chapters.size())
+                             .arg(album.chapters.isEmpty() ? QStringLiteral("-")
+                                                           : album.chapters.first().id)
+                             .arg(album.totalPhotos));
+                emit AlbumReady(true, album, QString());
+            });
 }
 
 JmChapterDetail JmApi::ParseChapterPayload(const QByteArray &plain, const QString &chapterId,
@@ -776,63 +927,79 @@ JmChapterDetail JmApi::ParseChapterPayload(const QByteArray &plain, const QStrin
 
 void JmApi::FetchChapter(const QString &chapterId)
 {
-    Enqueue([this, chapterId] {
-        Request(QStringLiteral("/chapter"), {{QStringLiteral("id"), chapterId}},
-                [this, chapterId](const NetResult &r, const QString &ts) {
-                    QString err;
-                    const QByteArray plain = Unwrap(r, ts, &err);
-                    if (plain.isEmpty()) {
-                        // 失败也带 chapter id：PageLoader 靠它丢弃"切章后才到"的旧错误，
-                        // 否则旧章的失败会把正在加载的新章直接判死。
-                        JmChapterDetail failed;
-                        failed.id = chapterId;
-                        emit ChapterReady(false, failed, err);
-                        return;
-                    }
-                    JmChapterDetail ch = ParseChapterPayload(plain, chapterId, ImageDomain());
-                    if (ch.images.isEmpty()) {
-                        // 空 images 是有效响应的"无内容"形态（下架/需购买），
-                        // 必须显式失败，不能当成 0 页成功往上抛。
-                        emit Log(QStringLiteral("chapter %1 has no images (siblings=%2)")
-                                     .arg(ch.id)
-                                     .arg(ch.siblings.size()));
-                        emit ChapterReady(false, ch, QStringLiteral("该章节没有可读页面"));
-                        return;
-                    }
-                    emit Log(QStringLiteral("chapter %1 pages=%2 siblings=%3")
-                                 .arg(ch.id)
-                                 .arg(ch.images.size())
-                                 .arg(ch.siblings.size()));
+    const QString cid = NormalizeId(chapterId);
+    Enqueue([this, cid] { FetchChapterAttempt(cid, 1); });
+}
 
-                    // 接着取 scramble_id：拿不到就按 220980 兜底（jmcomic 的默认行为），
-                    // 但必须把"兜底"写进日志，否则图错位时无从判断。
-                    Request(QStringLiteral("/chapter_view_template"),
-                            {{QStringLiteral("id"), ch.id},
-                             {QStringLiteral("mode"), QStringLiteral("vertical")},
-                             {QStringLiteral("page"), QStringLiteral("0")},
-                             {QStringLiteral("app_img_shunt"), QStringLiteral("1")},
-                             {QStringLiteral("express"), QStringLiteral("off")},
-                             {QStringLiteral("v"), Ts()}},
-                            [this, ch](const NetResult &r2, const QString &) mutable {
-                                QString scramble = QStringLiteral("220980");
-                                const QString text = QString::fromUtf8(r2.body);
-                                const QRegularExpression re(
-                                    QStringLiteral("var\\s+scramble_id\\s*=\\s*(\\d+)"));
-                                const auto m = re.match(text);
-                                if (m.hasMatch()) {
-                                    scramble = m.captured(1);
-                                } else {
-                                    emit Log(QStringLiteral("scramble missing for %1 (%2); fallback 220980")
-                                                 .arg(ch.id,
-                                                      r2.ok ? QStringLiteral("no match")
-                                                            : r2.errorCode));
-                                }
-                                ch.scrambleId = scramble;
-                                emit ChapterReady(true, ch, QString());
-                            },
-                            false, QByteArray(), QString::fromLatin1(JmCrypto::kTokenSecretView));
-                });
-    });
+void JmApi::FetchChapterAttempt(const QString &chapterId, int emptyRetries)
+{
+    Request(QStringLiteral("/chapter"), {{QStringLiteral("id"), chapterId}},
+            [this, chapterId, emptyRetries](const NetResult &r, const QString &ts) {
+                QString err;
+                const QByteArray plain = Unwrap(r, ts, &err);
+                if (plain.isEmpty()) {
+                    // 失败也带 chapter id：PageLoader 靠它丢弃"切章后才到"的旧错误，
+                    // 否则旧章的失败会把正在加载的新章直接判死。
+                    JmChapterDetail failed;
+                    failed.id = chapterId;
+                    emit ChapterReady(false, failed, err);
+                    return;
+                }
+                JmChapterDetail ch = ParseChapterPayload(plain, chapterId, ImageDomain());
+                if (ch.images.isEmpty()) {
+                    // 上游 2.7.13：name 存在但 images 为空时自动切 API 域名重试
+                    // （偶发空列表是边缘节点的脏响应，不是"本章真的没页"）。
+                    if (emptyRetries > 0) {
+                        const QString before = Domain();
+                        RotateDomain(QStringLiteral("chapter empty images"));
+                        if (Domain() != before) {
+                            emit Log(QStringLiteral("chapter %1 empty on %2, retry on %3")
+                                         .arg(chapterId, before, Domain()));
+                            FetchChapterAttempt(chapterId, emptyRetries - 1);
+                            return;
+                        }
+                    }
+                    // 换过域名仍为空：是有效响应的"无内容"形态（下架/需购买），
+                    // 必须显式失败，不能当成 0 页成功往上抛。
+                    emit Log(QStringLiteral("chapter %1 has no images (siblings=%2)")
+                                 .arg(ch.id)
+                                 .arg(ch.siblings.size()));
+                    emit ChapterReady(false, ch, QStringLiteral("该章节没有可读页面"));
+                    return;
+                }
+                emit Log(QStringLiteral("chapter %1 pages=%2 siblings=%3")
+                             .arg(ch.id)
+                             .arg(ch.images.size())
+                             .arg(ch.siblings.size()));
+
+                // 接着取 scramble_id：拿不到就按 220980 兜底（jmcomic 的默认行为），
+                // 但必须把"兜底"写进日志，否则图错位时无从判断。
+                Request(QStringLiteral("/chapter_view_template"),
+                        {{QStringLiteral("id"), ch.id},
+                         {QStringLiteral("mode"), QStringLiteral("vertical")},
+                         {QStringLiteral("page"), QStringLiteral("0")},
+                         {QStringLiteral("app_img_shunt"), QStringLiteral("1")},
+                         {QStringLiteral("express"), QStringLiteral("off")},
+                         {QStringLiteral("v"), Ts()}},
+                        [this, ch](const NetResult &r2, const QString &) mutable {
+                            QString scramble = QStringLiteral("220980");
+                            const QString text = QString::fromUtf8(r2.body);
+                            const QRegularExpression re(
+                                QStringLiteral("var\\s+scramble_id\\s*=\\s*(\\d+)"));
+                            const auto m = re.match(text);
+                            if (m.hasMatch()) {
+                                scramble = m.captured(1);
+                            } else {
+                                emit Log(QStringLiteral("scramble missing for %1 (%2); fallback 220980")
+                                             .arg(ch.id,
+                                                  r2.ok ? QStringLiteral("no match")
+                                                        : r2.errorCode));
+                            }
+                            ch.scrambleId = scramble;
+                            emit ChapterReady(true, ch, QString());
+                        },
+                        false, QByteArray(), QString::fromLatin1(JmCrypto::kTokenSecretView));
+            });
 }
 
 JmUserInfo JmApi::ParseLoginPayload(const QByteArray &plain)
@@ -960,7 +1127,8 @@ void JmApi::SignDaily()
         return;
     }
     if (signedToday_) {
-        emit SignReady(false, QStringLiteral("今天已经签到"), QString());
+        // 重复打卡不是错误（Python 2.7.15 的 CODE_ALREADY_CHECKED_IN）。
+        emit SignReady(true, QStringLiteral("今天已经签到"), QString());
         return;
     }
     if (dailyId_ == 0) {
@@ -989,12 +1157,31 @@ void JmApi::SignDaily()
                     }
                     const QJsonObject o = QJsonDocument::fromJson(plain).object();
                     const QString msg = JStr(o, "msg");
-                    signedToday_ = true;
-                    emit Log(QStringLiteral("sign ok msg=%1").arg(msg));
-                    emit SignReady(true, msg.isEmpty() ? QStringLiteral("打卡成功") : msg,
-                                   QString());
+                    const QString status = JStr(o, "status");
+                    // 简体/繁体/「已完成」等重复打卡文案都算「今天已签到」，
+                    // 不能当失败（Python DAILY_ALREADY_CHECKED_IN_KEYWORDS）。
+                    if (IsAlreadySignedMsg(msg)) {
+                        signedToday_ = true;
+                        emit Log(QStringLiteral("sign already done msg=%1").arg(msg));
+                        emit SignReady(true, msg, QString());
+                        return;
+                    }
+                    // 成功判据与 Python daily_checkin 一致：Jcoin / EXP / status=ok / 成功。
+                    if (msg.contains(QLatin1String("Jcoin")) || msg.contains(QLatin1String("EXP"))
+                        || msg.contains(QStringLiteral("成功"))
+                        || status == QLatin1String("ok") || msg.isEmpty()) {
+                        signedToday_ = true;
+                        emit Log(QStringLiteral("sign ok msg=%1").arg(msg));
+                        emit SignReady(true, msg.isEmpty() ? QStringLiteral("打卡成功") : msg,
+                                       QString());
+                        return;
+                    }
+                    emit Log(QStringLiteral("sign fail msg=%1").arg(msg));
+                    emit SignReady(false, msg, msg);
                 },
-                true, form.toString(QUrl::FullyEncoded).toLatin1());
+                // /daily_chk 是非幂等写操作：超时重发可能重复打卡（P0）。
+                true, form.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024, true,
+                0);
     });
 }
 
@@ -1066,13 +1253,15 @@ void JmApi::SignDailyAgain(const QString &date)
                     emit SignAgainReady(true, msg.isEmpty() ? QStringLiteral("补签成功") : msg,
                                         QString());
                 },
-                true, form.toString(QUrl::FullyEncoded).toLatin1());
+                true, form.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024, true,
+                0);
     });
 }
 
 void JmApi::BuyAlbum(const QString &albumId)
 {
-    if (albumId.trimmed().isEmpty()) {
+    const QString aid = NormalizeId(albumId);
+    if (aid.isEmpty()) {
         emit BuyReady(false, QString(), QStringLiteral("作品 id 为空"));
         return;
     }
@@ -1080,9 +1269,9 @@ void JmApi::BuyAlbum(const QString &albumId)
         emit BuyReady(false, QString(), QStringLiteral("未登录"));
         return;
     }
-    EnqueueFront([this, albumId] {
+    EnqueueFront([this, aid] {
         QUrlQuery form;
-        form.addQueryItem(QStringLiteral("id"), albumId);
+        form.addQueryItem(QStringLiteral("id"), aid);
         Request(QStringLiteral("/coin_buy_comics"), {},
                 [this](const NetResult &r, const QString &ts) {
                     QString err;
@@ -1098,7 +1287,9 @@ void JmApi::BuyAlbum(const QString &albumId)
                     emit BuyReady(true, msg.isEmpty() ? QStringLiteral("购买成功") : msg,
                                   QString());
                 },
-                true, form.toString(QUrl::FullyEncoded).toLatin1());
+                // 购买不可重试：重复扣币比"让用户再点一次"糟得多（P0）。
+                true, form.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024, true,
+                0);
     });
 }
 
@@ -1169,14 +1360,15 @@ QVector<JmFavoriteFolder> JmApi::ParseFavoriteFoldersPayload(const QByteArray &p
     return out;
 }
 
-void JmApi::FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form)
+void JmApi::FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form,
+                              int retries)
 {
     if (avs_.isEmpty()) {
         emit FavoriteFolderOpReady(false, QString(), QStringLiteral("未登录"));
         return;
     }
     // 用户正在等结果：与发评论一样插队，别排在首页拉取后面。
-    EnqueueFront([this, type, form] {
+    EnqueueFront([this, type, form, retries] {
         QUrlQuery q;
         for (const auto &kv : form)
             q.addQueryItem(kv.first, kv.second);
@@ -1212,7 +1404,8 @@ void JmApi::FavoriteFolderOp(const QString &type, const QVector<QPair<QString, Q
                         e = msg.isEmpty() ? QStringLiteral("服务端未返回结果") : msg;
                     emit FavoriteFolderOpReady(false, msg, e);
                 },
-                true, q.toString(QUrl::FullyEncoded).toLatin1());
+                true, q.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024, true,
+                retries);
     });
 }
 
@@ -1223,7 +1416,9 @@ void JmApi::FavoriteFolderAdd(const QString &name)
         emit FavoriteFolderOpReady(false, QString(), QStringLiteral("收藏夹名称不能为空"));
         return;
     }
-    FavoriteFolderOp(QStringLiteral("add"), {{QStringLiteral("folder_name"), n}});
+    // 新建收藏夹不可重试：超时重发会在服务端多建一个同名夹（Python 2.7.15
+    // 对 create_favorite_folder 显式传 retry_times=0）。
+    FavoriteFolderOp(QStringLiteral("add"), {{QStringLiteral("folder_name"), n}}, 0);
 }
 
 void JmApi::FavoriteFolderDelete(const QString &folderId)
@@ -1238,7 +1433,7 @@ void JmApi::FavoriteFolderDelete(const QString &folderId)
 
 void JmApi::FavoriteFolderMove(const QString &albumId, const QString &folderId)
 {
-    const QString aid = albumId.trimmed();
+    const QString aid = NormalizeId(albumId);
     if (aid.isEmpty()) {
         emit FavoriteFolderOpReady(false, QString(), QStringLiteral("缺少作品 ID"));
         return;
@@ -1250,33 +1445,161 @@ void JmApi::FavoriteFolderMove(const QString &albumId, const QString &folderId)
                       {QStringLiteral("aid"), aid}});
 }
 
-void JmApi::FavoriteAdd(const QString &albumId)
+void JmApi::FavoriteFolderRename(const QString &folderId, const QString &name)
 {
+    const QString fid = folderId.trimmed();
+    const QString n = name.trimmed();
+    if (fid.isEmpty()) {
+        emit FavoriteFolderOpReady(false, QString(), QStringLiteral("缺少收藏夹 ID"));
+        return;
+    }
+    if (n.isEmpty()) {
+        emit FavoriteFolderOpReady(false, QString(), QStringLiteral("收藏夹名称不能为空"));
+        return;
+    }
+    // Python 2.7.15 rename_favorite_folder：type=edit + folder_id + folder_name。
+    // 重命名到同一个名字是幂等的，保留默认重试（与上游一致）。
+    FavoriteFolderOp(QStringLiteral("edit"),
+                     {{QStringLiteral("folder_id"), fid},
+                      {QStringLiteral("folder_name"), n}});
+}
+
+void JmApi::PostFavoriteToggle(const QString &aid, const QString &expectedType, bool rollback,
+                               const ToggleDone &done)
+{
+    QUrlQuery form;
+    form.addQueryItem(QStringLiteral("aid"), aid);
+    Request(QStringLiteral("/favorite"), {},
+            [this, aid, expectedType, rollback, done](const NetResult &r, const QString &ts) {
+                QString err;
+                int code = -1;
+                const QByteArray plain = Unwrap(r, ts, &err, &code);
+                if (plain.isEmpty()) {
+                    if (code == 401) {
+                        avs_.clear();
+                        uid_ = 0;
+                        emit Log(QStringLiteral("favorite toggle auth expired (code 401)"));
+                        emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
+                    }
+                    done(false, QString(), err);
+                    return;
+                }
+                // 移动端 POST /favorite 是 Toggle：响应 data 为
+                // {"status":"ok","msg":"...","type":"add"|"remove"}。
+                const QJsonObject o = QJsonDocument::fromJson(plain).object();
+                const QString status = JStr(o, "status");
+                const QString msg = JStr(o, "msg");
+                const QString type = JStr(o, "type");
+                emit Log(QStringLiteral("favorite toggle %1 status=%2 type=%3 msg=%4")
+                             .arg(aid, status, type, msg));
+                if (!status.isEmpty() && status != QLatin1String("ok")) {
+                    done(false, msg,
+                         msg.isEmpty() ? QStringLiteral("服务端未返回成功") : msg);
+                    return;
+                }
+                // 没给 expectedType / type（老服务端）时按成功处理，保持兼容。
+                if (expectedType.isEmpty() || type.isEmpty() || type == expectedType) {
+                    done(true, msg, QString());
+                    return;
+                }
+                // 状态不匹配：服务端已经翻转了收藏状态。按 2.7.15 的
+                // rollback_when_mismatch 再发一次把它还原，避免"点收藏反而取消"。
+                if (!rollback || (type != QLatin1String("add") && type != QLatin1String("remove"))) {
+                    done(false, msg,
+                         QStringLiteral("收藏状态与预期不一致（期望 %1，实际 %2）")
+                             .arg(expectedType, type));
+                    return;
+                }
+                const QString want = (type == QLatin1String("add")) ? QStringLiteral("remove")
+                                                                   : QStringLiteral("add");
+                emit Log(QStringLiteral("favorite mismatch (want %1, got %2), rollback -> %3")
+                             .arg(expectedType, type, want));
+                PostFavoriteToggle(
+                    aid, want, false,
+                    [done, expectedType, type, msg](bool ok, const QString &msg2,
+                                                    const QString &err2) {
+                        Q_UNUSED(msg2);
+                        if (!ok) {
+                            done(false, msg,
+                                 QStringLiteral("收藏状态与预期不一致（期望 %1，实际 %2），"
+                                                "自动回滚失败：%3")
+                                     .arg(expectedType, type, err2));
+                            return;
+                        }
+                        done(false, msg,
+                             QStringLiteral("收藏状态与预期不一致（期望 %1，实际 %2），已自动回滚")
+                                 .arg(expectedType, type));
+                    });
+            },
+            // 收藏 toggle 不可重试：重发会把状态二次翻转（P0）。
+            true, form.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024, true, 0);
+}
+
+void JmApi::FavoriteAdd(const QString &albumId, const QString &folderId,
+                        const QString &expectedType, bool rollbackWhenMismatch)
+{
+    const QString aid = NormalizeId(albumId);
+    if (aid.isEmpty()) {
+        emit FavoriteAddReady(false, albumId, QStringLiteral("作品 id 为空"));
+        return;
+    }
     if (avs_.isEmpty()) {
         emit FavoriteAddReady(false, albumId, QStringLiteral("未登录"));
         return;
     }
-    Enqueue([this, albumId] {
-        QUrlQuery form;
-        form.addQueryItem(QStringLiteral("aid"), albumId);
-        Request(QStringLiteral("/favorite"), {}, [this, albumId](const NetResult &r, const QString &ts) {
-            QString err;
-            int code = -1;
-            const QByteArray plain = Unwrap(r, ts, &err, &code);
-            if (plain.isEmpty()) {
-                if (code == 401) {
-                    avs_.clear();
-                    uid_ = 0;
-                    emit Log(QStringLiteral("favorite add auth expired (code 401)"));
-                    emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
+    const QString fid = folderId.trimmed();
+    const QString expected = expectedType.trimmed();
+    // 用户正在等结果：插队（与登录/收藏夹写操作一致）。
+    EnqueueFront([this, albumId, aid, fid, expected, rollbackWhenMismatch] {
+        PostFavoriteToggle(
+            aid, expected, rollbackWhenMismatch,
+            [this, albumId, aid, fid](bool ok, const QString &msg, const QString &err) {
+                if (!ok) {
+                    emit FavoriteAddReady(false, albumId, err.isEmpty() ? msg : err);
+                    return;
                 }
-                emit FavoriteAddReady(false, albumId, err);
-                return;
-            }
-            emit Log(QStringLiteral("favorite add %1: %2")
-                         .arg(albumId, QString::fromUtf8(plain.left(120))));
-            emit FavoriteAddReady(true, albumId, QString());
-        }, true, form.toString(QUrl::FullyEncoded).toLatin1());
+                if (fid.isEmpty() || fid == QLatin1String("0")) {
+                    emit FavoriteAddReady(true, albumId, QString());
+                    return;
+                }
+                // 第二步：移入指定收藏夹（Python add_favorite_album 的 folder_id 分支）。
+                // 目标 FID 必须是已存在的真实收藏夹；失败时作品仍在默认收藏里。
+                QUrlQuery q;
+                q.addQueryItem(QStringLiteral("folder_id"), fid);
+                q.addQueryItem(QStringLiteral("aid"), aid);
+                q.addQueryItem(QStringLiteral("type"), QStringLiteral("move"));
+                Request(QStringLiteral("/favorite_folder"), {},
+                        [this, albumId](const NetResult &r, const QString &ts) {
+                            QString e;
+                            int code = -1;
+                            const QByteArray plain = Unwrap(r, ts, &e, &code);
+                            if (plain.isEmpty()) {
+                                if (code == 401) {
+                                    avs_.clear();
+                                    uid_ = 0;
+                                    emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
+                                }
+                                emit FavoriteAddReady(
+                                    false, albumId,
+                                    QStringLiteral("已加入收藏，但移入收藏夹失败：%1").arg(e));
+                                return;
+                            }
+                            const QJsonObject o = QJsonDocument::fromJson(plain).object();
+                            if (JStr(o, "status") == QLatin1String("ok")) {
+                                emit FavoriteAddReady(true, albumId, QString());
+                                return;
+                            }
+                            QString em = JStr(o, "errorMsg");
+                            if (em.isEmpty())
+                                em = JStr(o, "msg");
+                            emit FavoriteAddReady(
+                                false, albumId,
+                                QStringLiteral("已加入收藏，但移入收藏夹失败：%1")
+                                    .arg(em.isEmpty() ? QStringLiteral("服务端未返回结果") : em));
+                        },
+                        true, q.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024,
+                        true, 0);
+            });
     });
 }
 
@@ -1626,7 +1949,7 @@ void JmApi::FetchCategoryFilter(const QString &slug, int page, const QString &or
 void JmApi::FetchComments(const QString &albumId, int page)
 {
     // 公开接口（未登录也能看评论）：不需要 401 收口，但发送评论需要登录。
-    const QString aid = albumId.trimmed();
+    const QString aid = NormalizeId(albumId);
     if (aid.isEmpty()) {
         emit CommentsReady(false, {}, 0, page, aid, QStringLiteral("缺少作品 ID"));
         return;
@@ -1697,7 +2020,7 @@ void JmApi::SendComment(const QString &albumId, const QString &text, const QStri
         emit CommentSendReady(false, QString(), QStringLiteral("未登录"));
         return;
     }
-    const QString aid = albumId.trimmed();
+    const QString aid = NormalizeId(albumId);
     const QString body = text.trimmed();
     if (aid.isEmpty() || body.isEmpty()) {
         emit CommentSendReady(false, QString(), QStringLiteral("作品或内容为空"));
@@ -1733,6 +2056,8 @@ void JmApi::SendComment(const QString &albumId, const QString &text, const QStri
             }
             emit CommentSendReady(false, QString(),
                                   errMsg.isEmpty() ? QStringLiteral("服务端未返回结果") : errMsg);
-        }, true, form.toString(QUrl::FullyEncoded).toLatin1());
+        },
+        // 评论不可重试：超时重发会变成两条一样的评论（P0）。
+        true, form.toString(QUrl::FullyEncoded).toLatin1(), QString(), 512 * 1024, true, 0);
     });
 }

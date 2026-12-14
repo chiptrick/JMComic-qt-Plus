@@ -97,6 +97,7 @@ Item {
     TestDownloadsActions { id: suiteDownloadsActions }
     TestDetailExtras { id: suiteDetailExtras }
     TestBackKey { id: suiteBackKey }
+    TestApiParityUi { id: suiteApiParityUi }
 
     Connections {
         target: Proxy
@@ -313,9 +314,11 @@ Item {
             suiteDetailExtras.build(root)
         else if (id === "back-key")
             suiteBackKey.build(root)
+        else if (id === "api-parity-ui")
+            suiteApiParityUi.build(root)
         else
             Regress.check(false, "未知回归套件 " + id,
-                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / detail-chapters / popup-wheel / login-request / reader-help / proxy-type / hide-words / settings-new / downloads-actions / detail-extras / back-key",
+                          "reader-autoscroll / reader-zoom / reader-fullscreen / reader-gif / detail-chapters / popup-wheel / login-request / reader-help / proxy-type / hide-words / settings-new / downloads-actions / detail-extras / back-key / api-parity-ui",
                           id)
     }
 

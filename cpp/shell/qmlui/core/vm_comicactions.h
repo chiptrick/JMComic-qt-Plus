@@ -15,7 +15,9 @@ class ComicActions : public QObject
 public:
     static ComicActions &I();
 
-    Q_INVOKABLE void addFavorite(const QString &albumId);
+    // folderId 非空且不等于 "0"：收藏成功后移入指定收藏夹
+    Q_INVOKABLE void addFavorite(const QString &albumId,
+                                 const QString &folderId = QString());
 
 signals:
     void toast(QString text, QString tone);

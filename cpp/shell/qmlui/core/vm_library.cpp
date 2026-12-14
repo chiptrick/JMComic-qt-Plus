@@ -181,6 +181,8 @@ void LibraryVm::Wire()
                         text = QStringLiteral("收藏夹已创建");
                     else if (op == QLatin1String("del"))
                         text = QStringLiteral("收藏夹已删除");
+                    else if (op == QLatin1String("edit"))
+                        text = QStringLiteral("收藏夹已重命名");
                     else
                         text = QStringLiteral("已移动");
                 }
@@ -328,6 +330,24 @@ bool LibraryVm::deleteFolder(const QString &folderId)
     if (fid == folderId_)
         folderId_ = QStringLiteral("0");
     AppContext::I().api()->FavoriteFolderDelete(fid);
+    return true;
+}
+
+bool LibraryVm::renameFolder(const QString &folderId, const QString &name)
+{
+    const QString fid = folderId.trimmed();
+    const QString n = name.trimmed();
+    if (fid.isEmpty()) {
+        emit toast(QStringLiteral("缺少收藏夹"), QStringLiteral("danger"));
+        return false;
+    }
+    if (n.isEmpty()) {
+        emit toast(QStringLiteral("收藏夹名称不能为空"), QStringLiteral("danger"));
+        return false;
+    }
+    if (!BeginFolderOp(QStringLiteral("edit")))
+        return false;
+    AppContext::I().api()->FavoriteFolderRename(fid, n);
     return true;
 }
 

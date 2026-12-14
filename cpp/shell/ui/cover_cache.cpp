@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "../jm_crypto.h"
 #include "../jm_webp.h"
 #include "cache_path.h"
 #include "cover_art.h"
@@ -290,6 +291,10 @@ void CoverCache::StartRequest(const Pending &p)
         hr.headers.insert(QStringLiteral("Referer"), QStringLiteral("https://www.cdnhjk.net/"));
         hr.headers.insert(QStringLiteral("Accept"),
                           QStringLiteral("image/avif,image/webp,image/*,*/*;q=0.8"));
+        // 移动端图床识别头（Python APP_HEADERS_IMAGE）：缺了 X-Requested-With /
+        // Accept-Language 时并发下载更容易被边缘节点断连。
+        for (const auto &h : JmCrypto::ImageHeaders())
+            hr.headers.insert(QString::fromLatin1(h.first), QString::fromLatin1(h.second));
         hr.timeoutMs = 15000;
         hr.maxBytes = 8 * 1024 * 1024;
         nodeHttp_->Send(hr, [this, p](const NodeHttpResponse &r) {
@@ -309,6 +314,8 @@ void CoverCache::StartRequest(const Pending &p)
     // 不少图床会校验 Referer；缺了照样 200，但并发时更容易被断连。
     req.setRawHeader("Referer", "https://www.cdnhjk.net/");
     req.setRawHeader("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
+    for (const auto &h : JmCrypto::ImageHeaders())
+        req.setRawHeader(h.first, h.second);
 
     QNetworkReply *reply = nam_->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, p] {

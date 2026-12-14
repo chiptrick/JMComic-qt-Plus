@@ -13,8 +13,8 @@
 //   * 新建收藏夹  POST /favorite_folder  type=add   folder_name
 //   * 删除收藏夹  POST /favorite_folder  type=del   folder_id
 //   * 移动作品    POST /favorite_folder  type=move  folder_id + aid
-// 明确未接入：**重命名收藏夹** —— Python 版 src/server/req.py 没有对应请求
-// （FavoriteFoldView 的编辑态只有「新增一行」与「删除」），因此界面上不提供重命名。
+//   * 重命名      POST /favorite_folder  type=edit  folder_id + folder_name
+//     （上游 2.7.15 的 rename_favorite_folder；2.7.7 时代确实没有）
 #pragma once
 
 #include <QObject>
@@ -115,6 +115,8 @@ public:
     Q_INVOKABLE void selectFolder(const QString &folderId);
     Q_INVOKABLE bool createFolder(const QString &name);
     Q_INVOKABLE bool deleteFolder(const QString &folderId);
+    // 收藏夹重命名（POST /favorite_folder type=edit；上游 2.7.15 rename_favorite_folder）
+    Q_INVOKABLE bool renameFolder(const QString &folderId, const QString &name);
     // folderId 传空串 = 移回「全部」（与 Python FavoriteFoldView 的语义一致）
     Q_INVOKABLE bool moveToFolder(const QString &albumId, const QString &folderId);
 

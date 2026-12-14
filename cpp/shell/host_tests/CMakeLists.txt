@@ -124,6 +124,43 @@ target_include_directories(host_test_jm_api PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
 target_link_libraries(host_test_jm_api PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
 
+# P0/P1/P2 协议对齐：纯函数断言 + 死端口重试预算 + 可选 --live 真网。
+add_executable(host_test_api_parity
+    host_test_api_parity.cpp
+    ../jm_api.cpp
+    ../jm_api.h
+    ../jm_crypto.cpp
+    ../jm_crypto.h
+    ../net_client.cpp
+    ../net_client.h
+    ../net_backend.cpp
+    ../net_backend.h
+    ../doh_client.cpp
+    ../doh_client.h
+    ../node_http.cpp
+    ../node_http.h
+    ../quic/quic_http.cpp
+    ../quic/quic_http.h
+    ../tls/openssl_tls.cpp
+    ../tls/tls_channel.h
+    ../ui/proxy_config.cpp
+    ../ui/config_lock.cpp
+    ../ui/config_lock.h
+    ../ui/proxy_config.h
+    ../ui/region_code.cpp
+    ../ui/region_code.h
+    ../ui/data_migrator.cpp
+    ../ui/data_migrator.h
+    ../ui/session.cpp
+    ../ui/session.h
+    ../ui/app_paths.cpp
+    ../ui/app_paths.h
+)
+target_include_directories(host_test_api_parity PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ui)
+target_link_libraries(host_test_api_parity PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+
 # ---- 内嵌 libwebp（Qt 6.12 不带 qwebp 插件，JM 图片全是 webp） ----
 set(JM_WEBP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/libwebp)
 file(GLOB JM_WEBP_SOURCES

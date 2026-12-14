@@ -6,7 +6,7 @@
 //   * 只需要 AES-256-ECB **解密**（服务端加密、客户端解），代码量可控（本文件 ~200 行），
 //     且能被 host_tests/test_jm_crypto 直接拿 openssl 生成的向量逐条钉住。
 //
-// 常量来源：hect0x7/JMComic-Crawler-Python 2.7.7
+// 常量来源：hect0x7/JMComic-Crawler-Python 2.7.15（2026-12-11）
 //   jmcomic/jm_config.py   JmMagicConstants.APP_TOKEN_SECRET / APP_DATA_SECRET / APP_VERSION
 //   jmcomic/jm_toolkit.py  JmCryptoTool.token_and_tokenparam / decode_resp_data
 //   jmcomic/jm_toolkit.py  JmApiAdaptTool（album/photo 字段）
@@ -15,11 +15,14 @@
 
 #include <QByteArray>
 #include <QImage>
+#include <QPair>
+#include <QVector>
 #include <QString>
 
 namespace JmCrypto {
 
-// JM 移动端常量（2.7.7）。APP_VERSION 会被 /setting 返回的 jm3_version 覆盖。
+// JM 移动端常量（2.7.15）。APP_VERSION 会被 /setting 返回的 jm3_version 覆盖
+// （QML 页面层启动时调用一次 JmApi::FetchSetting()，见 qmlui/main.cpp）。
 constexpr const char *kTokenSecret = "185Hcomic3PAPP7R";       // 普通接口
 constexpr const char *kTokenSecretView = "18comicAPPContent";   // /chapter_view_template 专用
 // /login 专用：Python 的 LoginReq2 走 GetHeader()，token 是 md5(ts + "18comicAPP")，
@@ -30,7 +33,15 @@ constexpr const char *kTokenSecretLogin = "18comicAPP";
 constexpr const char *kClientVersionHeader = "v1.3.7";
 constexpr const char *kDataSecret = "185Hcomic3PAPP7R";
 constexpr const char *kDomainServerSecret = "diosfjckwpqpdfjkvnqQjsik";
-constexpr const char *kAppVersion = "2.1.7";
+constexpr const char *kAppVersion = "2.1.15";
+
+// 图片请求头（Python JmModuleConfig.APP_HEADERS_IMAGE）：移动端图床会按
+// X-Requested-With / Accept-Language 识别客户端；缺了仍可能 200，但并发下载
+// 时被边缘节点断连的概率更高。阅读器页缓存 / 封面 / 下载器三处统一取
+// ImageHeaders()，避免各写一份后漏改。
+constexpr const char *kImageRequestedWith = "com.JMComic3.app";
+constexpr const char *kImageAcceptLanguage = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7";
+QVector<QPair<QByteArray, QByteArray>> ImageHeaders();
 
 // md5(ts + secret) 的小写十六进制；token 与 AES key 都是这个值。
 QByteArray Md5Hex(const QString &text);

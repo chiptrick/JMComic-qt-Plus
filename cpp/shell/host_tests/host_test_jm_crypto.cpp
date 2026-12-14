@@ -84,7 +84,7 @@ int main(int argc, char **argv)
             QStringLiteral("cce2cb071cd0cf371a2e34fd5ad66fd6"),
             QStringLiteral("token = md5(ts + 185Hcomic3PAPP7R)"));
     CheckEq(JmCrypto::TokenParam(QStringLiteral("1700566805")),
-            QStringLiteral("1700566805,2.1.7"),
+            QStringLiteral("1700566805,2.1.15"),
             QStringLiteral("tokenparam = \"<ts>,<ver>\""));
     // 独立向量：printf %s 1700566805+18comicAPPContent | openssl md5
     //   = 68afe23a1ff9e7a3f9c0a846bbf87e6f（Python hashlib 复算一致）。

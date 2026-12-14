@@ -31,7 +31,7 @@ ComicActions::ComicActions()
     });
 }
 
-void ComicActions::addFavorite(const QString &albumId)
+void ComicActions::addFavorite(const QString &albumId, const QString &folderId)
 {
     if (albumId.isEmpty())
         return;
@@ -43,5 +43,5 @@ void ComicActions::addFavorite(const QString &albumId)
     if (pending_.contains(albumId))
         return;
     pending_.insert(albumId);
-    AppContext::I().api()->FavoriteAdd(albumId);
+    AppContext::I().api()->FavoriteAdd(albumId, folderId);
 }

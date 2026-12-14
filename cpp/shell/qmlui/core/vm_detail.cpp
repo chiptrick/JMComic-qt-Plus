@@ -119,6 +119,8 @@ void DetailVm::HandleAlbumReady(bool ok, const JmAlbum &album, const QString &er
         commentTotal_ = album.commentTotal;
         price_ = album.price;
         purchased_ = album.purchased;
+        liked_ = album.liked;
+        seriesId_ = album.seriesId;
         works_ = album.works;
         actors_ = album.actors;
         {

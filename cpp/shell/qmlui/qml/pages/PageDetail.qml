@@ -29,6 +29,16 @@ Item {
 
     readonly property int selectedCount: Object.keys(selected).length
 
+    // 回归套件（api-parity-ui）用的无网络入口：只打开「收藏到」弹层。
+    function openFavoriteSheetForTest(id) {
+        favFolderSheet.albumId = id
+        favFolderSheet.open()
+        return favFolderSheet.visible
+    }
+    function closeFavoriteSheetForTest() {
+        favFolderSheet.close()
+    }
+
     // ---------------------------------------------------------------- 主体
     Flickable {
         id: flick
@@ -132,6 +142,12 @@ Item {
                             tone: "accent"
                             visible: Detail.purchased
                         }
+                        AppText {
+                            text: qsTr("已赞")
+                            variant: "caption"
+                            tone: "accent"
+                            visible: Detail.liked
+                        }
                     }
 
                     Flow {
@@ -165,7 +181,18 @@ Item {
                             text: qsTr("收藏")
                             iconName: "heart"
                             variant: "secondary"
-                            onClicked: ComicActions.addFavorite(Detail.albumId)
+                            onClicked: {
+                                if (Detail.albumId === "")
+                                    return
+                                // 有收藏夹时先选收藏夹（上游 2.7.15 add_favorite_album
+                                // 的 folder_id 语义）；没有就直接收藏到默认。
+                                if (Library.folders.length > 0) {
+                                    favFolderSheet.albumId = Detail.albumId
+                                    favFolderSheet.open()
+                                } else {
+                                    ComicActions.addFavorite(Detail.albumId)
+                                }
+                            }
                         }
 
                         AppButton {
@@ -432,6 +459,68 @@ Item {
                 text: qsTr("取消")
                 variant: "ghost"
                 onClicked: downloadSheet.close()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 收藏到指定收藏夹
+    Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
+        id: favFolderSheet
+        property string albumId: ""
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(360, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("收藏到")
+                variant: "subtitle"
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("默认收藏（全部）")
+                iconName: "heart"
+                onClicked: {
+                    ComicActions.addFavorite(favFolderSheet.albumId)
+                    favFolderSheet.close()
+                }
+            }
+
+            Repeater {
+                id: favFolderRepeater
+                model: Library.folders
+                delegate: AppButton {
+                    required property var modelData
+                    width: parent.width
+                    text: modelData.name
+                    iconName: "folder"
+                    variant: "secondary"
+                    onClicked: {
+                        ComicActions.addFavorite(favFolderSheet.albumId, modelData.id)
+                        favFolderSheet.close()
+                    }
+                }
+            }
+
+            AppButton {
+                width: parent.width
+                text: qsTr("取消")
+                variant: "ghost"
+                onClicked: favFolderSheet.close()
             }
         }
     }

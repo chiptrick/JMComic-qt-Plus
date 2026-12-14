@@ -7,7 +7,8 @@
 //   新建 POST /favorite_folder type=add · 删除 type=del · 移动作品 type=move
 //   列表来自 GET /favorite 的 folder_list。
 // 旧层那个「多收藏夹管理尚未接入」的说明性弹窗换成了真实管理面板。
-// 收藏夹**重命名没有入口**：Python 版没有对应接口。
+// 收藏夹重命名走 POST /favorite_folder type=edit（上游 2.7.15 的
+// rename_favorite_folder；2.7.7 时代确实没有，旧注释已过期）。
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -50,6 +51,20 @@ Item {
 
     property string deleteTargetId: ""
     property string deleteTargetName: ""
+    property string renameTargetId: ""
+    property string renameTargetName: ""
+
+    // 回归套件（api-parity-ui）用的无网络入口：只打开重命名弹层。
+    function openRenameDialogForTest(id, name) {
+        page.renameTargetId = id
+        page.renameTargetName = name
+        renameName.text = name
+        renameDialog.open()
+        return renameDialog.visible
+    }
+    function closeRenameDialogForTest() {
+        renameDialog.close()
+    }
     property string localDeleteTargetId: ""
     property string localDeleteTargetName: ""
     property string localMoveTargetId: ""
@@ -870,6 +885,18 @@ Item {
                     title: modelData.name
 
                     AppIconButton {
+                        iconName: "pencil"
+                        accessibleName: qsTr("重命名收藏夹")
+                        enabled: !Library.folderBusy
+                        onClicked: {
+                            page.renameTargetId = modelData.id
+                            page.renameTargetName = modelData.name
+                            renameName.text = modelData.name
+                            renameDialog.open()
+                        }
+                    }
+
+                    AppIconButton {
                         iconName: "trash"
                         accessibleName: qsTr("删除收藏夹")
                         iconColor: Theme.danger
@@ -1199,6 +1226,79 @@ Item {
         confirmText: qsTr("删除")
         danger: true
         onConfirmed: Library.deleteLocalFolder(page.localDeleteTargetId)
+    }
+
+    Dialog {
+        enter: AppPopupEnter {}
+        exit: AppPopupExit {}
+        id: renameDialog
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(360, page.width - Theme.spaceXxl)
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            radius: Theme.radiusLg
+            color: Theme.overlay
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: Column {
+            width: renameDialog.availableWidth
+            spacing: Theme.spaceSm
+
+            AppText {
+                width: parent.width
+                text: qsTr("重命名收藏夹")
+                variant: "subtitle"
+            }
+
+            TextField {
+                id: renameName
+                Accessible.name: qsTr("收藏夹新名称")
+                width: parent.width
+                height: Theme.touchMin
+                placeholderText: qsTr("收藏夹新名称")
+                color: Theme.text
+                font.pixelSize: Theme.fontBody
+                background: Rectangle {
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: renameName.activeFocus ? Theme.accent : Theme.divider
+                }
+                onAccepted: {
+                    if (renameName.text.trim() !== ""
+                        && Library.renameFolder(page.renameTargetId, renameName.text))
+                        renameDialog.close()
+                }
+            }
+
+            Row {
+                width: parent.width
+                spacing: Theme.spaceSm
+
+                AppButton {
+                    id: renameConfirmBtn
+                    width: (parent.width - Theme.spaceSm) / 2
+                    text: qsTr("保存")
+                    busy: Library.folderBusy
+                    enabled: renameName.text.trim() !== "" && !Library.folderBusy
+                    onClicked: {
+                        if (Library.renameFolder(page.renameTargetId, renameName.text))
+                            renameDialog.close()
+                    }
+                }
+
+                AppButton {
+                    width: (parent.width - Theme.spaceSm) / 2
+                    text: qsTr("取消")
+                    variant: "ghost"
+                    onClicked: renameDialog.close()
+                }
+            }
+        }
     }
 
     ConfirmDialog {

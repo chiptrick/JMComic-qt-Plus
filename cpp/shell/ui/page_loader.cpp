@@ -233,6 +233,10 @@ void PageLoader::Request(int index, int attempt)
         hr.headers.insert(QStringLiteral("Referer"), QStringLiteral("https://www.cdnhjk.net/"));
         hr.headers.insert(QStringLiteral("Accept"),
                           QStringLiteral("image/avif,image/webp,image/*,*/*;q=0.8"));
+        // 移动端图床识别头（Python APP_HEADERS_IMAGE）：缺了 X-Requested-With /
+        // Accept-Language 时并发下载更容易被边缘节点断连。
+        for (const auto &h : JmCrypto::ImageHeaders())
+            hr.headers.insert(QString::fromLatin1(h.first), QString::fromLatin1(h.second));
         hr.timeoutMs = 20000;
         hr.maxBytes = kMaxImageBytes;
         nodeHttp_->Send(hr, [this, index, gen, attempt](const NodeHttpResponse &r) {
@@ -251,6 +255,8 @@ void PageLoader::Request(int index, int attempt)
     // 与封面一致：缺 Referer 时同一 CDN 在高并发下会断连（真机实测 RemoteHostClosed）
     req.setRawHeader("Referer", "https://www.cdnhjk.net/");
     req.setRawHeader("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
+    for (const auto &h : JmCrypto::ImageHeaders())
+        req.setRawHeader(h.first, h.second);
     req.setTransferTimeout(20000);
     req.setMaximumRedirectsAllowed(5);
 

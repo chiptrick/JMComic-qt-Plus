@@ -101,7 +101,8 @@ Item {
         return ["home", "grid", "search", "heart", "download", "folder", "clock", "comment",
                 "sparkle", "gear", "info", "user", "back", "play", "plus", "check", "close",
                 "minimize", "maximize", "refresh", "trash", "pause", "sun", "moon",
-                "chevronRight", "star", "speed", "bookmark", "calendar", "server", "layers", "menu"]
+                "chevronRight", "star", "speed", "bookmark", "calendar", "server", "layers", "menu",
+                "pencil"]
     }
 
     function isFilled(n) {
@@ -156,6 +157,9 @@ Item {
         case "trash":
             return "M4.5 6.5 L19.5 6.5 M9.4 6.5 L9.4 4.2 L14.6 4.2 L14.6 6.5 " +
                    "M6.6 6.5 L7.6 20 L16.4 20 L17.4 6.5"
+        case "pencil":
+            return "M4.5 19.5 L5.6 15.1 L15.6 5.1 L18.9 8.4 L8.9 18.4 Z " +
+                   "M13.4 7.3 L16.7 10.6"
         case "pause":
             return rect(7.4, 5.2, 3.4, 13.6) + " " + rect(13.2, 5.2, 3.4, 13.6)
         case "sun":

@@ -274,6 +274,16 @@ QImage Descramble(const QImage &src, int num)
     return out;
 }
 
+QVector<QPair<QByteArray, QByteArray>> ImageHeaders()
+{
+    // 与 Python APP_HEADERS_IMAGE 对齐（Accept / Referer 由各下载路径按图床拼，
+    // 这里只放与具体 URL 无关的两条）。顺序固定：测试按顺序断言。
+    return {
+        qMakePair(QByteArrayLiteral("X-Requested-With"), QByteArray(kImageRequestedWith)),
+        qMakePair(QByteArrayLiteral("Accept-Language"), QByteArray(kImageAcceptLanguage)),
+    };
+}
+
 QString SuffixOf(const QString &fileName)
 {
     const int dot = fileName.lastIndexOf(QLatin1Char('.'));
