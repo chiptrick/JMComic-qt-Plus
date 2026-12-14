@@ -112,6 +112,11 @@ Item {
             Regress.check(suite.kept === 0,
                           "PXT-06 没有测速结果时优选返回 0（不假装成功）", "0",
                           String(suite.kept))
+            // Android 全新配置没有 proxy/results：节点区也必须展示内置 +
+            // 自定义 + 优选全量，而不是空列表（本轮修复的回归点）。
+            Regress.check(Proxy.nodes.length > 0 && Proxy.nodeTotal > 0,
+                          "PXT-06 未测速时也展示内置节点", "nodes>0",
+                          "nodes=" + Proxy.nodes.length + " total=" + Proxy.nodeTotal)
             Regress.check(warn === "", "PXT-06 无 QML 错误", "无", warn)
         }, 160)
 

@@ -54,12 +54,26 @@ void ProxyVm::Wire()
     connect(t, &NodeTester::LineResultsReady, this,
             [this](const QVector<LineTestResult> &) { Rebuild(); });
 
-    connect(t, &NodeTester::NodeListReady, this, [this](const QVector<NodeResult> &) { Rebuild(); });
-    connect(t, &NodeTester::NodeUpdated, this, [this](const NodeResult &) { Rebuild(); });
+    // 节点列表就绪：直接采用测速器给出的快照，而不是等 FinishNodes 写回
+    // Results()。否则“点了节点测速但列表一直空着”，在 Android 上尤其明显。
+    connect(t, &NodeTester::NodeListReady, this, [this](const QVector<NodeResult> &nodes) {
+        liveNodes_ = nodes;
+        Rebuild();
+    });
+    connect(t, &NodeTester::NodeUpdated, this, [this](const NodeResult &r) {
+        for (NodeResult &n : liveNodes_) {
+            if (n.ip == r.ip) {
+                n = r;
+                break;
+            }
+        }
+        Rebuild();
+    });
     connect(t, &NodeTester::NodesFinished, this,
-            [this](const QVector<NodeResult> &, const QString &selected) {
+            [this](const QVector<NodeResult> &sorted, const QString &selected) {
                 if (!testingNodes_)
                     return;   // 已取消：不选节点、不弹成功 toast
+                liveNodes_ = sorted;
                 testingNodes_ = false;
                 ProxyConfig::SetSelectedIp(selected);
                 Rebuild();
@@ -99,7 +113,16 @@ void ProxyVm::Rebuild()
 
     nodes_.clear();
     const QString sel = ProxyConfig::SelectedIp();
-    const QVector<NodeResult> all = ProxyConfig::Results();
+    // 三级回落：本轮/上次测速快照 → 已保存的测速结果 → 内置 + 自定义 + 优选全量。
+    // 最后一级是 Android 首次启动能看到节点列表的关键（此时 ui.ini 还没有
+    // proxy/results，旧实现会直接显示“还没有节点数据”）。
+    QVector<NodeResult> all;
+    if (!liveNodes_.isEmpty())
+        all = liveNodes_;
+    else if (!ProxyConfig::Results().isEmpty())
+        all = ProxyConfig::Results();
+    else
+        all = ProxyConfig::AllNodes();
     nodeTotal_ = all.size();
     regions_ = ProxyConfig::RegionNames(all);
     asns_ = ProxyConfig::AsnList(all);
@@ -122,6 +145,9 @@ void ProxyVm::Rebuild()
             {QStringLiteral("country"), n.country},
             {QStringLiteral("asn"), n.asn},
             {QStringLiteral("selected"), n.ip == sel},
+            // 未测速节点（内置列表）没有延迟/失败信息，界面显示“未测速”
+            // 而不是“0 ms”。
+            {QStringLiteral("tested"), n.delayMs > 0 || n.failed || n.downloadFailed},
         });
     }
 
@@ -209,6 +235,7 @@ void ProxyVm::setSpeedThreads(int n)
 void ProxyVm::refresh()
 {
     ProxyConfig::Load();
+    liveNodes_.clear();
     Rebuild();
 }
 
@@ -280,6 +307,8 @@ bool ProxyVm::applyCustomIps(const QString &text)
     customIpError_.clear();
     ProxyConfig::SetCustomIpText(parts.join(QStringLiteral("、")));
     ProxyConfig::Save();
+    // 自定义节点变了：丢掉旧快照，让 AllNodes() 重新按新列表拼三类节点。
+    liveNodes_.clear();
     Rebuild();
     emit stateChanged();
     emit toast(QStringLiteral("自定义节点已保存（%1 个）").arg(parts.size()),

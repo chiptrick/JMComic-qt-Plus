@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <QVariantList>
 
+#include "proxy_config.h"
+
 class ProxyVm : public QObject
 {
     Q_OBJECT
@@ -131,4 +133,7 @@ private:
     int nodeTotal_ = 0;
     bool testingLines_ = false;
     bool testingNodes_ = false;
+    // 本轮/上次节点测速的节点快照。为空时 Rebuild 回落到 Results()，
+    // 再空就回落到 AllNodes()——保证 Android 全新配置也能看到内置节点。
+    QVector<NodeResult> liveNodes_;
 };

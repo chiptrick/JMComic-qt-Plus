@@ -332,9 +332,11 @@ Item {
                         title: modelData.ip
                         subtitle: modelData.failed
                                    ? qsTr("失败")
-                                   : qsTr("%1 · %2 ms · %3")
-                                     .arg(modelData.shortName).arg(modelData.delayMs)
-                                     .arg(modelData.country)
+                                   : modelData.tested
+                                     ? qsTr("%1 · %2 ms · %3")
+                                       .arg(modelData.shortName).arg(modelData.delayMs)
+                                       .arg(modelData.country)
+                                     : qsTr("%1 · 未测速").arg(modelData.shortName)
                         clickable: true
                         onClicked: Proxy.selectNode(modelData.ip)
                     }
