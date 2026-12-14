@@ -179,6 +179,22 @@ void RunVersionConstants()
           JmApi::CompareVersions(QStringLiteral("2.1.15.1"), QStringLiteral("2.1.15")) == 1);
     Check(QStringLiteral("CompareVersions numeric not lexical"),
           JmApi::CompareVersions(QStringLiteral("2.10"), QStringLiteral("2.9")) == 1);
+    // 账号接口不能走 US 反代（反代不转发 AVS Cookie，会把有效会话误判 401）
+    Check(QStringLiteral("NeedsDirectSession /login"), JmApi::NeedsDirectSession("/login"));
+    Check(QStringLiteral("NeedsDirectSession /favorite"),
+          JmApi::NeedsDirectSession("/favorite"));
+    Check(QStringLiteral("NeedsDirectSession /favorite_folder"),
+          JmApi::NeedsDirectSession("/favorite_folder"));
+    Check(QStringLiteral("NeedsDirectSession /daily_chk"),
+          JmApi::NeedsDirectSession("/daily_chk"));
+    Check(QStringLiteral("NeedsDirectSession /comment"),
+          JmApi::NeedsDirectSession("/comment"));
+    Check(QStringLiteral("NeedsDirectSession /watch_list"),
+          JmApi::NeedsDirectSession("/watch_list"));
+    Check(QStringLiteral("public /setting may use proxy"),
+          !JmApi::NeedsDirectSession("/setting"));
+    Check(QStringLiteral("public /album may use proxy"),
+          !JmApi::NeedsDirectSession("/album"));
 }
 
 // ------------------------------------------------------- 重试预算（真实 NetClient）

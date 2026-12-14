@@ -203,6 +203,29 @@ void Regression::fakeSession(const QString &avs, const QString &name)
     UserSession::Ref().name = name;
 }
 
+void Regression::fakeExpiredSession(const QString &avs, const QString &name)
+{
+    if (JmApi *api = AppContext::I().api()) {
+        api->RestoreSession(avs.toLatin1(), name);
+        api->SetUid(12345);
+    }
+    UserState &u = UserSession::Ref();
+    u.loggedIn = false;
+    u.name = name;
+    u.avs = avs;
+    u.uid = 12345;
+    u.expiredReason = QStringLiteral("测试：上次会话已失效");
+    u.expiredAt = QStringLiteral("2026-12-14T00:00:00");
+}
+
+void Regression::emitFavoriteFolderReadyForTest(bool ok)
+{
+    if (JmApi *api = AppContext::I().api()) {
+        api->FavoriteFolderListReady(ok, {}, 0, QStringLiteral("0"), {},
+                                     ok ? QString() : QStringLiteral("test"));
+    }
+}
+
 QString Regression::apiAvs() const
 {
     JmApi *api = AppContext::I().api();

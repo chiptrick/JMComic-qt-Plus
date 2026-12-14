@@ -55,6 +55,10 @@ public:
 
     // ---- 第二批缺陷的测试支撑（只改测试路径，不影响产品逻辑） ----
     Q_INVOKABLE void fakeSession(const QString &avs, const QString &name);
+    // 测试支撑：构造「凭证还在但上次被标记失效」的启动状态（会话恢复用例）
+    Q_INVOKABLE void fakeExpiredSession(const QString &avs, const QString &name);
+    // 测试支撑：投递一次 /favorite 成功/失败响应，驱动会话恢复逻辑
+    Q_INVOKABLE void emitFavoriteFolderReadyForTest(bool ok);
     Q_INVOKABLE QString apiAvs() const;
     Q_INVOKABLE bool apiLoggedIn() const;
     // 直接发 JmApi::SessionExpired，覆盖服务端 401 的整条外壳处理链路。

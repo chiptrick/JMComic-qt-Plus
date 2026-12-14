@@ -83,6 +83,31 @@ void AppVm::Wire()
     if (!api)
         return;
 
+    // 会话恢复探测：启动时 /favorite 成功 = session.ini 里的 AVS 仍然有效。
+    // AppContext 只在 loggedIn=false 且 avs 非空时发一次探测；旧实现只恢复了
+    // JmApi 的 Cookie，没有把 UI 的 loggedIn 写回——表现就是「登录信息还在，
+    // 但重启后仍显示未登录」。这里真正恢复内存/磁盘状态。
+    connect(api, &JmApi::FavoriteFolderListReady, this,
+            [this](bool ok, const QVector<JmComicItem> &, int, const QString &,
+                   const QVector<JmFavoriteFolder> &, const QString &) {
+                if (!ok)
+                    return;
+                UserState &u = UserSession::Ref();
+                if (u.loggedIn || u.avs.isEmpty())
+                    return;
+                u.loggedIn = true;
+                u.expiredReason.clear();
+                u.expiredAt.clear();
+                SessionStore::Save();
+                SessionStore::ClearExpiredFlag();
+                emit userChanged();
+                emit toast(u.name.isEmpty()
+                               ? QStringLiteral("已恢复登录状态")
+                               : QStringLiteral("已恢复登录：%1").arg(u.name),
+                           QStringLiteral("success"));
+                AppContext::I().api()->FetchDailySign();
+            });
+
     connect(api, &JmApi::LoginReady, this,
             [this](bool ok, const JmUserInfo &user, const QString &err) {
         busy_ = false;

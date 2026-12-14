@@ -58,7 +58,8 @@ void AppContext::RestoreSession()
     if (!u.avs.isEmpty() && !u.loggedIn) {
         QTimer::singleShot(1200, this, [this] {
             if (api_ && !UserSession::User().avs.isEmpty())
-                api_->FavoriteFolder(0);
+                // page=1：page=0 在部分边缘节点会直接 500，且 Python 默认也是 1
+                api_->FavoriteFolder(1);
         });
     }
 }

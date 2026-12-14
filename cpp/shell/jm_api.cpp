@@ -346,6 +346,21 @@ bool JmApi::Idle() const
     return !pumping_ && jobs_.isEmpty() && net_ && !net_->IsBusy();
 }
 
+bool JmApi::NeedsDirectSession(const QString &path)
+{
+    // 这些接口依赖 AVS Cookie 或 Set-Cookie 语义，必须直连源站域名。
+    // 其余公开接口（/setting、搜索、详情、图床等）仍可走 US 反代。
+    static const char *const paths[] = {
+        "/login", "/favorite", "/favorite_folder", "/daily", "/daily_chk",
+        "/comment", "/coin_buy_comics", "/watch_list",
+    };
+    for (const char *p : paths) {
+        if (path == QLatin1String(p))
+            return true;
+    }
+    return false;
+}
+
 QString JmApi::NormalizeId(const QString &raw)
 {
     // Python JmcomicText.parse_to_jm_id 的 C++ 等价实现。识别不出时返回
@@ -473,7 +488,9 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
             q.addQueryItem(kv.first, kv.second);
         if (!q.isEmpty())
             url.setQuery(q);
-        if (!proxyHost_.isEmpty()) {
+        // 账号接口不能走反代：反代不转发 AVS Cookie，会把有效登录态误判成 401。
+        const bool useProxy = !proxyHost_.isEmpty() && !NeedsDirectSession(path);
+        if (useProxy) {
             // 与 Python __DealHeaders 一致：host 改成反代域名，原 host 进路径第一段
             const QString origin = proxyOrigin_.isEmpty() ? apiHost : proxyOrigin_;
             url.setHost(proxyHost_);
@@ -505,7 +522,7 @@ void JmApi::Request(const QString &path, const QVector<QPair<QString, QString>> 
             // TLS 的 SNI / 证书校验名 / Host 仍是接口域名（NetClient 走 NodeHttp）。
             req.connectIp = nodeIp_;
             req.peerName = apiHost;
-        } else if (proxyHost_.isEmpty() && DohClient::I().Active()) {
+        } else if (!useProxy && DohClient::I().Active()) {
             // DoH 接管域名解析：连接落到 DoH 返回的 IP，SNI/Host 仍是接口域名。
             // 缓存未命中时本次先用系统 DNS，同时异步预热，下次请求命中。
             const QStringList ips = DohClient::I().CachedIps(apiHost);

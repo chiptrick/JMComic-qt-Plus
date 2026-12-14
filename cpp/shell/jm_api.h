@@ -238,6 +238,9 @@ public:
     //     （Python 的 LoginReq2 在发 /login 前同样显式 pop 掉 authorization）；
     //   * 其它接口：调用方允许带会话（withSession）且确实持有 AVS 时才带。
     static bool ShouldSendSession(const QString &path, bool withSession, bool hasAvs);
+    // 账号/会话相关接口必须直连，不能走 US 反代：反代不转发 AVS Cookie，
+    // /favorite 等会回 401，重启后的会话探测会被误判为失效。
+    static bool NeedsDirectSession(const QString &path);
     // 队列是否已排空（没有任何在途或排队的请求）。只读状态，不改变行为；
     // 回归门禁用它判断"可以发下一条请求了"，避免靠猜等待时长。
     bool Idle() const;

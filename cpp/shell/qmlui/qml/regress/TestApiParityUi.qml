@@ -55,7 +55,27 @@ Item {
                 item.closeRenameDialogForTest()
         }, 550)
 
-        ctx.addStep("APU-03 收尾（网络仍阻断）", function() {
+        ctx.addStep("APU-03 保存的会话能恢复登录态", function() {
+            Regress.fakeExpiredSession("avs-persist", "持久化用户")
+        }, function() {
+            Regress.check(App.loggedIn === false,
+                          "APU-03 启动先按未登录", "false", String(App.loggedIn))
+            Regress.check(App.expiredReason !== "",
+                          "APU-03 失效标记保留", "非空", App.expiredReason)
+            // 模拟启动探测 /favorite 成功（AVS 仍有效）
+            Regress.emitFavoriteFolderReadyForTest(true)
+        }, 120)
+
+        ctx.addStep("APU-04 恢复成功后落盘", function() {}, function() {
+            Regress.check(App.loggedIn === true,
+                          "APU-04 探测成功后恢复登录", "true", String(App.loggedIn))
+            Regress.check(App.expiredReason === "",
+                          "APU-04 清除失效标记", "空", App.expiredReason)
+            var warn = Regress.takeWarnings()
+            Regress.check(warn === "", "APU-04 无 QML 错误", "无", warn)
+        }, 200)
+
+        ctx.addStep("APU-05 收尾（网络仍阻断）", function() {
             Nav.go("home", {})
         }, function() {
             Regress.check(Regress.apiDomain() === ctx.deadHost,
