@@ -28,18 +28,19 @@ Item {
         return parts.join("。")
     }
 
-    implicitWidth: Math.max(240, column.implicitWidth + Theme.spaceXxl * 2)
+    implicitWidth: Math.max(Math.round(240 * Theme.fontScale),
+                            column.implicitWidth + Theme.spaceXxl * 2)
     implicitHeight: column.implicitHeight + Theme.spaceXxl * 2
 
     Column {
         id: column
         anchors.centerIn: parent
-        width: Math.min(parent.width - Theme.spaceXxl * 2, 360)
+        width: Math.min(parent.width - Theme.spaceXxl * 2, Math.round(360 * Theme.fontScale))
         spacing: Theme.spaceMd
 
         AppIcon {
             name: root.iconName
-            size: 40
+            size: Math.round(40 * Theme.fontScale)
             color: root.tone === "danger" ? Theme.danger : Theme.textFaint
             anchors.horizontalCenter: parent.horizontalCenter
         }

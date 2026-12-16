@@ -61,8 +61,8 @@ Item {
                 x: slider.leftPadding
                 y: slider.height / 2 - height / 2
                 width: slider.availableWidth
-                height: 4
-                radius: 2
+                height: Math.max(2, Math.round(4 * Theme.fontScale))
+                radius: height / 2
                 color: Theme.dividerStrong
 
                 Rectangle {
@@ -76,8 +76,8 @@ Item {
             handle: Rectangle {
                 x: slider.leftPadding + slider.visualPosition * (slider.availableWidth - width)
                 y: slider.height / 2 - height / 2
-                width: 20
-                height: 20
+                width: Math.round(20 * Theme.fontScale)
+                height: width
                 radius: width / 2
                 color: Theme.surface
                 border.width: 2
@@ -94,7 +94,7 @@ Item {
             TextField {
                 id: field
                 Accessible.name: qsTr("当前数值")
-                width: Math.max(64, implicitWidth)
+                width: Math.max(Math.round(64 * Theme.fontScale), implicitWidth)
                 height: Theme.touchMin - 8
                 anchors.verticalCenter: parent.verticalCenter
                 text: root._format(root.value)

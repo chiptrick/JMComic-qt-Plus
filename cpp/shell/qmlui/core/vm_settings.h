@@ -177,18 +177,24 @@ public:
     Q_INVOKABLE QString safTreeName() const;
     Q_INVOKABLE void pickSafTree();
     Q_INVOKABLE void clearSafTree();
+    // Android：用系统 SAF 选择器选缓存/下载目录并映射为本机路径；
+    // 选中后发出 safDirPicked(kind, path)，由设置页弹确认框后再落盘。
+    Q_INVOKABLE void pickCacheDirSaf();
+    Q_INVOKABLE void pickDownloadDirSaf();
 
 signals:
     void changed();
     void languageChanged(const QString &language);
     void cacheUsageChanged();
     void toast(QString text, QString tone);
+    void safDirPicked(const QString &kind, const QString &path);
 
 private:
     SettingsVm();
     void ApplyUpdateChannel();
     // 占用统计要扫盘：只在脏的时候重算，避免 QML 每次求值都递归一遍缓存目录
     void EnsureCacheUsage() const;
+    void PickDirSaf(const QString &kind);
 
     mutable QString cacheUsage_;
     mutable int cacheFiles_ = 0;

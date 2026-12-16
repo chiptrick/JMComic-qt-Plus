@@ -223,6 +223,39 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $UnsignedProbe)) { Fail "no unsigned APK after the build: $UnsignedProbe" }
 Get-Content $Log -Tail 4 | Out-Host
 
+# --- QNN payload: repackage with extractNativeLibs=true ----------------------
+# androiddeployqt rewrites android-build/gradle.properties on every deploy (it
+# always writes legacyPackaging=false), and AGP 9 ignores a manifest-level
+# android:extractNativeLibs. The QNN child process exec()s
+# nativeLibraryDir/libsr_qnn_proc.so, so the libs must be extracted by the
+# installer. Flip the flag after the deploy and re-run release packaging.
+if ($QnnFiles.Count -gt 0) {
+    Step 'repackage with extractNativeLibs=true (QNN payload)'
+    $GbDir = Join-Path $Build 'android-build'
+    $Gp = Join-Path $GbDir 'gradle.properties'
+    if (-not (Test-Path $Gp)) { Fail "no gradle.properties at $Gp" }
+    if (-not (Test-Path (Join-Path $GbDir 'gradlew.bat'))) { Fail 'no gradlew.bat under android-build' }
+    $gpText = [System.IO.File]::ReadAllText($Gp)
+    if ($gpText -match '(?m)^legacyPackaging=false') {
+        $gpText = $gpText -replace '(?m)^legacyPackaging=false', 'legacyPackaging=true'
+    } elseif ($gpText -notmatch '(?m)^legacyPackaging=true') {
+        $gpText = $gpText.TrimEnd() + "`nlegacyPackaging=true`n"
+    }
+    [System.IO.File]::WriteAllText($Gp, $gpText)
+    $GwLog = Join-Path $Build ("gradle-" + $RunTag + ".log")
+    Push-Location $GbDir
+    try {
+        & cmd /c "gradlew.bat --console=plain assembleRelease > `"$GwLog`" 2>&1"
+    } finally {
+        Pop-Location
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content $GwLog -Tail 30 | Out-Host
+        Fail 'gradle assembleRelease failed (extractNativeLibs pass)'
+    }
+    Get-Content $GwLog -Tail 3 | Out-Host
+}
+
 $Unsigned = $UnsignedProbe
 if (-not (Test-Path $Unsigned)) { Fail "no APK produced: $Unsigned" }
 
@@ -347,6 +380,28 @@ else                   { Write-Host '  MISS  assets/sr_models is empty' -Foregro
 if (-not $hasOrt) { Fail 'SR verification failed: the APK has no libonnxruntime.so' }
 if ((-not $NoModels) -and ($modelCount -lt 20)) {
     Fail "SR verification failed: models=$modelCount (need >=20)"
+}
+
+if ($QnnFiles.Count -gt 0) {
+    Step 'verify QNN payload is packaged and extractNativeLibs is enabled'
+    $qnnOk = $false
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($OutApk)
+    try {
+        $libDir = 'lib/' + $Abi + '/'
+        $hasProc = ($zip.Entries | Where-Object { $_.FullName -eq ($libDir + 'libsr_qnn_proc.so') }).Count -gt 0
+        $hasStub = ($zip.Entries | Where-Object { $_.FullName -like ($libDir + 'libQnnHtpV*Stub.so') }).Count -gt 0
+        $qnnOk = $hasProc -and $hasStub
+    } finally {
+        $zip.Dispose()
+    }
+    if (-not $qnnOk) { Fail 'QNN verification failed: libsr_qnn_proc.so / QnnHtp Stub not in APK' }
+    $gpCheck = Join-Path $Build 'android-build\gradle.properties'
+    if (-not (Test-Path $gpCheck)) { Fail "missing $gpCheck" }
+    $gpText2 = [System.IO.File]::ReadAllText($gpCheck)
+    if ($gpText2 -notmatch '(?m)^legacyPackaging=true') {
+        Fail 'QNN verification failed: legacyPackaging is not true (extractNativeLibs would stay false)'
+    }
+    Write-Host "  ok    QNN payload present and legacyPackaging=true (extractNativeLibs)" -ForegroundColor Green
 }
 
 Write-Host '[ok] all gates passed' -ForegroundColor Green

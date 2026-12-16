@@ -54,6 +54,9 @@ public:
     void setMonth(const QString &month);
 
     Q_INVOKABLE void search(const QString &keyword);
+    // 进入新的搜索页（或清空搜索框）时回到初始态：清掉上次关键词/结果/错误，
+    // 并使在途请求的 token 失效；最近搜索历史保留。
+    Q_INVOKABLE void reset();
     Q_INVOKABLE void loadMore();
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE void removeHistory(const QString &keyword);

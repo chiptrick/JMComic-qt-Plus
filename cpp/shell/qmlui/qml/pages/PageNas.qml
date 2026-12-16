@@ -83,60 +83,67 @@ Item {
                     description: qsTr("点「新增」添加本地目录或网络存储节点。")
                 }
 
-                ListView {
-                    id: nodeList
+                // ListView + 滚动条包在普通 Item 里：滚动条用 anchors.fill，直接当 Column
+                    // 子项会让 Column 停止排版，标题/卡片会互相重叠。
+                Item {
                     width: parent.width
-                    height: Math.min(contentHeight, 420)
-                    opacity: Nas.nodes.length > 0 ? 1 : 0
-                    visible: opacity > 0
-                    Behavior on opacity {
-                        enabled: Theme.motionEnabled
-                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
-                    }
-                    model: Nas.nodes
-                    clip: true
-                    spacing: Theme.spaceXs
+                    height: nodeList.height
 
-                    delegate: AppListRow {
-                        required property var modelData
-                        width: nodeList.width
-                        iconName: modelData.ok ? "check" : "server"
-                        title: modelData.name
-                        subtitle: "%1 · %2\n%3".arg(modelData.typeLabel).arg(modelData.target)
-                                             .arg(modelData.status)
-                                 + (modelData.hint !== "" ? "\n" + modelData.hint : "")
+                    ListView {
+                        id: nodeList
+                        width: parent.width
+                        height: Math.min(contentHeight, 420)
+                        opacity: Nas.nodes.length > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
+                        model: Nas.nodes
+                        clip: true
+                        spacing: Theme.spaceXs
 
-                        Row {
-                            spacing: Theme.spaceXs
+                        delegate: AppListRow {
+                            required property var modelData
+                            width: nodeList.width
+                            iconName: modelData.ok ? "check" : "server"
+                            title: modelData.name
+                            subtitle: "%1 · %2\n%3".arg(modelData.typeLabel).arg(modelData.target)
+                                                 .arg(modelData.status)
+                                     + (modelData.hint !== "" ? "\n" + modelData.hint : "")
 
-                            AppIconButton {
-                                iconName: "folder"
-                                accessibleName: qsTr("打开目录")
-                                visible: modelData.browsable
-                                enabled: !Nas.busy
-                                onClicked: Nas.openNode(modelData.id)
-                            }
-                            AppIconButton {
-                                iconName: "refresh"
-                                accessibleName: qsTr("刷新连接")
-                                enabled: !Nas.busy
-                                onClicked: Nas.probe(modelData.id)
-                            }
-                            AppIconButton {
-                                iconName: "trash"
-                                accessibleName: qsTr("删除节点")
-                                onClicked: {
-                                    removeTarget.id = modelData.id
-                                    removeConfirm.open()
+                            Row {
+                                spacing: Theme.spaceXs
+
+                                AppIconButton {
+                                    iconName: "folder"
+                                    accessibleName: qsTr("打开目录")
+                                    visible: modelData.browsable
+                                    enabled: !Nas.busy
+                                    onClicked: Nas.openNode(modelData.id)
+                                }
+                                AppIconButton {
+                                    iconName: "refresh"
+                                    accessibleName: qsTr("刷新连接")
+                                    enabled: !Nas.busy
+                                    onClicked: Nas.probe(modelData.id)
+                                }
+                                AppIconButton {
+                                    iconName: "trash"
+                                    accessibleName: qsTr("删除节点")
+                                    onClicked: {
+                                        removeTarget.id = modelData.id
+                                        removeConfirm.open()
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                AppScrollBar {
-                    anchors.fill: nodeList
-                    target: nodeList
-                    horizontal: false
+                    AppScrollBar {
+                        anchors.fill: nodeList
+                        target: nodeList
+                        horizontal: false
+                    }
                 }
 
             }
@@ -241,48 +248,55 @@ Item {
                     title: qsTr("这个目录是空的")
                 }
 
-                ListView {
-                    id: entryList
+                // ListView + 滚动条包在普通 Item 里：滚动条用 anchors.fill，直接当 Column
+                    // 子项会让 Column 停止排版，标题/卡片会互相重叠。
+                Item {
                     width: parent.width
-                    height: Math.min(contentHeight, 480)
-                    opacity: Nas.entries.length > 0 ? 1 : 0
-                    visible: opacity > 0
-                    Behavior on opacity {
-                        enabled: Theme.motionEnabled
-                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
-                    }
-                    model: Nas.entries
-                    clip: true
-                    spacing: Theme.spaceXs
+                    height: entryList.height
 
-                    delegate: AppListRow {
-                        required property var modelData
-                        required property int index
-                        width: entryList.width
-                        clickable: modelData.isDir
-                        iconName: modelData.isDir ? "folder" : "layers"
-                        title: modelData.name
-                        subtitle: modelData.isDir
-                                   ? qsTr("目录")
-                                   : (modelData.modified !== ""
-                                      ? qsTr("%1 · %2").arg(modelData.sizeText)
-                                                           .arg(modelData.modified)
-                                      : modelData.sizeText)
-                        onClicked: Nas.openEntry(index)
+                    ListView {
+                        id: entryList
+                        width: parent.width
+                        height: Math.min(contentHeight, 480)
+                        opacity: Nas.entries.length > 0 ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity {
+                            enabled: Theme.motionEnabled
+                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                        }
+                        model: Nas.entries
+                        clip: true
+                        spacing: Theme.spaceXs
 
-                        AppIconButton {
-                            iconName: "download"
-                            accessibleName: qsTr("下载文件")
-                            visible: !modelData.isDir
-                            enabled: !Nas.transferring
-                            onClicked: page.startDownload(modelData)
+                        delegate: AppListRow {
+                            required property var modelData
+                            required property int index
+                            width: entryList.width
+                            clickable: modelData.isDir
+                            iconName: modelData.isDir ? "folder" : "layers"
+                            title: modelData.name
+                            subtitle: modelData.isDir
+                                       ? qsTr("目录")
+                                       : (modelData.modified !== ""
+                                          ? qsTr("%1 · %2").arg(modelData.sizeText)
+                                                               .arg(modelData.modified)
+                                          : modelData.sizeText)
+                            onClicked: Nas.openEntry(index)
+
+                            AppIconButton {
+                                iconName: "download"
+                                accessibleName: qsTr("下载文件")
+                                visible: !modelData.isDir
+                                enabled: !Nas.transferring
+                                onClicked: page.startDownload(modelData)
+                            }
                         }
                     }
-                }
-                AppScrollBar {
-                    anchors.fill: entryList
-                    target: entryList
-                    horizontal: false
+                    AppScrollBar {
+                        anchors.fill: entryList
+                        target: entryList
+                        horizontal: false
+                    }
                 }
 
 
@@ -319,12 +333,12 @@ Item {
                             Accessible.role: Accessible.ProgressBar
                             Accessible.name: qsTr("NAS 传输进度 %1%").arg(Math.round(Nas.transferPercent))
                             background: Rectangle {
-                                implicitHeight: 6
+                                implicitHeight: Math.round(6 * Theme.fontScale)
                                 radius: Theme.radiusSm
                                 color: Theme.surfaceAlt
                             }
                             contentItem: Item {
-                                implicitHeight: 6
+                                implicitHeight: Math.round(6 * Theme.fontScale)
                                 Rectangle {
                                     width: dlBar.visualPosition * dlBar.width
                                     height: parent.height

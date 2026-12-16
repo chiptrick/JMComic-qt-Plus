@@ -8,8 +8,8 @@ Item {
     id: grid
 
     property var model: null
-    // 最小列宽跟着「设置 → 列表外观 → 封面宽度」走
-    property int minCellWidth: Settings.coverSize
+    // 最小列宽跟着「设置 → 列表外观 → 封面宽度」走，并随界面整体缩放
+    property int minCellWidth: Math.round(Settings.coverSize * Theme.fontScale)
     property int spacing: Theme.spaceMd
 
     // 标题行数（0 = 隐藏，1..3，4 = 不限时按 3 行预留，避免行高随内容跳动）
@@ -24,13 +24,9 @@ Item {
     signal longPressed(string comicId, real globalX, real globalY)
     signal reachedBottom
 
-    // 窄屏（<600dp）单列：两列会把封面压到 150dp 以下，标题与作者都读不清
-    readonly property bool narrow: width < 600
-
-    readonly property int columns: {
-        var base = Math.max(2, Math.floor(width / (minCellWidth + spacing)))
-        return grid.narrow ? 1 : base
-    }
+    // 手机竖屏也至少两列（Python 版移动端同理）：单列会让封面被拉成整屏大图，
+    // 首屏只能看到一本；列数只由视口宽度与「封面宽度」决定。
+    readonly property int columns: Math.max(2, Math.floor(width / (minCellWidth + spacing)))
     // GridView 每格占 cellWidth + spacing（最后一格也带右侧间距）。列数按
     // 「每列 minCellWidth + spacing」计算，cellWidth 再扣掉 columns 个间距；
     // 否则总宽会多出 spacing，GridView 排不下计算结果，右侧空出整整一列

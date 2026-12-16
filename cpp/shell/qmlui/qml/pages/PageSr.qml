@@ -1,4 +1,9 @@
-// 超分：模型选择 / 模型包安装卸载 / 推理后端 / Tile / 本地图片超分。
+// 超分：模型选择 / 模型包安装卸载 / 推理后端 / Tile / 模型测速 / 批量超分。
+//
+// 批量超分原先独立成页（我的 → 批量超分），现合并进本页的「批量超分」页签：
+// 对一个本地目录或导入的图片逐张超分，支持暂停 / 取消 / 失败重试。
+// 目录选择：桌面走 QtQuick.Dialogs 的 FolderDialog；Android 没有可用的目录选择器，
+// 这时不给一个点不动的按钮，而是如实说明并提供「已下载目录」候选列表 + 手填路径。
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -11,8 +16,11 @@ Item {
     property string pageId: "sr"
     property string pageTitle: qsTr("超分")
 
-    // Qt 在 Android 上没有文件选择器：不给点不动的按钮
-    readonly property bool noFilePicker: Qt.platform.os === "android"
+    // 0 = 模型与设置，1 = 批量超分
+    property int tab: 0
+
+    // Qt 在 Android 上没有目录选择器
+    readonly property bool noFolderPicker: Qt.platform.os === "android"
 
     // 测速范围：installed | all | group
     property string benchScope: "installed"
@@ -34,10 +42,26 @@ Item {
         Sr.bench.reload()
         // 枚举 GPU 会建一次 Vulkan 实例：只在打开这个页面时做，列表页不碰
         Sr.refreshGpuDevices()
-        // 本地图片超分与「批量超分」页共用同一份列表：只刷新可用性，不重扫目录
         BatchSr.refreshAvailability()
+        if (page.noFolderPicker)
+            BatchSr.loadDirSuggestions()
     }
 
+    Component.onDestruction: BatchSr.releaseIdle()
+
+    FolderDialog {
+        id: inputDialog
+        title: qsTr("选择图片目录")
+        onAccepted: BatchSr.setInputDirUrl(selectedFolder.toString())
+    }
+
+    FolderDialog {
+        id: outputDialog
+        title: qsTr("选择输出目录")
+        onAccepted: BatchSr.setOutputDirUrl(selectedFolder.toString())
+    }
+
+    // 单张 / 多张本地图片：与目录扫描共用同一份列表（导入的图排在目录条目之后）
     FileDialog {
         id: filesDialog
         title: qsTr("选择要超分的图片")
@@ -58,16 +82,44 @@ Item {
         }
     }
 
-    Flickable {
+    Column {
         anchors.fill: parent
-        contentHeight: body.implicitHeight + Theme.spaceXxl
-        clip: true
+        anchors.margins: Theme.spaceMd
+        spacing: Theme.spaceMd
 
-        Column {
-            id: body
-            x: Theme.spaceMd
-            width: parent.width - Theme.spaceMd * 2
-            spacing: Theme.spaceMd
+        Flow {
+            width: parent.width
+            spacing: Theme.spaceSm
+
+            AppChip {
+                text: qsTr("模型与设置")
+                selected: page.tab === 0
+                onClicked: page.tab = 0
+            }
+            AppChip {
+                text: qsTr("批量超分（%1）").arg(BatchSr.totalCount)
+                selected: page.tab === 1
+                onClicked: page.tab = 1
+            }
+        }
+
+        Flickable {
+            id: srView
+            width: parent.width
+            height: parent.height - y
+            contentHeight: body.implicitHeight + Theme.spaceXxl
+            clip: true
+            opacity: page.tab === 0 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
+
+            Column {
+                id: body
+                width: srView.width
+                spacing: Theme.spaceMd
 
             AppCard {
                 width: parent.width
@@ -107,106 +159,52 @@ Item {
                 }
             }
 
-            // ------------------------------------------------------ 本地图片超分
-            SectionHeader { width: parent.width; text: qsTr("本地图片超分") }
+            // ------------------------------------------------------ 推理后端与 Tile
+            SectionHeader { width: parent.width; text: qsTr("推理后端") }
 
             AppCard {
                 width: parent.width
-                height: localCol.implicitHeight + Theme.spaceLg * 2
+                height: backendCol.implicitHeight + Theme.spaceLg * 2
 
                 Column {
-                    id: localCol
+                    id: backendCol
                     anchors.fill: parent
                     anchors.margins: Theme.spaceLg
-                    spacing: Theme.spaceSm
+                    spacing: Theme.spaceMd
 
-                    AppText {
-                        width: parent.width
-                        text: qsTr("导入本地图片后直接在这里超分；列表与「批量超分」页共用。")
-                        variant: "caption"
-                        tone: "dim"
-                        wrap: true
-                    }
-
-                    AppText {
-                        width: parent.width
-                        text: BatchSr.canAttempt
-                              ? qsTr("模型 %1 · %2×").arg(BatchSr.modelName).arg(BatchSr.scale)
-                              : qsTr("超分不可用：%1").arg(BatchSr.unavailableReason)
-                        variant: "caption"
-                        tone: BatchSr.canAttempt ? "dim" : "danger"
-                        wrap: true
-                    }
-
+                    // 后端直接平铺成选项：CPU 推理与 NPU/GPU 一样一眼可见、一点即切，
+                    // 不再藏在收起的下拉里（Android 上 NPU 不可用时尤其需要直接选 CPU）。
                     Flow {
                         width: parent.width
                         spacing: Theme.spaceSm
 
-                        AppButton {
-                            text: qsTr("导入图片…")
-                            variant: "secondary"
-                            visible: !page.noFilePicker
-                            enabled: !BatchSr.running && !BatchSr.busy
-                            onClicked: filesDialog.open()
-                        }
-                        AppButton {
-                            text: BatchSr.running && !BatchSr.paused ? qsTr("暂停")
-                                     : (BatchSr.paused ? qsTr("继续") : qsTr("开始超分"))
-                            enabled: BatchSr.canAttempt && BatchSr.totalCount > 0
-                            onClicked: {
-                                if (BatchSr.running && !BatchSr.paused)
-                                    BatchSr.pause()
-                                else
-                                    BatchSr.start()
+                        Repeater {
+                            model: Sr.backends
+                            delegate: AppChip {
+                                required property var modelData
+                                text: modelData.label
+                                selected: Sr.backendPref === modelData.value
+                                onClicked: Sr.setBackend(modelData.value)
                             }
                         }
-                        AppButton {
-                            text: qsTr("取消")
-                            variant: "secondary"
-                            enabled: BatchSr.running || BatchSr.busy
-                            onClicked: BatchSr.cancel()
-                        }
-                        AppButton {
-                            text: qsTr("清空")
-                            variant: "ghost"
-                            enabled: BatchSr.totalCount > 0 && !BatchSr.busy
-                            onClicked: BatchSr.clear()
-                        }
-                        AppButton {
-                            text: qsTr("查看列表")
-                            variant: "ghost"
-                            onClicked: Nav.push("batchSr", {})
-                        }
                     }
 
                     AppText {
-                        width: parent.width
-                        text: qsTr("共 %1 张 · 已完成 %2 · 失败 %3")
-                              .arg(BatchSr.totalCount).arg(BatchSr.doneCount)
-                              .arg(BatchSr.failedCount)
+                        text: qsTr("CPU 推理兼容所有设备；NPU / GPU 不可用时自动回退 CPU。")
                         variant: "caption"
                         tone: "dim"
+                        wrap: true
+                        width: parent.width
                     }
 
-                    AppText {
+                    AppText { text: qsTr("Tile 大小（0 = 自动，当前模型建议 %1）").arg(Sr.tileForModel) }
+                    AppSlider {
                         width: parent.width
-                        text: qsTr("输出目录：%1").arg(BatchSr.outputDir !== ""
-                                                       ? BatchSr.outputDir
-                                                       : qsTr("导入图片后自动指定"))
-                        variant: "caption"
-                        tone: "faint"
-                        wrap: true
-                    }
-
-                    AppText {
-                        width: parent.width
-                        visible: BatchSr.error !== ""
-                        text: BatchSr.error
-                        Accessible.role: Accessible.AlertMessage
-                        Accessible.name: text
-                        variant: "caption"
-                        tone: "danger"
-                        wrap: true
+                        from: 0
+                        to: 512
+                        stepSize: 32
+                        value: Sr.tilePreference
+                        onEdited: function(v) { Sr.setTile(v) }
                     }
                 }
             }
@@ -433,19 +431,58 @@ Item {
                     }
 
                     Column {
+                        id: benchSkeleton
                         width: parent.width
                         spacing: Theme.spaceSm
                         opacity: Sr.bench.loading ? 1 : 0
                         visible: opacity > 0
+                        property bool regressIgnore: true
                         Behavior on opacity {
                             enabled: Theme.motionEnabled
                             NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
                         }
                         Repeater {
-                            model: 3
-                            delegate: Skeleton {
-                                width: parent.width
-                                height: Theme.touchMin
+                            model: 2
+                            delegate: AppCard {
+                                width: benchSkeleton.width
+                                height: benchRowSkel.implicitHeight + Theme.spaceLg * 2
+
+                                Column {
+                                    id: benchRowSkel
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceLg
+                                    spacing: Theme.spaceXs
+
+                                    Row {
+                                        width: parent.width
+                                        spacing: Theme.spaceSm
+
+                                        Skeleton {
+                                            width: Math.round(parent.width * 0.45)
+                                            height: Theme.fontBody
+                                        }
+                                        Skeleton {
+                                            width: Math.round(48 * Theme.fontScale)
+                                            height: Theme.fontBody
+                                        }
+                                    }
+                                    Skeleton {
+                                        width: Math.round(parent.width * 0.65)
+                                        height: Theme.fontCaption
+                                    }
+                                    Row {
+                                        spacing: Theme.spaceXs
+
+                                        Repeater {
+                                            model: 3
+                                            delegate: Skeleton {
+                                                width: Math.round(64 * Theme.fontScale)
+                                                height: Theme.touchMin - 8
+                                                radius: Theme.radiusSm
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -463,140 +500,117 @@ Item {
                         description: qsTr("选好范围后开始测速；结果会自动保存，换显卡或换设备后自动作废。")
                     }
 
-                    ListView {
-                        id: benchList
+                    // ListView + 滚动条包在普通 Item 里：AppScrollBar 用了 anchors.fill，
+                    // 直接当 Column 子项会让 Qt 报 "Cannot specify ... anchors ... Column
+                    // will not function"，整列停止排版，测速结果就会盖在后续卡片上。
+                    Item {
+                        id: benchListBox
                         width: parent.width
-                        height: Math.min(contentHeight, 480)
-                        opacity: Sr.bench.rows.length > 0 ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity {
-                            enabled: Theme.motionEnabled
-                            NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
-                        }
-                        model: Sr.bench.rows
-                        clip: true
-                        spacing: Theme.spaceSm
+                        height: benchList.height
 
-                        delegate: AppCard {
-                            required property var modelData
-                            width: benchList.width
-                            height: benchRowCol.implicitHeight + Theme.spaceLg * 2
+                        ListView {
+                            id: benchList
+                            width: parent.width
+                            height: Math.min(contentHeight, 480)
+                            opacity: Sr.bench.rows.length > 0 ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity {
+                                enabled: Theme.motionEnabled
+                                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                            }
+                            model: Sr.bench.rows
+                            clip: true
+                            spacing: Theme.spaceSm
 
-                            Column {
-                                id: benchRowCol
-                                anchors.fill: parent
-                                anchors.margins: Theme.spaceLg
-                                spacing: Theme.spaceXs
+                            delegate: AppCard {
+                                required property var modelData
+                                width: benchList.width
+                                height: benchRowCol.implicitHeight + Theme.spaceLg * 2
 
-                                Row {
-                                    width: parent.width
-                                    spacing: Theme.spaceSm
-
-                                    AppText {
-                                        text: modelData.model
-                                        tone: modelData.state === "failed" ? "danger" : "text"
-                                        width: Math.max(0, parent.width - bestText.implicitWidth
-                                                        - Theme.spaceSm)
-                                    }
-                                    AppText {
-                                        id: bestText
-                                        text: modelData.bestText
-                                        tone: "accent"
-                                        visible: modelData.bestText !== ""
-                                    }
-                                }
-
-                                AppText {
-                                    text: modelData.detail
-                                    variant: "caption"
-                                    tone: "dim"
-                                    width: parent.width
-                                    visible: modelData.detail !== ""
-                                }
-
-                                Flow {
-                                    width: parent.width
+                                Column {
+                                    id: benchRowCol
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceLg
                                     spacing: Theme.spaceXs
-                                    visible: modelData.cells.length > 0
-                                             && modelData.state !== "missing"
-                                             && modelData.state !== "queued"
 
-                                    Repeater {
-                                        model: modelData.cells
-                                        delegate: AppChip {
-                                            required property var modelData
-                                            interactive: false
-                                            selected: modelData.best
-                                            text: {
-                                                switch (modelData.state) {
-                                                case "ok":
-                                                    return "%1 %2".arg(modelData.shortLabel)
-                                                                   .arg(modelData.msText)
-                                                case "failed":
-                                                    return qsTr("%1 失败").arg(modelData.shortLabel)
-                                                case "unavailable":
-                                                    return qsTr("%1 不可用").arg(modelData.shortLabel)
-                                                case "testing":
-                                                    return qsTr("%1 测试中…").arg(modelData.shortLabel)
-                                                case "queued":
-                                                    return qsTr("%1 排队").arg(modelData.shortLabel)
-                                                default:
-                                                    return modelData.shortLabel
+                                    Row {
+                                        width: parent.width
+                                        spacing: Theme.spaceSm
+
+                                        AppText {
+                                            text: modelData.model
+                                            tone: modelData.state === "failed" ? "danger" : "text"
+                                            width: Math.max(0, parent.width - bestText.implicitWidth
+                                                            - Theme.spaceSm)
+                                        }
+                                        AppText {
+                                            id: bestText
+                                            text: modelData.bestText
+                                            tone: "accent"
+                                            visible: modelData.bestText !== ""
+                                        }
+                                    }
+
+                                    AppText {
+                                        text: modelData.detail
+                                        variant: "caption"
+                                        tone: "dim"
+                                        width: parent.width
+                                        visible: modelData.detail !== ""
+                                    }
+
+                                    Flow {
+                                        width: parent.width
+                                        spacing: Theme.spaceXs
+                                        visible: modelData.cells.length > 0
+                                                 && modelData.state !== "missing"
+                                                 && modelData.state !== "queued"
+
+                                        Repeater {
+                                            model: modelData.cells
+                                            delegate: AppChip {
+                                                required property var modelData
+                                                interactive: false
+                                                selected: modelData.best
+                                                text: {
+                                                    switch (modelData.state) {
+                                                    case "ok":
+                                                        return "%1 %2".arg(modelData.shortLabel)
+                                                                       .arg(modelData.msText)
+                                                    case "failed":
+                                                        return qsTr("%1 失败").arg(modelData.shortLabel)
+                                                    case "unavailable":
+                                                        return qsTr("%1 不可用").arg(modelData.shortLabel)
+                                                    case "testing":
+                                                        return qsTr("%1 测试中…").arg(modelData.shortLabel)
+                                                    case "queued":
+                                                        return qsTr("%1 排队").arg(modelData.shortLabel)
+                                                    default:
+                                                        return modelData.shortLabel
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
 
-                                AppText {
-                                    text: modelData.note
-                                    variant: "caption"
-                                    tone: modelData.state === "failed" ? "danger" : "dim"
-                                    wrap: true
-                                    width: parent.width
-                                    visible: modelData.note !== ""
+                                    AppText {
+                                        text: modelData.note
+                                        variant: "caption"
+                                        tone: modelData.state === "failed" ? "danger" : "dim"
+                                        wrap: true
+                                        width: parent.width
+                                        visible: modelData.note !== ""
+                                    }
                                 }
                             }
                         }
-                    }
-                    AppScrollBar {
-                        anchors.fill: benchList
-                        target: benchList
-                        horizontal: false
-                    }
-
-                }
-            }
-
-            // ------------------------------------------------------ 后端与 Tile
-            SectionHeader { width: parent.width; text: qsTr("推理后端") }
-
-            AppCard {
-                width: parent.width
-                height: backendCol.implicitHeight + Theme.spaceLg * 2
-
-                Column {
-                    id: backendCol
-                    anchors.fill: parent
-                    anchors.margins: Theme.spaceLg
-                    spacing: Theme.spaceMd
-
-                    AppCombo {
-                        width: parent.width
-                        options: Sr.backends
-                        optionValue: Sr.backendPref
-                        onValuePicked: function(v) { if (v) Sr.setBackend(v) }
+                        AppScrollBar {
+                            anchors.fill: benchList
+                            target: benchList
+                            horizontal: false
+                        }
                     }
 
-                    AppText { text: qsTr("Tile 大小（0 = 自动，当前模型建议 %1）").arg(Sr.tileForModel) }
-                    AppSlider {
-                        width: parent.width
-                        from: 0
-                        to: 512
-                        stepSize: 32
-                        value: Sr.tilePreference
-                        onEdited: function(v) { Sr.setTile(v) }
-                    }
                 }
             }
 
@@ -728,6 +742,408 @@ Item {
 
             }
         }
+        }
+
+        // ------------------------------------------------------ 批量超分
+        Flickable {
+            id: batchView
+            width: parent.width
+            height: parent.height - y
+            contentHeight: batchBody.implicitHeight + Theme.spaceXxl
+            clip: true
+            opacity: page.tab === 1 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity {
+                enabled: Theme.motionEnabled
+                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+            }
+
+            Column {
+                id: batchBody
+                width: batchView.width
+                spacing: Theme.spaceMd
+
+                // ------------------------------------------------------ 可用性
+                AppCard {
+                    width: parent.width
+                    height: batchStatusCol.implicitHeight + Theme.spaceLg * 2
+
+                    Column {
+                        id: batchStatusCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        spacing: Theme.spaceXs
+
+                        AppText {
+                            text: BatchSr.canAttempt
+                                  ? qsTr("模型 %1 · %2×").arg(BatchSr.modelName).arg(BatchSr.scale)
+                                  : qsTr("超分不可用")
+                            variant: "subtitle"
+                            tone: BatchSr.canAttempt ? "text" : "danger"
+                        }
+                        AppText {
+                            text: BatchSr.canAttempt ? BatchSr.status : BatchSr.unavailableReason
+                            variant: "caption"
+                            tone: BatchSr.canAttempt ? "dim" : "danger"
+                            wrap: true
+                            width: parent.width
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------ 输入目录
+                AppCard {
+                    width: parent.width
+                    height: inCol.implicitHeight + Theme.spaceLg * 2
+
+                    Column {
+                        id: inCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        AppText { text: qsTr("输入（目录或图片）"); variant: "subtitle" }
+
+                        TextField {
+                            id: inputField
+                            Accessible.name: qsTr("输入目录")
+                            width: parent.width
+                            height: Theme.touchMin
+                            text: BatchSr.inputDir
+                            placeholderText: qsTr("包含图片的本地目录")
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            font.family: Theme.fontFamily
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: inputField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                            onEditingFinished: {
+                                BatchSr.setInputDir(text)
+                                // 用户一输入 text 的绑定就断了；不恢复的话，之后目录被
+                                // 浏览框 / 候选列表改动时输入框不会跟着变
+                                text = Qt.binding(function() { return BatchSr.inputDir })
+                            }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: Theme.spaceSm
+
+                            AppButton {
+                                text: qsTr("浏览…")
+                                variant: "secondary"
+                                visible: !page.noFolderPicker
+                                onClicked: inputDialog.open()
+                            }
+                            AppButton {
+                                text: qsTr("导入图片…")
+                                variant: "secondary"
+                                visible: !page.noFolderPicker
+                                enabled: !BatchSr.running && !BatchSr.busy
+                                onClicked: filesDialog.open()
+                            }
+                            AppButton {
+                                text: qsTr("重新扫描")
+                                variant: "ghost"
+                                enabled: BatchSr.inputDir !== "" && !BatchSr.running && !BatchSr.busy
+                                onClicked: BatchSr.scan()
+                            }
+                        }
+
+                        AppText {
+                            visible: page.noFolderPicker
+                            text: qsTr("这个平台没有目录选择器：请直接填写目录路径，"
+                                       + "或从下面的已下载目录里选一个。")
+                            variant: "caption"
+                            tone: "dim"
+                            wrap: true
+                            width: parent.width
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------ 已下载目录（无选择器时）
+                AppCard {
+                    width: parent.width
+                    height: Math.min(suggestList.contentHeight, 240) + Theme.spaceLg * 2
+                    visible: page.noFolderPicker && BatchSr.dirSuggestions.length > 0
+
+                    ListView {
+                        id: suggestList
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        model: BatchSr.dirSuggestions
+                        clip: true
+                        spacing: Theme.spaceXs
+
+                        delegate: AppListRow {
+                            required property var modelData
+                            width: suggestList.width
+                            iconName: "folder"
+                            title: modelData.split("/").pop()
+                            subtitle: modelData
+                            clickable: true
+                            onClicked: BatchSr.setInputDir(modelData)
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------ 输出目录
+                AppCard {
+                    width: parent.width
+                    height: outCol.implicitHeight + Theme.spaceLg * 2
+
+                    Column {
+                        id: outCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        AppText { text: qsTr("输出目录"); variant: "subtitle" }
+
+                        TextField {
+                            id: outputField
+                            Accessible.name: qsTr("输出目录")
+                            width: parent.width
+                            height: Theme.touchMin
+                            text: BatchSr.outputDir
+                            placeholderText: qsTr("默认与输入同级：<目录>_sr")
+                            color: Theme.text
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontBody
+                            font.family: Theme.fontFamily
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: outputField.activeFocus ? Theme.accent : Theme.divider
+                            }
+                            onEditingFinished: {
+                                BatchSr.setOutputDir(text)
+                                text = Qt.binding(function() { return BatchSr.outputDir })
+                            }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: Theme.spaceSm
+
+                            AppButton {
+                                text: qsTr("浏览…")
+                                variant: "secondary"
+                                visible: !page.noFolderPicker
+                                onClicked: outputDialog.open()
+                            }
+                            AppButton {
+                                text: qsTr("用默认目录")
+                                variant: "ghost"
+                                enabled: !BatchSr.running && !BatchSr.busy
+                                onClicked: BatchSr.useDefaultOutputDir()
+                            }
+                        }
+
+                        Row {
+                            width: parent.width
+                            spacing: Theme.spaceSm
+
+                            AppSwitch {
+                                id: skipSwitch
+                                checked: BatchSr.skipExisting
+                                onToggled: BatchSr.skipExisting = checked
+                            }
+                            AppText {
+                                text: qsTr("输出已存在时跳过（不重复超分）")
+                                variant: "caption"
+                                tone: "dim"
+                                wrap: true
+                                width: parent.width - skipSwitch.width - Theme.spaceSm
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------ 进度
+                AppCard {
+                    width: parent.width
+                    height: statCol.implicitHeight + Theme.spaceLg * 2
+
+                    Column {
+                        id: statCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        AppText {
+                            text: qsTr("共 %1 张 · 已完成 %2 · 失败 %3")
+                                  .arg(BatchSr.totalCount).arg(BatchSr.doneCount)
+                                  .arg(BatchSr.failedCount)
+                            variant: "subtitle"
+                        }
+
+                        Rectangle {
+                            width: parent.width
+                            height: Math.round(6 * Theme.fontScale)
+                            radius: height / 2
+                            color: Theme.dividerStrong
+                            opacity: BatchSr.totalCount > 0 ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity {
+                                enabled: Theme.motionEnabled
+                                NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                            }
+                            Rectangle {
+                                width: parent.width * (BatchSr.doneCount + BatchSr.failedCount)
+                                       / Math.max(1, BatchSr.totalCount)
+                                height: parent.height
+                                radius: parent.radius
+                                color: BatchSr.failedCount > 0 ? Theme.warning : Theme.accent
+                                Behavior on width {
+                                    enabled: Theme.motionEnabled
+                                    NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                                }
+                            }
+                        }
+
+                        AppText {
+                            visible: BatchSr.busy && BatchSr.currentName !== ""
+                            text: qsTr("正在处理：%1（%2%）").arg(BatchSr.currentName)
+                                                            .arg(BatchSr.currentPercent)
+                            variant: "caption"
+                            tone: "dim"
+                            width: parent.width
+                        }
+
+                        AppText {
+                            visible: BatchSr.error !== ""
+                            text: BatchSr.error
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: text
+                            variant: "caption"
+                            tone: "danger"
+                            wrap: true
+                            width: parent.width
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------ 操作
+                Flow {
+                    width: parent.width
+                    spacing: Theme.spaceSm
+
+                    AppButton {
+                        text: BatchSr.running && !BatchSr.paused ? qsTr("暂停")
+                                                                 : (BatchSr.paused ? qsTr("继续")
+                                                                                  : qsTr("开始"))
+                        enabled: BatchSr.canAttempt && BatchSr.totalCount > 0
+                        onClicked: {
+                            if (BatchSr.running && !BatchSr.paused)
+                                BatchSr.pause()
+                            else
+                                BatchSr.start()
+                        }
+                    }
+
+                    AppButton {
+                        text: qsTr("取消")
+                        variant: "secondary"
+                        enabled: BatchSr.running || BatchSr.busy
+                        onClicked: BatchSr.cancel()
+                    }
+
+                    AppButton {
+                        text: qsTr("重试失败")
+                        variant: "secondary"
+                        enabled: BatchSr.failedCount > 0 && BatchSr.canAttempt
+                        onClicked: BatchSr.retryFailed()
+                    }
+
+                    AppButton {
+                        text: qsTr("清空")
+                        variant: "ghost"
+                        enabled: BatchSr.totalCount > 0 && !BatchSr.busy
+                        onClicked: clearConfirm.open()
+                    }
+                }
+
+                // ------------------------------------------------------ 列表
+                SectionHeader {
+                    width: parent.width
+                    text: qsTr("图片（%1）").arg(BatchSr.totalCount)
+                }
+
+                EmptyState {
+                    width: parent.width
+                    opacity: BatchSr.totalCount === 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
+                    iconName: "folder"
+                    title: qsTr("还没有图片")
+                    description: qsTr("选一个本地目录或导入图片，这里会列出待处理的图片。")
+                }
+
+                AppCard {
+                    width: parent.width
+                    height: Math.min(itemList.contentHeight, 420) + Theme.spaceLg * 2
+                    opacity: BatchSr.totalCount > 0 ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        enabled: Theme.motionEnabled
+                        NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
+                    }
+                    ListView {
+                        id: itemList
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceLg
+                        model: BatchSr.items
+                        clip: true
+                        spacing: Theme.spaceXs
+
+                        delegate: AppListRow {
+                            required property var modelData
+                            width: itemList.width
+                            iconName: modelData.state === 2 ? "check"
+                                      : (modelData.state === 3 ? "info"
+                                         : (modelData.state === 1 ? "sparkle" : "clock"))
+                            title: modelData.name
+                            danger: modelData.state === 3
+                            subtitle: {
+                                if (modelData.state === 3)
+                                    return modelData.error
+                                if (modelData.state === 2)
+                                    return modelData.note !== ""
+                                            ? modelData.note
+                                            : qsTr("完成 · %1 ms").arg(Math.round(modelData.ms))
+                                if (modelData.state === 1)
+                                    return qsTr("处理中 %1%").arg(BatchSr.currentPercent)
+                                return qsTr("待处理")
+                            }
+
+                            AppIconButton {
+                                iconName: "refresh"
+                                accessibleName: qsTr("重试")
+                                visible: modelData.state === 3
+                                enabled: BatchSr.canAttempt
+                                onClicked: BatchSr.retry(modelData.index)
+                            }
+                        }
+                    }
+                    AppScrollBar {
+                        anchors.fill: itemList
+                        target: itemList
+                        horizontal: false
+                    }
+                }
+            }
+        }
     }
 
     ConfirmDialog {
@@ -737,6 +1153,15 @@ Item {
         confirmText: qsTr("卸载")
         danger: true
         onConfirmed: Sr.uninstallPackage(uninstallTarget.file, uninstallTarget.inPluginDir)
+    }
+
+    ConfirmDialog {
+        id: clearConfirm
+        title: qsTr("清空列表")
+        message: qsTr("将清空当前列表并丢弃进度，已写出的图片文件不会被删除。")
+        confirmText: qsTr("清空")
+        danger: true
+        onConfirmed: BatchSr.clear()
     }
 
     QtObject {
@@ -752,6 +1177,11 @@ Item {
 
     Connections {
         target: Sr.bench
+        function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
+    }
+
+    Connections {
+        target: BatchSr
         function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
     }
 }

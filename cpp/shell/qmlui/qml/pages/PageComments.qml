@@ -34,10 +34,11 @@ Item {
             width: parent.width
             height: parent.height - y - composer.height - Theme.spaceMd
 
-            SkeletonList {
+            SkeletonCommentList {
                 anchors.fill: parent
-                anchors.margins: Theme.spaceSm
                 count: 4
+                withAlbum: false
+                withActions: true
                 visible: Comments.loading && Comments.comments.length === 0
             }
 

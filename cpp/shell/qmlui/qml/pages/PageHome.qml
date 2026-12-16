@@ -83,20 +83,27 @@ Item {
             anchors.margins: Theme.spaceMd
             spacing: Theme.spaceMd
 
-            Skeleton { width: parent.width; height: Theme.touchMin }
-            // Flow 会按可用宽度换行：窄屏（360/400）下 3×160 的固定卡片
-            // 不能再用 Row 硬排，否则右边界会冲出版心（T-VIEWPORT-MATRIX）。
             Flow {
                 width: parent.width
-                spacing: Theme.spaceMd
+                spacing: Theme.spaceXs
+
                 Repeater {
-                    model: 3
-                    delegate: Column {
-                        spacing: Theme.spaceXs
-                        Skeleton { width: 160; height: 213 }
-                        Skeleton { width: 160; height: Theme.fontCaption }
-                        Skeleton { width: 100; height: Theme.fontCaption }
+                    model: [64, 80, 56]
+                    delegate: Skeleton {
+                        required property var modelData
+                        width: Math.round(modelData * Theme.fontScale)
+                        height: Theme.touchMin
                     }
+                }
+            }
+
+            Item {
+                width: parent.width
+                height: parent.height - y
+
+                SkeletonGrid {
+                    anchors.fill: parent
+                    count: 8
                 }
             }
         }

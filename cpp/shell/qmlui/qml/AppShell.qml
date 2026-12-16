@@ -1,8 +1,8 @@
 // 应用外壳：导航 + 页面栈 + 全局顶栏 + 桌面侧栏 / 移动底栏。
 //
-// 信息架构（相对旧层 17 个侧栏项收敛为 5 个顶层页签）：
+// 信息架构（相对旧层 17 个侧栏项收敛为 4 个顶层页签）：
 //   home 首页 / category 分类与排行 / library 书架（收藏·本地·历史）
-//   downloads 下载 / me 我的（账号·设置·超分·代理·网络存储·帮助·关于）
+//   me 我的（下载队列·批量下载·账号·设置·超分·代理·网络存储·帮助·关于）
 // 搜索是全局入口（顶栏 + 快捷键），不再是与首页并列的侧栏项。
 //
 // 换页语义沿用旧层已取证的行为：push/pop 位移，同级切换不位移只淡入。
@@ -30,8 +30,8 @@ Item {
     //   fade  —— 沉浸式页面（阅读器）：整页淡入 + 轻微放大，不位移
     readonly property var pageMotion: ({
         "reader": "fade",
-        "settings": "sheet", "proxy": "sheet", "sr": "sheet", "batchSr": "sheet",
-        "batchAdd": "sheet", "account": "sheet", "help": "sheet", "about": "sheet",
+        "settings": "sheet", "proxy": "sheet", "sr": "sheet",
+        "downloads": "sheet", "account": "sheet", "help": "sheet", "about": "sheet",
         "nas": "sheet"
     })
     // push / pop 进入用：目标页的风格
@@ -47,7 +47,6 @@ Item {
         { id: "home", title: qsTr("首页"), icon: "home" },
         { id: "category", title: qsTr("分类"), icon: "grid" },
         { id: "library", title: qsTr("书架"), icon: "heart" },
-        { id: "downloads", title: qsTr("下载"), icon: "download" },
         { id: "me", title: qsTr("我的"), icon: "user" }
     ]
 
@@ -63,7 +62,7 @@ Item {
             "home": cHome, "category": cCategory, "library": cLibrary,
             "downloads": cDownloads, "me": cMe, "search": cSearch,
             "detail": cDetail, "reader": cReader, "settings": cSettings,
-            "proxy": cProxy, "sr": cSr, "batchSr": cBatchSr, "batchAdd": cBatchAdd,
+            "proxy": cProxy, "sr": cSr,
             "account": cAccount,
             "help": cHelp, "about": cAbout, "nas": cNas, "comments": cComments,
             "myComments": cMyComments, "allComments": cAllComments,
@@ -81,8 +80,6 @@ Item {
         Component { id: cSettings; PageSettings {} }
         Component { id: cProxy; PageProxy {} }
         Component { id: cSr; PageSr {} }
-        Component { id: cBatchSr; PageBatchSr {} }
-        Component { id: cBatchAdd; PageBatchAdd {} }
         Component { id: cAccount; PageAccount {} }
         Component { id: cHelp; PageHelp {} }
         Component { id: cAbout; PageAbout {} }
@@ -122,8 +119,7 @@ Item {
             return "me"
         case "proxy":
         case "sr":
-        case "batchSr":
-        case "batchAdd":
+        case "downloads":
         case "account":
         case "help":
         case "about":
@@ -222,6 +218,21 @@ Item {
         stack.replace(componentFor(t.page), { params: t.params, pageId: t.page },
                       StackView.Immediate)
         syncNav()
+    }
+
+    // 打开搜索：若当前已在搜索页，不重复压栈（否则会出现一层套一层的搜索页，
+    // 返回键像是在搜索页里出不去），而是把当前搜索页复位为初始态。
+    function openSearch(params) {
+        var p = params || ({ autoFocus: true })
+        var item = stack.currentItem
+        if (item && item.pageId === "search") {
+            if (p.keyword && item.startKeywordSearch)
+                item.startKeywordSearch(p.keyword)
+            else if (item.resetSearchPage)
+                item.resetSearchPage()
+            return
+        }
+        Nav.push("search", p)
     }
 
     function popPage() {
@@ -433,7 +444,7 @@ Item {
                 AppIconButton {
                     iconName: "search"
                     accessibleName: qsTr("搜索")
-                    onClicked: Nav.push("search", { autoFocus: true })
+                    onClicked: shell.openSearch({ autoFocus: true })
                 }
             }
         }
@@ -442,7 +453,7 @@ Item {
     // ------------------------------------------------------------ 桌面侧栏
     Rectangle {
         id: rail
-        width: shell.compact ? 0 : 76
+        width: shell.compact ? 0 : Math.round(76 * Theme.fontScale)
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
@@ -463,8 +474,8 @@ Item {
                 model: shell.tabs
                 delegate: Item {
                     required property var modelData
-                    width: 64
-                    height: 56
+                    width: Math.round(64 * Theme.fontScale)
+                    height: Math.round(56 * Theme.fontScale)
 
                     Rectangle {
                         anchors.fill: parent
@@ -569,7 +580,7 @@ Item {
             event.accepted = true
         } else if ((event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier))
                    || event.key === Qt.Key_Slash) {
-            Nav.push("search", { autoFocus: true })
+            shell.openSearch({ autoFocus: true })
             event.accepted = true
         }
     }

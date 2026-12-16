@@ -628,6 +628,12 @@ Item {
                               + " firstRow=" + r.firstRow
                               + " cellWidth=" + r.cellWidth
                               + " viewCellWidth=" + r.viewCellWidth)
+                if (w >= 360) {
+                    Regress.check(r.columns >= 2,
+                                  "[GRID] " + w + "dp 手机竖屏至少两列",
+                                  "columns >= 2",
+                                  "columns=" + r.columns + " cellWidth=" + r.cellWidth)
+                }
                 Regress.check(r.cellWidth > 0 && r.cellWidth <= r.width
                               && r.viewCellWidth >= r.cellWidth,
                               "[GRID] " + w + "dp cellWidth 合法且 ≤ 探测宽度",
@@ -1243,32 +1249,40 @@ Item {
                           + " ui/themeAccent=" + Regress.iniValue("ui/themeAccent"))
         }, 60)
 
-        addStep("字号缩放往返", function() {
+        addStep("界面缩放往返", function() {
             Settings.fontScale = 1.2
         }, function() {
-            Regress.check(Math.abs(Theme.fontScale - 1.2) < 0.001 && Theme.fontBody === 17,
-                          "字号缩放改了能读回且令牌跟着变",
-                          "fontScale=1.2 fontBody=17",
-                          "fontScale=" + Theme.fontScale + " fontBody=" + Theme.fontBody)
+            Regress.check(Math.abs(Theme.fontScale - 1.2) < 0.001 && Theme.fontBody === 17
+                          && Theme.spaceMd === 14 && Theme.radiusMd === 10
+                          && Theme.touchMin === 53,
+                          "界面缩放改了能读回且字体/间距/圆角/触控尺寸跟着变",
+                          "fontScale=1.2 fontBody=17 spaceMd=14 radiusMd=10 touchMin=53",
+                          "fontScale=" + Theme.fontScale + " fontBody=" + Theme.fontBody
+                          + " spaceMd=" + Theme.spaceMd + " radiusMd=" + Theme.radiusMd
+                          + " touchMin=" + Theme.touchMin)
             Regress.check(Regress.iniValue("ui/fontScale") === "120",
-                          "字号缩放落盘到 ui.ini", "120", Regress.iniValue("ui/fontScale"))
+                          "界面缩放落盘到 ui.ini", "120", Regress.iniValue("ui/fontScale"))
         }, 60)
 
-        addStep("字号缩放夹紧", function() {
+        addStep("界面缩放夹紧", function() {
             Settings.fontScale = 9
         }, function() {
             Regress.check(Math.abs(Theme.fontScale - 1.5) < 0.001,
-                          "字号缩放越界被夹到上限 1.5",
+                          "界面缩放越界被夹到上限 1.5",
                           "1.5", String(Theme.fontScale))
         }, 60)
 
-        addStep("字号缩放复位", function() {
+        addStep("界面缩放复位", function() {
             Settings.fontScale = 1.0
         }, function() {
-            Regress.check(Math.abs(Theme.fontScale - 1.0) < 0.001 && Theme.fontBody === 14,
-                          "字号缩放可复位",
-                          "fontScale=1.0 fontBody=14",
-                          "fontScale=" + Theme.fontScale + " fontBody=" + Theme.fontBody)
+            Regress.check(Math.abs(Theme.fontScale - 1.0) < 0.001 && Theme.fontBody === 14
+                          && Theme.spaceMd === 12 && Theme.radiusMd === 8
+                          && Theme.touchMin === 44,
+                          "界面缩放可复位",
+                          "fontScale=1.0 fontBody=14 spaceMd=12 radiusMd=8 touchMin=44",
+                          "fontScale=" + Theme.fontScale + " fontBody=" + Theme.fontBody
+                          + " spaceMd=" + Theme.spaceMd + " radiusMd=" + Theme.radiusMd
+                          + " touchMin=" + Theme.touchMin)
         }, 60)
 
         addStep("阅读偏好往返", function() {

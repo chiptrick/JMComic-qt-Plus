@@ -322,168 +322,6 @@
         </message>
     </context>
     <context>
-        <name>PageBatchSr</name>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="15" />
-            <source>批量超分</source>
-            <translation>Batch Super Resolution</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="30" />
-            <source>选择图片目录</source>
-            <translation>Choose image folder</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="36" />
-            <source>选择输出目录</source>
-            <translation>Choose output folder</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="64" />
-            <source>模型 %1 · %2×</source>
-            <translation>Model %1 · %2×</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="65" />
-            <source>超分不可用</source>
-            <translation>Super resolution unavailable</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="90" />
-            <location filename="../qml/pages/PageBatchSr.qml" line="94" />
-            <source>输入目录</source>
-            <translation>Input folder</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="98" />
-            <source>包含图片的本地目录</source>
-            <translation>Local folder containing images</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="122" />
-            <location filename="../qml/pages/PageBatchSr.qml" line="214" />
-            <source>浏览…</source>
-            <translation>Browse…</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="128" />
-            <source>重新扫描</source>
-            <translation>Rescan</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="137" />
-            <source>这个平台没有目录选择器：请直接填写目录路径，或从下面的已下载目录里选一个。</source>
-            <translation>This platform has no folder picker. Enter the folder path directly or choose one of the downloaded folders below.</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="184" />
-            <location filename="../qml/pages/PageBatchSr.qml" line="188" />
-            <source>输出目录</source>
-            <translation>Output folder</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="192" />
-            <source>默认与输入同级：&lt;目录&gt;_sr</source>
-            <translation>Defaults next to the input: &lt;folder&gt;_sr</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="220" />
-            <source>用默认目录</source>
-            <translation>Use default folder</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="237" />
-            <source>输出已存在时跳过（不重复超分）</source>
-            <translation>Skip existing outputs (do not upscale again)</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="260" />
-            <source>共 %1 张 · 已完成 %2 · 失败 %3</source>
-            <translation>%1 images · %2 done · %3 failed</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="288" />
-            <source>正在处理：%1（%2%）</source>
-            <translation>Processing: %1 (%2%)</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="314" />
-            <source>暂停</source>
-            <translation>Pause</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="315" />
-            <source>继续</source>
-            <translation>Resume</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="316" />
-            <source>开始</source>
-            <translation>Start</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="327" />
-            <source>取消</source>
-            <translation>Cancel</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="334" />
-            <source>重试失败</source>
-            <translation>Retry failed</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="341" />
-            <location filename="../qml/pages/PageBatchSr.qml" line="421" />
-            <source>清空</source>
-            <translation>Clear</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="351" />
-            <source>图片（%1）</source>
-            <translation>Images (%1)</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="363" />
-            <source>还没有图片</source>
-            <translation>No images yet</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="364" />
-            <source>选一个本地目录，这里会按文件名列出里面的图片。</source>
-            <translation>Choose a local folder; its images will be listed by filename.</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="398" />
-            <source>完成 · %1 ms</source>
-            <translation>Done · %1 ms</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="400" />
-            <source>处理中 %1%</source>
-            <translation>Processing %1%</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="401" />
-            <source>待处理</source>
-            <translation>Pending</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="406" />
-            <source>重试</source>
-            <translation>Retry</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="419" />
-            <source>清空列表</source>
-            <translation>Clear list</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/PageBatchSr.qml" line="420" />
-            <source>将清空当前列表并丢弃进度，已写出的图片文件不会被删除。</source>
-            <translation>This will clear the current list and discard progress. Images already written will not be deleted.</translation>
-        </message>
-    </context>
-    <context>
         <name>PageCategory</name>
         <message>
             <location filename="../qml/pages/PageCategory.qml" line="11" />
@@ -1186,6 +1024,11 @@
             <source>版本 %1</source>
             <translation>Version %1</translation>
         </message>
+        <message>
+            <location filename="../qml/pages/PageMe.qml" line="95" />
+            <source>模型与批量超分</source>
+            <translation>Models &amp; batch SR</translation>
+        </message>
     </context>
     <context>
         <name>PageNas</name>
@@ -1785,9 +1628,14 @@
             <translation>Teal</translation>
         </message>
         <message>
-            <location filename="../qml/pages/PageSettings.qml" line="77" />
-            <source>界面缩放</source>
-            <translation>Interface scale</translation>
+            <location filename="../qml/pages/PageSettings.qml" line="141" />
+            <source>页面大小（界面缩放）</source>
+            <translation>Page size (interface scale)</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSettings.qml" line="152" />
+            <source>自定义页面大小：字体、间距、圆角、卡片与控件一起缩放。</source>
+            <translation>Custom page size: fonts, spacing, corner radii, cards, and controls scale together.</translation>
         </message>
         <message>
             <location filename="../qml/pages/PageSettings.qml" line="108" />
@@ -2126,6 +1974,175 @@
             <location filename="../qml/pages/PageSr.qml" line="522" />
             <source>将删除已下载的模型文件，需要时可在应用内重新下载。</source>
             <translation>This will delete the downloaded model files; you can download them again in the app if needed.</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="15" />
+            <source>批量超分</source>
+            <translation>Batch Super Resolution</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="30" />
+            <source>选择图片目录</source>
+            <translation>Choose image folder</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="36" />
+            <source>选择输出目录</source>
+            <translation>Choose output folder</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="64" />
+            <source>模型 %1 · %2×</source>
+            <translation>Model %1 · %2×</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="65" />
+            <source>超分不可用</source>
+            <translation>Super resolution unavailable</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="90" />
+            <location filename="../qml/pages/PageSr.qml" line="94" />
+            <source>输入目录</source>
+            <translation>Input folder</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="98" />
+            <source>包含图片的本地目录</source>
+            <translation>Local folder containing images</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="122" />
+            <location filename="../qml/pages/PageSr.qml" line="214" />
+            <source>浏览…</source>
+            <translation>Browse…</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="128" />
+            <source>重新扫描</source>
+            <translation>Rescan</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="137" />
+            <source>这个平台没有目录选择器：请直接填写目录路径，或从下面的已下载目录里选一个。</source>
+            <translation>This platform has no folder picker. Enter the folder path directly or choose one of the downloaded folders below.</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="184" />
+            <location filename="../qml/pages/PageSr.qml" line="188" />
+            <source>输出目录</source>
+            <translation>Output folder</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="192" />
+            <source>默认与输入同级：&lt;目录&gt;_sr</source>
+            <translation>Defaults next to the input: &lt;folder&gt;_sr</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="220" />
+            <source>用默认目录</source>
+            <translation>Use default folder</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="237" />
+            <source>输出已存在时跳过（不重复超分）</source>
+            <translation>Skip existing outputs (do not upscale again)</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="260" />
+            <source>共 %1 张 · 已完成 %2 · 失败 %3</source>
+            <translation>%1 images · %2 done · %3 failed</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="288" />
+            <source>正在处理：%1（%2%）</source>
+            <translation>Processing: %1 (%2%)</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="314" />
+            <source>暂停</source>
+            <translation>Pause</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="315" />
+            <source>继续</source>
+            <translation>Resume</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="316" />
+            <source>开始</source>
+            <translation>Start</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="327" />
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="334" />
+            <source>重试失败</source>
+            <translation>Retry failed</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="341" />
+            <location filename="../qml/pages/PageSr.qml" line="421" />
+            <source>清空</source>
+            <translation>Clear</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="351" />
+            <source>图片（%1）</source>
+            <translation>Images (%1)</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="363" />
+            <source>还没有图片</source>
+            <translation>No images yet</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="364" />
+            <source>选一个本地目录，这里会按文件名列出里面的图片。</source>
+            <translation>Choose a local folder; its images will be listed by filename.</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="398" />
+            <source>完成 · %1 ms</source>
+            <translation>Done · %1 ms</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="400" />
+            <source>处理中 %1%</source>
+            <translation>Processing %1%</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="401" />
+            <source>待处理</source>
+            <translation>Pending</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="406" />
+            <source>重试</source>
+            <translation>Retry</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="419" />
+            <source>清空列表</source>
+            <translation>Clear list</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="420" />
+            <source>将清空当前列表并丢弃进度，已写出的图片文件不会被删除。</source>
+            <translation>This will clear the current list and discard progress. Images already written will not be deleted.</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="95" />
+            <source>模型与设置</source>
+            <translation>Models &amp; Settings</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/PageSr.qml" line="100" />
+            <source>批量超分（%1）</source>
+            <translation>Batch SR (%1)</translation>
         </message>
     </context>
     <context>

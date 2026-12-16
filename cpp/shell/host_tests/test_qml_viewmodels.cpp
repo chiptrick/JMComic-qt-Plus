@@ -2224,6 +2224,13 @@ int main(int argc, char **argv)
         CHECK(SafPicker::DisplayPath(
                   "content://com.android.externalstorage.documents/tree/primary%3ADownload")
               == "primary:Download");
+        CHECK(SafPicker::TreeDocIdToLocalPath("primary:Download/foo", "/root")
+              == "/root/Download/foo");
+        CHECK(SafPicker::TreeDocIdToLocalPath("primary:", "/root") == "/root");
+        CHECK(SafPicker::TreeDocIdToLocalPath("raw:/storage/emulated/0/Download", "/root")
+              == "/storage/emulated/0/Download");
+        CHECK(SafPicker::TreeDocIdToLocalPath("primary:Download/../etc", "/root").isEmpty());
+        CHECK(SafPicker::TreeDocIdToLocalPath("no-colon", "/root").isEmpty());
         bool called = false;
         SafPicker::PickTree([&called](bool ok, const QString &, const QString &) {
             called = true;

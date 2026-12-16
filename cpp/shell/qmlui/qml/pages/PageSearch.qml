@@ -49,10 +49,30 @@ Item {
             Search.search(Search.query)
     }
 
+    function submitSearch() {
+        Search.search(field.text)
+    }
+
+    // 再次进入搜索页：回到初始态（关键词清空、显示最近搜索），不残留上次结果
+    function resetSearchPage() {
+        field.text = ""
+        Search.reset()
+        field.forceActiveFocus()
+    }
+
+    function startKeywordSearch(keyword) {
+        field.text = keyword
+        Search.search(keyword)
+    }
+
     Component.onCompleted: {
         if (params && params.keyword) {
             field.text = params.keyword
+            Search.reset()
             Search.search(params.keyword)
+        } else {
+            field.text = ""
+            Search.reset()
         }
         if (params && params.autoFocus)
             field.forceActiveFocus()
@@ -63,13 +83,27 @@ Item {
         anchors.margins: Theme.spaceMd
         spacing: Theme.spaceMd
 
-        AppSearchField {
-            id: field
+        Row {
             width: parent.width
-            placeholder: qsTr("搜索作品 / 作者 / 标签")
-            autoFocusOnShow: page.params && page.params.autoFocus === true
-            onSubmitted: function(text) { Search.search(text) }
-            onCleared: Search.search("")
+            spacing: Theme.spaceSm
+
+            AppSearchField {
+                id: field
+                width: parent.width - searchBtn.width - Theme.spaceSm
+                placeholder: qsTr("搜索作品 / 作者 / 标签")
+                autoFocusOnShow: page.params && page.params.autoFocus === true
+                onSubmitted: page.submitSearch()
+                onCleared: Search.reset()
+            }
+
+            // 明确的搜索按钮：移动端软键盘的完成键常被系统当作“下一项”，
+            // 不能只依赖回车/IME action 触发。
+            AppButton {
+                id: searchBtn
+                text: qsTr("搜索")
+                focusPolicy: Qt.NoFocus
+                onClicked: page.submitSearch()
+            }
         }
 
         Flow {
@@ -90,6 +124,7 @@ Item {
             AppButton {
                 text: page.filtersOpen ? qsTr("收起筛选") : qsTr("高级筛选")
                 variant: "ghost"
+                focusPolicy: Qt.NoFocus
                 onClicked: page.filtersOpen = !page.filtersOpen
             }
 
@@ -134,6 +169,7 @@ Item {
                     id: yearCombo
                     objectName: "searchYearCombo"
                     width: 120
+                    focusPolicy: Qt.NoFocus
                     options: page.years
                     optionValue: Search.year
                     onValuePicked: function(v) { Search.year = v === null ? "" : v; page.applyFilter() }
@@ -149,6 +185,7 @@ Item {
                     id: monthCombo
                     objectName: "searchMonthCombo"
                     width: 120
+                    focusPolicy: Qt.NoFocus
                     options: page.months
                     optionValue: Search.month
                     onValuePicked: function(v) { Search.month = v === null ? "" : v; page.applyFilter() }
@@ -170,6 +207,7 @@ Item {
                 width: parent.width
                 text: qsTr("最近搜索")
                 actionText: Search.history.length > 0 ? qsTr("清空") : ""
+                actionFocusable: false
                 onActionClicked: page.confirmClearHistory()
             }
 
@@ -238,10 +276,9 @@ Item {
             enabled: Theme.motionEnabled
             NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
         }
-        SkeletonList {
+        SkeletonGrid {
             anchors.fill: parent
-            anchors.margins: Theme.spaceMd
-            count: 6
+            count: 8
         }
         Column {
             anchors.centerIn: parent

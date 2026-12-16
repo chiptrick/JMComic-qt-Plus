@@ -7,6 +7,9 @@ Item {
 
     property string text: ""
     property string actionText: ""
+    // 某些页（如搜索页）只有输入框需要保留在焦点链里，避免 Android IME 的完成键
+    // 变成“下一项”把焦点移走而不是提交搜索。
+    property bool actionFocusable: true
     signal actionClicked
 
     implicitHeight: Math.max(Theme.touchMin, content.implicitHeight + Theme.spaceSm * 2)
@@ -31,6 +34,7 @@ Item {
             text: root.actionText
             variant: "ghost"
             visible: root.actionText !== ""
+            focusPolicy: root.actionFocusable ? Qt.StrongFocus : Qt.NoFocus
             onClicked: root.actionClicked()
             anchors.verticalCenter: parent.verticalCenter
         }

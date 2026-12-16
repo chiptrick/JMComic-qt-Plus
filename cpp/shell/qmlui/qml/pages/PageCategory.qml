@@ -190,10 +190,9 @@ Item {
                     width: parent.width
                     height: parent.height - y
 
-                    SkeletonList {
+                    SkeletonGrid {
                         anchors.fill: parent
-                        anchors.margins: Theme.spaceMd
-                        count: 5
+                        count: 8
                         visible: Category.treeLoading || Category.resultLoading
                     }
 
@@ -321,10 +320,9 @@ Item {
                     width: parent.width
                     height: parent.height - y
 
-                    SkeletonList {
+                    SkeletonGrid {
                         anchors.fill: parent
-                        anchors.margins: Theme.spaceMd
-                        count: 5
+                        count: 8
                         visible: Category.loading
                     }
 

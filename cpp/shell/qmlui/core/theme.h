@@ -22,6 +22,7 @@ class Theme : public QObject
     Q_PROPERTY(bool dark READ dark NOTIFY changed)
     Q_PROPERTY(QString accentName READ accentName WRITE setAccentName NOTIFY changed)
     Q_PROPERTY(QString themeName READ themeName NOTIFY changed)
+    // 界面整体缩放：同时缩放字体、间距、圆角、触控尺寸与卡片
     Q_PROPERTY(qreal fontScale READ fontScale WRITE setFontScale NOTIFY changed)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
 
@@ -52,18 +53,18 @@ class Theme : public QObject
     Q_PROPERTY(QColor readerDim READ readerDim CONSTANT)
     Q_PROPERTY(QColor nightTint READ nightTint CONSTANT)
 
-    // 间距（4 的倍数）
-    Q_PROPERTY(int spaceXs READ spaceXs CONSTANT)
-    Q_PROPERTY(int spaceSm READ spaceSm CONSTANT)
-    Q_PROPERTY(int spaceMd READ spaceMd CONSTANT)
-    Q_PROPERTY(int spaceLg READ spaceLg CONSTANT)
-    Q_PROPERTY(int spaceXl READ spaceXl CONSTANT)
-    Q_PROPERTY(int spaceXxl READ spaceXxl CONSTANT)
+    // 间距（4 的倍数，已乘 fontScale）
+    Q_PROPERTY(int spaceXs READ spaceXs NOTIFY changed)
+    Q_PROPERTY(int spaceSm READ spaceSm NOTIFY changed)
+    Q_PROPERTY(int spaceMd READ spaceMd NOTIFY changed)
+    Q_PROPERTY(int spaceLg READ spaceLg NOTIFY changed)
+    Q_PROPERTY(int spaceXl READ spaceXl NOTIFY changed)
+    Q_PROPERTY(int spaceXxl READ spaceXxl NOTIFY changed)
 
-    // 圆角
-    Q_PROPERTY(int radiusSm READ radiusSm CONSTANT)
-    Q_PROPERTY(int radiusMd READ radiusMd CONSTANT)
-    Q_PROPERTY(int radiusLg READ radiusLg CONSTANT)
+    // 圆角（已乘 fontScale）
+    Q_PROPERTY(int radiusSm READ radiusSm NOTIFY changed)
+    Q_PROPERTY(int radiusMd READ radiusMd NOTIFY changed)
+    Q_PROPERTY(int radiusLg READ radiusLg NOTIFY changed)
 
     // 字号（已乘 fontScale）
     Q_PROPERTY(int fontCaption READ fontCaption NOTIFY changed)
@@ -84,8 +85,8 @@ class Theme : public QObject
     Q_PROPERTY(int durationBase READ durationBase NOTIFY changed)
     Q_PROPERTY(int durationSlow READ durationSlow NOTIFY changed)
 
-    // 触控命中区下限（dp）：旧层 PolishHitTargets 强制 44dp，新层统一遵守
-    Q_PROPERTY(int touchMin READ touchMin CONSTANT)
+    // 触控命中区下限（dp，已乘 fontScale）：旧层 PolishHitTargets 强制 44dp，新层统一遵守
+    Q_PROPERTY(int touchMin READ touchMin NOTIFY changed)
 
 public:
     static Theme &I();
@@ -134,16 +135,16 @@ public:
     QColor readerDim() const { return readerDim_; }
     QColor nightTint() const { return nightTint_; }
 
-    int spaceXs() const { return 4; }
-    int spaceSm() const { return 8; }
-    int spaceMd() const { return 12; }
-    int spaceLg() const { return 16; }
-    int spaceXl() const { return 24; }
-    int spaceXxl() const { return 32; }
+    int spaceXs() const { return scaled(4); }
+    int spaceSm() const { return scaled(8); }
+    int spaceMd() const { return scaled(12); }
+    int spaceLg() const { return scaled(16); }
+    int spaceXl() const { return scaled(24); }
+    int spaceXxl() const { return scaled(32); }
 
-    int radiusSm() const { return 4; }
-    int radiusMd() const { return 8; }
-    int radiusLg() const { return 12; }
+    int radiusSm() const { return scaled(4); }
+    int radiusMd() const { return scaled(8); }
+    int radiusLg() const { return scaled(12); }
 
     int fontCaption() const { return scaled(12); }
     int fontBody() const { return scaled(14); }
@@ -174,7 +175,7 @@ public:
     int durationBase() const { return scalarDuration(lowPerformance_ ? 90 : 180); }
     int durationSlow() const { return scalarDuration(lowPerformance_ ? 120 : 240); }
 
-    int touchMin() const { return 44; }
+    int touchMin() const { return scaled(44); }
 
 signals:
     void changed();

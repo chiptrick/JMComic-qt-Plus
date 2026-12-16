@@ -313,7 +313,7 @@ Item {
                     TextArea {
                         id: customIp
                         width: parent.width
-                        height: 96
+                        height: Math.round(96 * Theme.fontScale)
                         text: Proxy.customIpText
                         color: Theme.text
                         font.pixelSize: Theme.fontBody

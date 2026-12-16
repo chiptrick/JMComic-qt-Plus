@@ -13,8 +13,8 @@ Item {
     property string pageId: "settings"
     property string pageTitle: qsTr("设置")
 
-    // Qt 在 Android 上没有目录选择器：这时不给一个点不动的按钮，改成手填路径
-    readonly property bool noFolderPicker: Qt.platform.os === "android"
+    // Android 没有 Qt FolderDialog，改用系统 SAF 目录选择器（选完映射为本机路径）
+    readonly property bool useSafPicker: Qt.platform.os === "android"
 
     // 目录修改是危险操作：先记下待改的路径，确认框点了「确认」才落盘
     property string pendingCacheDir: ""
@@ -39,6 +39,20 @@ Item {
             page.pendingDownloadDir = Settings.urlToPath(selectedFolder.toString())
             page.editDownloadDir()
         }
+    }
+
+    function browseCacheDir() {
+        if (page.useSafPicker)
+            Settings.pickCacheDirSaf()
+        else
+            cacheDialog.open()
+    }
+
+    function browseDownloadDir() {
+        if (page.useSafPicker)
+            Settings.pickDownloadDirSaf()
+        else
+            downloadDialog.open()
     }
 
     function editCacheDir() {
@@ -124,16 +138,22 @@ Item {
                         }
                     }
 
-                    AppText { text: qsTr("界面缩放") }
+                    AppText { text: qsTr("页面大小（界面缩放）") }
                     AppSlider {
                         width: parent.width
-                        from: 0.85
-                        to: 1.5
-                        stepSize: 0.05
-                        decimals: 2
-                        value: Settings.fontScale
-                        unit: "×"
-                        onEdited: function(v) { Settings.fontScale = v }
+                        from: 85
+                        to: 150
+                        stepSize: 5
+                        value: Math.round(Settings.fontScale * 100)
+                        unit: "%"
+                        onEdited: function(v) { Settings.fontScale = v / 100 }
+                    }
+                    AppText {
+                        text: qsTr("自定义页面大小：字体、间距、圆角、卡片与控件一起缩放。")
+                        variant: "caption"
+                        tone: "dim"
+                        wrap: true
+                        width: parent.width
                     }
 
                     // 动效开关：与系统「减少动效」取与。系统开启时开关只读，
@@ -303,8 +323,7 @@ Item {
                             id: cacheBrowseBtn
                             text: qsTr("浏览…")
                             variant: "secondary"
-                            visible: !page.noFolderPicker
-                            onClicked: cacheDialog.open()
+                            onClicked: page.browseCacheDir()
                         }
                     }
 
@@ -359,8 +378,7 @@ Item {
                             id: downloadBrowseBtn
                             text: qsTr("浏览…")
                             variant: "secondary"
-                            visible: !page.noFolderPicker
-                            onClicked: downloadDialog.open()
+                            onClicked: page.browseDownloadDir()
                         }
                     }
 
@@ -468,7 +486,7 @@ Item {
                         id: hideField
                         Accessible.name: qsTr("屏蔽词")
                         width: parent.width
-                        height: 120
+                        height: Math.round(120 * Theme.fontScale)
                         text: Settings.hideWordsText
                         color: Theme.text
                         font.pixelSize: Theme.fontBody
@@ -724,7 +742,7 @@ Item {
                         id: uaField
                         Accessible.name: qsTr("UA 列表")
                         width: parent.width
-                        height: 96
+                        height: Math.round(96 * Theme.fontScale)
                         text: Settings.uaPoolText
                         color: Theme.text
                         font.pixelSize: Theme.fontBody
@@ -778,36 +796,6 @@ Item {
                         }
                     }
 
-                    // Android SAF：桌面没有这个能力，整块不显示（不给点不动的按钮）
-                    Column {
-                        width: parent.width
-                        spacing: Theme.spaceSm
-                        visible: Settings.safSupported
-
-                        AppText { text: qsTr("系统目录授权（SAF）") }
-                        AppText {
-                            text: Settings.safTreeName !== ""
-                                  ? qsTr("已授权：%1").arg(Settings.safTreeName)
-                                  : qsTr("尚未授权目录")
-                            variant: "caption"
-                            tone: "dim"
-                            wrap: true
-                            width: parent.width
-                        }
-                        Row {
-                            spacing: Theme.spaceSm
-                            AppButton {
-                                text: qsTr("选择目录")
-                                variant: "secondary"
-                                onClicked: Settings.pickSafTree()
-                            }
-                            AppButton {
-                                text: qsTr("取消授权")
-                                variant: "ghost"
-                                onClicked: Settings.clearSafTree()
-                            }
-                        }
-                    }
                 }
             }
 
@@ -924,5 +912,14 @@ Item {
     Connections {
         target: Settings
         function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
+        function onSafDirPicked(kind, path) {
+            if (kind === "cache") {
+                page.pendingCacheDir = path
+                page.editCacheDir()
+            } else if (kind === "download") {
+                page.pendingDownloadDir = path
+                page.editDownloadDir()
+            }
+        }
     }
 }

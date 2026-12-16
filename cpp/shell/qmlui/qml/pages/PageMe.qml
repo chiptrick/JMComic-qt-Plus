@@ -32,13 +32,13 @@ Item {
 
                     AppIcon {
                         name: "user"
-                        size: 40
+                        size: Math.round(40 * Theme.fontScale)
                         color: Theme.accent
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
                     Column {
-                        width: parent.width - 40 - Theme.spaceMd - toggle.width - Theme.spaceMd
+                        width: parent.width - Math.round(40 * Theme.fontScale) - Theme.spaceMd - toggle.width - Theme.spaceMd
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
 
@@ -92,6 +92,7 @@ Item {
                     width: parent.width
                     iconName: "sparkle"
                     title: qsTr("超分")
+                    subtitle: qsTr("模型与批量超分")
                     clickable: true
                     onClicked: Nav.push("sr", {})
                 }
@@ -113,19 +114,11 @@ Item {
                 }
                 AppListRow {
                     width: parent.width
-                    iconName: "layers"
-                    title: qsTr("批量超分")
-                    subtitle: qsTr("对本地目录里的图片逐张超分")
-                    clickable: true
-                    onClicked: Nav.push("batchSr", {})
-                }
-                AppListRow {
-                    width: parent.width
                     iconName: "download"
-                    title: qsTr("批量下载")
-                    subtitle: qsTr("粘贴 JM 号批量导入并整本入队")
+                    title: qsTr("下载")
+                    subtitle: qsTr("下载队列与批量下载")
                     clickable: true
-                    onClicked: Nav.push("batchAdd", {})
+                    onClicked: Nav.push("downloads", {})
                 }
                 AppListRow {
                     width: parent.width

@@ -49,6 +49,9 @@ TextField {
         accessibleName: qsTr("清除搜索")
         iconSize: Theme.fontBody
         iconColor: Theme.textDim
+        // 不进焦点链：否则输入框有文字后 Android IME 的完成键会变成“下一项”，
+        // 按下只是把焦点移到清除按钮，onAccepted 根本不触发，搜索看起来“无效”。
+        focusPolicy: Qt.NoFocus
         visible: control.text.length > 0
         width: Theme.touchMin - 8
         height: Theme.touchMin - 8

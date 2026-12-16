@@ -99,10 +99,11 @@ ComboBox {
     popup: Popup {
         enter: AppPopupEnter {}
         exit: AppPopupExit {}
-        y: control.height + 2
+        y: control.height + Theme.spaceXs
         width: control.width
-        implicitHeight: Math.min(contentItem.implicitHeight + 8, 320)
-        padding: 4
+        implicitHeight: Math.min(contentItem.implicitHeight + Theme.spaceSm,
+                                 Math.round(320 * Theme.fontScale))
+        padding: Theme.spaceXs
 
         contentItem: ListView {
             clip: true

@@ -18,7 +18,7 @@ Item {
     id: root
 
     property string name: ""
-    property int size: 20
+    property int size: Math.round(20 * Theme.fontScale)
     property color color: Theme.text
     property real strokeWidth: 1.7
 

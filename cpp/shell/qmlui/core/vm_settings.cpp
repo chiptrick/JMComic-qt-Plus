@@ -555,3 +555,32 @@ void SettingsVm::clearSafTree()
     emit changed();
     emit toast(QStringLiteral("已取消目录授权"), QStringLiteral("text"));
 }
+
+void SettingsVm::PickDirSaf(const QString &kind)
+{
+    if (!SafPicker::Supported()) {
+        emit toast(QStringLiteral("当前平台不支持 SAF 目录选择"), QStringLiteral("danger"));
+        return;
+    }
+    SafPicker::PickWritableDirectory(
+        [this, kind](bool ok, const QString &path, const QString &name, const QString &err) {
+            Q_UNUSED(name)
+            if (!ok) {
+                emit toast(err.isEmpty() ? QStringLiteral("未选择目录") : err,
+                           err == QStringLiteral("未选择目录") ? QStringLiteral("text")
+                                                              : QStringLiteral("danger"));
+                return;
+            }
+            emit safDirPicked(kind, path);
+        });
+}
+
+void SettingsVm::pickCacheDirSaf()
+{
+    PickDirSaf(QStringLiteral("cache"));
+}
+
+void SettingsVm::pickDownloadDirSaf()
+{
+    PickDirSaf(QStringLiteral("download"));
+}

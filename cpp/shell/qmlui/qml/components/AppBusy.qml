@@ -11,7 +11,7 @@ Item {
     id: root
 
     property bool running: false
-    property int size: 32
+    property int size: Math.round(32 * Theme.fontScale)
     property string label: qsTr("加载中")
     // 整页加载才播报，按钮内的小 spinner 不打断读屏。
     property bool announceChanges: false

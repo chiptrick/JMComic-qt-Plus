@@ -11,8 +11,8 @@ namespace {
 // 后端偏好取值（与 SrEngine::BackendPref 的规范化值一致）
 QVariantList BackendOptions()
 {
-    return {
-        QVariantMap{{QStringLiteral("label"), QStringLiteral("自动")},
+    QVariantList out = {
+        QVariantMap{{QStringLiteral("label"), QStringLiteral("自动（NPU → GPU → CPU）")},
                     {QStringLiteral("value"), QStringLiteral("auto")}},
         QVariantMap{{QStringLiteral("label"), QStringLiteral("CPU（ONNX Runtime）")},
                     {QStringLiteral("value"), QStringLiteral("cpu")}},
@@ -20,11 +20,15 @@ QVariantList BackendOptions()
                     {QStringLiteral("value"), QStringLiteral("qnn")}},
         QVariantMap{{QStringLiteral("label"), QStringLiteral("Vulkan（GPU）")},
                     {QStringLiteral("value"), QStringLiteral("vulkan")}},
-        QVariantMap{{QStringLiteral("label"), QStringLiteral("OpenVINO NPU")},
-                    {QStringLiteral("value"), QStringLiteral("ov-npu")}},
-        QVariantMap{{QStringLiteral("label"), QStringLiteral("OpenVINO XPU")},
-                    {QStringLiteral("value"), QStringLiteral("xpu")}},
     };
+#ifndef Q_OS_ANDROID
+    // Intel OpenVINO 插件 EP 只在 Windows 桌面分发（Android 上没有对应 .dll 插件）
+    out.append(QVariantMap{{QStringLiteral("label"), QStringLiteral("OpenVINO NPU")},
+                           {QStringLiteral("value"), QStringLiteral("ov-npu")}});
+    out.append(QVariantMap{{QStringLiteral("label"), QStringLiteral("OpenVINO XPU")},
+                           {QStringLiteral("value"), QStringLiteral("xpu")}});
+#endif
+    return out;
 }
 
 }  // namespace

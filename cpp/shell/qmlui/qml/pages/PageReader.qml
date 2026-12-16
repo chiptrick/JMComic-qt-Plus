@@ -252,6 +252,8 @@ Item {
             objectName: "tapHandlerPage"
             enabled: !page.scrollMode
             onTapped: function(eventPoint, button) {
+                if (Nav.swipeLocked)
+                    return
                 var w = page.width
                 var x = eventPoint.position.x
                 if (x < w * 0.3)
@@ -689,6 +691,7 @@ Item {
 
     // ---------------------------------------------------------------- 状态
     Item {
+        id: readerLoading
         anchors.fill: parent
         opacity: Reader.loading && Reader.pages.length === 0 ? 1 : 0
         visible: opacity > 0
@@ -696,11 +699,24 @@ Item {
             enabled: Theme.motionEnabled
             NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
         }
-        SkeletonList {
+        Item {
             anchors.fill: parent
-            anchors.margins: Theme.spaceMd
-            count: 3
-            rowHeight: Theme.touchMin * 2
+            clip: true
+            property bool regressIgnore: true
+
+            Column {
+                width: parent.width
+
+                Repeater {
+                    model: page.scrollMode ? 2 : 1
+                    delegate: Skeleton {
+                        width: readerLoading.width
+                        height: page.scrollMode ? readerLoading.width * 1.4
+                                               : readerLoading.height
+                        radius: 0
+                    }
+                }
+            }
         }
         Column {
             anchors.centerIn: parent

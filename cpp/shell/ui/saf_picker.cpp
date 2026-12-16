@@ -1,7 +1,11 @@
 #include "saf_picker.h"
 
+#include <QDir>
+#include <QFileInfo>
+#include <QStringList>
 #include <QUrl>
 
+#include "app_paths.h"
 #include "ui_prefs.h"
 
 #ifdef Q_OS_ANDROID
@@ -13,16 +17,25 @@ namespace {
 
 #ifdef Q_OS_ANDROID
 constexpr int kRequestCode = 0x5A17;   // 任意常量，只用来认自己的结果
+constexpr int kPermCode = 0x5A18;      // “所有文件访问权限”授权页
 
 using PickCallback = std::function<void(bool, const QString &, const QString &)>;
+using PermCallback = std::function<void(bool)>;
 
 PickCallback g_pending;
+PermCallback g_permPending;
 
 class ResultHandler : public QAndroidActivityResultReceiver
 {
 public:
     void handleActivityResult(int requestCode, int resultCode, const QJniObject &data) override
     {
+        if (requestCode == kPermCode && g_permPending) {
+            PermCallback pcb = g_permPending;
+            g_permPending = nullptr;
+            pcb(SafPicker::HasAllFilesAccess());
+            return;
+        }
         if (requestCode != kRequestCode || !g_pending)
             return;
         PickCallback cb = g_pending;
@@ -55,6 +68,27 @@ public:
 };
 
 ResultHandler *g_handler = nullptr;
+
+QString ExternalStorageRoot()
+{
+    const QJniObject dir = QJniObject::callStaticObjectMethod(
+        "android/os/Environment", "getExternalStorageDirectory", "()Ljava/io/File;");
+    if (dir.isValid()) {
+        const QString path = dir.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
+        if (path.startsWith(QLatin1Char('/')))
+            return path;
+    }
+    return QStringLiteral("/storage/emulated/0");
+}
+
+bool IsAppOwnedPath(const QString &path)
+{
+    const QString data = QDir::cleanPath(AppPaths::DataDir());
+    const QString clean = QDir::cleanPath(path);
+    if (data.isEmpty())
+        return false;
+    return clean == data || clean.startsWith(data + QLatin1Char('/'));
+}
 #endif
 
 }  // namespace
@@ -126,6 +160,123 @@ QString SafPicker::DisplayPath(const QString &uri)
     return decoded.isEmpty() ? tail : decoded;
 }
 
+QString SafPicker::TreeDocIdToLocalPath(const QString &docIdRaw, const QString &primaryRoot)
+{
+    QString docId = docIdRaw.trimmed();
+    if (docId.isEmpty())
+        return QString();
+    // Downloads 提供方会给出 raw:/storage/emulated/0/... 形式
+    if (docId.startsWith(QLatin1String("raw:"), Qt::CaseInsensitive)) {
+        const QString raw = docId.mid(4);
+        if (raw.startsWith(QLatin1Char('/')))
+            return QDir::cleanPath(raw);
+        docId = raw;
+    }
+    const int colon = docId.indexOf(QLatin1Char(':'));
+    if (colon <= 0)
+        return QString();
+    const QString vol = docId.left(colon);
+    QString rel = docId.mid(colon + 1);
+    rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    // 拒绝路径穿越片段，避免把目录写到非预期位置
+    const QStringList parts = rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        if (part == QLatin1String(".") || part == QLatin1String(".."))
+            return QString();
+    }
+
+    QString root;
+    if (vol.compare(QLatin1String("primary"), Qt::CaseInsensitive) == 0) {
+        root = primaryRoot;
+    } else if (vol.compare(QLatin1String("home"), Qt::CaseInsensitive) == 0) {
+        root = QDir(primaryRoot).filePath(QStringLiteral("Documents"));
+    } else if (vol.compare(QLatin1String("raw"), Qt::CaseInsensitive) == 0) {
+        return QString();
+    } else {
+        // 可移动存储卷（如外置 SD 卡）卷名通常是 UUID，挂载在 /storage/<vol>
+        root = QStringLiteral("/storage/") + vol;
+    }
+    root = QDir::cleanPath(root);
+    if (root.isEmpty() || !root.startsWith(QLatin1Char('/')))
+        return QString();
+    QString out = rel.isEmpty() ? root : root + QLatin1Char('/') + rel;
+    out = QDir::cleanPath(out);
+    if (out != root && !out.startsWith(root + QLatin1Char('/')))
+        return QString();
+    return out;
+}
+
+bool SafPicker::HasAllFilesAccess()
+{
+#ifdef Q_OS_ANDROID
+    return QJniObject::callStaticMethod<jboolean>(
+        "android/os/Environment", "isExternalStorageManager", "()Z");
+#else
+    return false;
+#endif
+}
+
+void SafPicker::RequestAllFilesAccess(const std::function<void(bool granted)> &cb)
+{
+    if (!cb)
+        return;
+    if (HasAllFilesAccess()) {
+        cb(true);
+        return;
+    }
+#ifdef Q_OS_ANDROID
+    const QJniObject activity = QJniObject::callStaticObjectMethod(
+        "org/qtproject/qt/android/QtNative", "activity", "()Landroid/app/Activity;");
+    if (!activity.isValid()) {
+        cb(false);
+        return;
+    }
+    const QString pkg = activity.callObjectMethod("getPackageName", "()Ljava/lang/String;").toString();
+    const QJniObject pkgUri = QJniObject::callStaticObjectMethod(
+        "android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
+        QJniObject::fromString(QStringLiteral("package:") + pkg).object<jstring>());
+    const QJniObject action = QJniObject::fromString(
+        QStringLiteral("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"));
+    const QJniObject intent("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
+                            action.object<jstring>(), pkgUri.object<jobject>());
+    if (!intent.isValid() || !pkgUri.isValid()) {
+        cb(false);
+        return;
+    }
+    if (!g_handler)
+        g_handler = new ResultHandler();
+    g_permPending = cb;
+    QtAndroidPrivate::startActivity(intent, kPermCode, g_handler);
+#else
+    cb(false);
+#endif
+}
+
+QString SafPicker::LocalPathForTree(const QString &uri)
+{
+#ifdef Q_OS_ANDROID
+    if (!IsTreeUri(uri))
+        return QString();
+    const QJniObject uriObj = QJniObject::callStaticObjectMethod(
+        "android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
+        QJniObject::fromString(uri.trimmed()).object<jstring>());
+    if (!uriObj.isValid())
+        return QString();
+    const QJniObject docIdObj = QJniObject::callStaticObjectMethod(
+        "android/provider/DocumentsContract", "getTreeDocumentId",
+        "(Landroid/net/Uri;)Ljava/lang/String;", uriObj.object<jobject>());
+    if (!docIdObj.isValid())
+        return QString();
+    const QString docId = docIdObj.toString();
+    if (docId.isEmpty())
+        return QString();
+    return TreeDocIdToLocalPath(docId, ExternalStorageRoot());
+#else
+    Q_UNUSED(uri)
+    return QString();
+#endif
+}
+
 void SafPicker::PickTree(const std::function<void(bool, const QString &, const QString &)> &cb)
 {
     if (!cb)
@@ -153,5 +304,51 @@ void SafPicker::PickTree(const std::function<void(bool, const QString &, const Q
     QtAndroidPrivate::startActivity(intent, kRequestCode, g_handler);
 #else
     cb(false, QString(), QString());
+#endif
+}
+
+void SafPicker::PickWritableDirectory(
+    const std::function<void(bool, const QString &, const QString &, const QString &)> &cb)
+{
+    if (!cb)
+        return;
+#ifdef Q_OS_ANDROID
+    PickTree([cb](bool ok, const QString &uri, const QString &name) {
+        if (!ok) {
+            cb(false, QString(), QString(), QStringLiteral("未选择目录"));
+            return;
+        }
+        const QString path = SafPicker::LocalPathForTree(uri);
+        if (path.isEmpty()) {
+            cb(false, QString(), QString(), QStringLiteral("不支持的存储位置，请选择本机存储中的目录"));
+            return;
+        }
+        auto finish = [cb, path, name]() {
+            if (!QDir(path).exists()) {
+                cb(false, QString(), QString(), QStringLiteral("所选目录不存在：%1").arg(path));
+                return;
+            }
+            if (!IsAppOwnedPath(path) && !SafPicker::HasAllFilesAccess()) {
+                cb(false, QString(), QString(),
+                   QStringLiteral("需要授予「所有文件访问权限」才能写入该目录"));
+                return;
+            }
+            if (!AppPaths::IsWritable(path)) {
+                cb(false, QString(), QString(), QStringLiteral("所选目录不可写：%1").arg(path));
+                return;
+            }
+            cb(true, path, name, QString());
+        };
+        if (!IsAppOwnedPath(path) && !SafPicker::HasAllFilesAccess()) {
+            SafPicker::RequestAllFilesAccess([finish](bool granted) {
+                Q_UNUSED(granted)
+                finish();
+            });
+        } else {
+            finish();
+        }
+    });
+#else
+    Q_UNUSED(cb)
 #endif
 }

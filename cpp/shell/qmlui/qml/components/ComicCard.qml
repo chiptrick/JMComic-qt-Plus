@@ -93,7 +93,7 @@ Item {
             variant: "caption"
             tone: "accent"
             visible: card.showCategory
-            font.pixelSize: Settings.categorySize
+            font.pixelSize: Math.round(Settings.categorySize * Theme.fontScale)
         }
     }
 
@@ -101,8 +101,14 @@ Item {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
-        onClicked: card.activated(card.id)
+        onClicked: {
+            // 横向滑分区时松手的 release 不要被当成卡片点击
+            if (!Nav.swipeLocked)
+                card.activated(card.id)
+        }
         onPressAndHold: function(mouse) {
+            if (Nav.swipeLocked)
+                return
             var g = card.mapToGlobal(mouse.x, mouse.y)
             card.longPressed(card.id, g.x, g.y)
         }

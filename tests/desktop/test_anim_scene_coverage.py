@@ -185,12 +185,12 @@ def main() -> int:
     ev.append(LOC.ev(qp("pages/PageAbout.qml"), "indeterminate"))
     chk("S-03", "更新不确定进度条运动", ok, ev)
 
-    for rel, token in {
-        "pages/PageDownloads.qml": "Behavior on width",
-        "pages/PageBatchSr.qml": "Behavior on width",
-        "pages/PageNas.qml": "Behavior on value",
-        "pages/PageSr.qml": "Behavior on value",
-    }.items():
+    for rel, token in [
+        ("pages/PageDownloads.qml", "Behavior on width"),
+        ("pages/PageSr.qml", "Behavior on width"),
+        ("pages/PageNas.qml", "Behavior on value"),
+        ("pages/PageSr.qml", "Behavior on value"),
+    ]:
         chk("S-04", "进度补间 " + rel, token in qtext(rel), [LOC.ev(qp(rel), token)])
 
     ok, ev = both(qp("components/Skeleton.qml"), "Theme.durationSlow",
@@ -200,7 +200,7 @@ def main() -> int:
     chk("S-05", "骨架屏隐藏即停", "root.visible" in qtext("components/Skeleton.qml"),
         [LOC.ev(qp("components/Skeleton.qml"), "root.visible")])
 
-    skeleton_pages = sum("SkeletonList" in qtext(rel) for rel in [
+    skeleton_pages = sum("Skeleton" in qtext(rel) for rel in [
         "pages/PageHome.qml", "pages/PageSearch.qml", "pages/PageLibrary.qml",
         "pages/PageComments.qml", "pages/PageDetail.qml", "pages/PageReader.qml",
         "pages/PageCategory.qml", "pages/PageSr.qml"])
@@ -291,7 +291,7 @@ def main() -> int:
     scrollbar_pages = sum("AppScrollBar" in qtext(rel) for rel in [
         "pages/PageReader.qml", "pages/PageComments.qml", "pages/PageLibrary.qml",
         "pages/PageNas.qml", "pages/PageSr.qml", "pages/PageDetail.qml",
-        "pages/PageDownloads.qml", "pages/PageBatchSr.qml"])
+        "pages/PageDownloads.qml", "pages/PageAllComments.qml"])
     chk("I-08", "滚动条覆盖 8 页", scrollbar_pages >= 8,
         "pages=" + str(scrollbar_pages))
 

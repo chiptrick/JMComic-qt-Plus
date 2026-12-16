@@ -171,12 +171,12 @@ Item {
                                        ? qsTr("正在下载更新")
                                        : qsTr("更新下载进度 %1%").arg(Math.round(dlBar.visualPosition * 100))
                         background: Rectangle {
-                            implicitHeight: 6
+                            implicitHeight: Math.round(6 * Theme.fontScale)
                             radius: Theme.radiusSm
                             color: Theme.surfaceAlt
                         }
                         contentItem: Item {
-                            implicitHeight: 6
+                            implicitHeight: Math.round(6 * Theme.fontScale)
                             clip: true
 
                             Rectangle {

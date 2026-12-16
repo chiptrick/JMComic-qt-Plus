@@ -123,6 +123,7 @@ Item {
                 anim.stop()
                 pager._fromX = pager._offset
                 grabber.enabled = true
+                Nav.swipeLocked = true
             } else {
                 // 纵向占优：整段放弃横滑，交给页内滚动
                 pager._phase = 3
@@ -140,6 +141,9 @@ Item {
         grabber.enabled = false
         if (phase !== 2)
             return
+        // 保持到本轮事件派发结束：卡片的 MouseArea 可能在 handler 之后才收到
+        // release；立刻解锁会把它当点击打开详情页。
+        Qt.callLater(function() { Nav.swipeLocked = false })
 
         var dx = pager._lastX - pager._pressX
         // 停住不动再松手不算甩动
@@ -187,6 +191,7 @@ Item {
             // 拖动/换页中窗口尺寸变化：立即结束手势并落位，避免半页错位。
             pager._phase = 0
             grabber.enabled = false
+            Nav.swipeLocked = false
         }
         anim.stop()
         pager._offset = pager._xFor(pager.currentIndex)
@@ -223,25 +228,36 @@ Item {
         }
     }
 
-    // 只做被动观察：passive grab 不会被 Flickable / MouseArea 抢走，
-    // 所以页内纵向滚动照常进行，而这里仍能拿到完整的 press / move / release。
-    PointHandler {
-        id: probe
-        target: null
-        acceptedButtons: Qt.NoButton
-        onActiveChanged: if (!active) pager._end()
-        onPointChanged: pager._track()
-    }
+    // 覆盖在 view 之上的一层透明观察层：把手势 handler 挂在一个真正位于
+    // 命中路径上的 Item 上。Qt Quick 的 pointer handler 只给命中路径上的 Item
+    // 派发事件；直接挂在 pager 根 Item 上时，触摸落在 GridView / 卡片 MouseArea
+    // 上就收不到任何事件（真机实测左右滑完全失效）。
+    // 这层没有 MouseArea，PointHandler 的 target 又是 null，不会 grab，也不会
+    // 拦截页内点击和纵向滚动；判轴通过后由 grabber 独占 grab。
+    Item {
+        id: gestureOverlay
+        anchors.fill: parent
+        z: 50
+        // 只做被动观察：不会被 Flickable / MouseArea 抢走，
+        // 所以页内纵向滚动照常进行，而这里仍能拿到完整的 press / move / release。
+        PointHandler {
+            id: probe
+            target: null
+            acceptedButtons: Qt.NoButton
+            onActiveChanged: if (!active) pager._end()
+            onPointChanged: pager._track()
+        }
 
-    // 判轴通过后才打开，作用只有一个：把独占 grab 从页内控件手里拿过来，
-    // 止住它们在横向拖动期间的残余响应（避免误点卡片 / 卡片墙跟着滚）。
-    // 打不开也只是退化成「只观察」，与旧层行为一致。
-    DragHandler {
-        id: grabber
-        target: null
-        enabled: false
-        acceptedButtons: Qt.NoButton
-        dragThreshold: 0
+        // 判轴通过后打开，尽量把独占 grab 从页内控件手里拿过来；同时由
+        // Nav.swipeLocked 丢弃本次 release 的卡片点击（见 _move/_end）。
+        // 打不开也只是退化成「只观察 + 点击屏蔽」，与旧层行为一致。
+        DragHandler {
+            id: grabber
+            target: null
+            enabled: false
+            acceptedButtons: Qt.NoButton
+            dragThreshold: 0
+        }
     }
 
     NumberAnimation {
@@ -286,4 +302,5 @@ Item {
     onCountChanged: pager._resync()
     onWidthChanged: pager._resync(true)
     onRtlChanged: pager._resync()
+    Component.onDestruction: Nav.swipeLocked = false
 }

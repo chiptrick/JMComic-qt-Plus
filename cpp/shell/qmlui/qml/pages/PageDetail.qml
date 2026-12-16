@@ -19,6 +19,8 @@ Item {
 
     // 窄屏（<600dp）单列布局：封面在上、信息在下；宽屏保持左右两栏
     readonly property bool narrow: width < 600
+    readonly property int coverWidth: Math.round(120 * Theme.fontScale)
+    readonly property int coverHeight: Math.round(160 * Theme.fontScale)
 
     Component.onCompleted: {
         if (params && params.id)
@@ -61,8 +63,8 @@ Item {
                 spacing: Theme.spaceLg
 
                 Rectangle {
-                    width: 120
-                    height: 160
+                    width: page.coverWidth
+                    height: page.coverHeight
                     radius: Theme.radiusMd
                     color: Theme.surfaceAlt
                     clip: true
@@ -77,7 +79,7 @@ Item {
 
                 Column {
                     width: page.narrow ? parent.width
-                                       : parent.width - 120 - Theme.spaceLg
+                                       : parent.width - page.coverWidth - Theme.spaceLg
                     spacing: Theme.spaceXs
 
                     AppText {
@@ -537,15 +539,136 @@ Item {
         anchors.fill: parent
         opacity: Detail.loading ? 1 : 0
         visible: opacity > 0
+        property bool regressIgnore: true
         Behavior on opacity {
             enabled: Theme.motionEnabled
             NumberAnimation { duration: Theme.durationFast; easing.type: Easing.OutCubic }
         }
-        SkeletonList {
+
+        Item {
             anchors.fill: parent
-            anchors.margins: Theme.spaceMd
-            count: 5
+            clip: true
+
+            Column {
+                width: parent.width
+                spacing: Theme.spaceMd
+
+                Flow {
+                    x: Theme.spaceMd
+                    width: parent.width - Theme.spaceMd * 2
+                    spacing: Theme.spaceLg
+
+                    Skeleton {
+                        width: page.coverWidth
+                        height: page.coverHeight
+                        radius: Theme.radiusMd
+                    }
+
+                    Column {
+                        width: page.narrow ? parent.width
+                                           : parent.width - page.coverWidth - Theme.spaceLg
+                        spacing: Theme.spaceSm
+
+                        Skeleton {
+                            width: Math.min(parent.width, Math.round(220 * Theme.fontScale))
+                            height: Theme.fontTitle
+                        }
+                        Skeleton {
+                            width: Math.round(96 * Theme.fontScale)
+                            height: Theme.fontBody
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: Theme.spaceXs
+                            Repeater {
+                                model: 3
+                                delegate: Skeleton {
+                                    width: Math.round(68 * Theme.fontScale)
+                                    height: Theme.touchMin - 8
+                                    radius: Theme.radiusSm
+                                }
+                            }
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: Theme.spaceSm
+                            Repeater {
+                                model: 4
+                                delegate: Skeleton {
+                                    width: Math.round(52 * Theme.fontScale)
+                                    height: Theme.fontCaption
+                                }
+                            }
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: Theme.spaceXs
+                            Repeater {
+                                model: 4
+                                delegate: Skeleton {
+                                    width: Math.round(88 * Theme.fontScale)
+                                    height: Theme.touchMin
+                                    radius: Theme.radiusMd
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column {
+                    x: Theme.spaceMd
+                    width: parent.width - Theme.spaceMd * 2
+                    spacing: Theme.spaceXs
+
+                    Skeleton { width: parent.width; height: Theme.fontBody }
+                    Skeleton {
+                        width: Math.round(parent.width * 0.72)
+                        height: Theme.fontBody
+                    }
+                }
+
+                Item {
+                    x: Theme.spaceMd
+                    width: parent.width - Theme.spaceMd * 2
+                    height: Theme.touchMin
+
+                    Skeleton {
+                        width: Math.round(72 * Theme.fontScale)
+                        height: Theme.fontSubtitle
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Skeleton {
+                        width: Math.round(40 * Theme.fontScale)
+                        height: Theme.fontBody
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+
+                Flow {
+                    id: chapterSkeletonFlow
+                    x: Theme.spaceMd
+                    width: parent.width - Theme.spaceMd * 2
+                    spacing: Theme.spaceXs
+
+                    readonly property int cols: Math.max(
+                        2, Math.floor(width / Math.round(140 * Theme.fontScale)))
+                    readonly property int cellW: Math.floor(
+                        (width - spacing * (cols - 1)) / cols)
+
+                    Repeater {
+                        model: 8
+                        delegate: Skeleton {
+                            width: chapterSkeletonFlow.cellW
+                            height: Theme.touchMin
+                            radius: Theme.radiusSm
+                        }
+                    }
+                }
+            }
         }
+
         AppBusy {
             running: page.visible && Detail.loading
             announceChanges: true
@@ -611,7 +734,7 @@ Item {
             Toasts.show(text, {
                 tone: tone,
                 actionText: qsTr("查看下载"),
-                onAction: function() { Nav.go("downloads") }
+                onAction: function() { Nav.push("downloads", {}) }
             })
         }
     }

@@ -21,6 +21,9 @@ QtObject {
     property bool busy: false
     // 顶层页签 id，用于高亮侧栏/底栏
     property string activeTab: "home"
+    // Pager 横向拖动已接管手势时为 true：卡片/页内点击处理器据此丢弃本次 release，
+    // 避免横向滑动松手时误触卡片或阅读器翻页区（松手后经 callLater 解锁）。
+    property bool swipeLocked: false
 
     signal pushRequested(string page, var params)
     signal popRequested

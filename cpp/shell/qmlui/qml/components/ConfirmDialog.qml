@@ -24,7 +24,8 @@ Dialog {
 
     modal: true
     anchors.centerIn: Overlay.overlay
-    width: Math.min(420, parent ? parent.width - Theme.spaceXxl : 420)
+    width: Math.min(Math.round(420 * Theme.fontScale),
+                    parent ? parent.width - Theme.spaceXxl : Math.round(420 * Theme.fontScale))
     closePolicy: Popup.CloseOnEscape
     standardButtons: Dialog.NoButton
 

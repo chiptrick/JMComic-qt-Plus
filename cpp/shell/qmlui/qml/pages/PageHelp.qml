@@ -199,7 +199,7 @@ Item {
                         id: logArea
                         Accessible.name: qsTr("实时日志")
                         width: parent.width
-                        height: 220
+                        height: Math.round(220 * Theme.fontScale)
                         readOnly: true
                         text: page.logText
                         color: Theme.text

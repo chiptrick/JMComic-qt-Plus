@@ -13,8 +13,8 @@ Switch {
     hoverEnabled: true
 
     indicator: Rectangle {
-        implicitWidth: 44
-        implicitHeight: 24
+        implicitWidth: Math.round(44 * Theme.fontScale)
+        implicitHeight: Math.round(24 * Theme.fontScale)
         x: (control.width - width) / 2
         y: (control.height - height) / 2
         radius: height / 2
@@ -28,11 +28,12 @@ Switch {
         }
 
         Rectangle {
-            width: 18
-            height: 18
+            width: Math.round(18 * Theme.fontScale)
+            height: width
             radius: height / 2
             y: (parent.height - height) / 2
-            x: control.checked ? parent.width - width - 3 : 3
+            x: control.checked ? parent.width - width - Math.round(3 * Theme.fontScale)
+                               : Math.round(3 * Theme.fontScale)
             color: Theme.surface
 
             Behavior on x {

@@ -183,10 +183,9 @@ Item {
                     width: parent.width
                     height: parent.height - y
 
-                    SkeletonList {
+                    SkeletonGrid {
                         anchors.fill: parent
-                        anchors.margins: Theme.spaceMd
-                        count: 5
+                        count: 8
                         visible: Library.loading && Library.favorites.count === 0
                     }
 
@@ -428,6 +427,12 @@ Item {
                 tone: Library.watchError !== "" ? "danger" : "text"
                 actionText: Library.watchError !== "" ? qsTr("重试") : ""
                 onActionClicked: Library.loadWatchList()
+            }
+
+            SkeletonGrid {
+                anchors.fill: parent
+                count: 8
+                visible: App.loggedIn && Library.watchLoading && Library.watchList.count === 0
             }
 
             ComicGrid {

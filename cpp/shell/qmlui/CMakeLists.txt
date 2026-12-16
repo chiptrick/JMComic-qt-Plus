@@ -526,6 +526,9 @@ if (ANDROID)
         QT_ANDROID_VERSION_CODE ${JM_ANDROID_VERSION_CODE}
         QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
     )
+    # 设置页缓存/下载目录用 SAF 树选择器定位到共享存储后，需要「所有文件访问」
+    # 才能按本机路径写盘（Android 11+ scoped storage）。
+    qt_add_android_permission(jmcomic_qml NAME android.permission.MANAGE_EXTERNAL_STORAGE)
     if (UI_ANDROID_EXTRA_LIBS)
         set_target_properties(jmcomic_qml PROPERTIES
             QT_ANDROID_EXTRA_LIBS "${UI_ANDROID_EXTRA_LIBS}")

@@ -168,6 +168,25 @@ void SearchVm::search(const QString &keyword)
     AppContext::I().api()->Search(kw, 1, order_, token, searchType_, year_, month_);
 }
 
+void SearchVm::reset()
+{
+    ++generation_;   // 丢弃在途旧请求的迟到响应
+    const bool hadQuery = !query_.isEmpty();
+    query_.clear();
+    total_ = 0;
+    page_ = 0;
+    loading_ = false;
+    loadingMore_ = false;
+    error_.clear();
+    hasMore_ = false;
+    lastQuery_.clear();
+    if (results_)
+        results_->setComics({});
+    if (hadQuery)
+        emit queryChanged();
+    emit stateChanged();
+}
+
 void SearchVm::loadMore()
 {
     if (loading_ || loadingMore_ || !hasMore_ || query_.isEmpty())
