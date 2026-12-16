@@ -234,7 +234,6 @@ QImage Descramble(const QImage &src, int num)
         return src;
 
     const int height = src.height();
-    const int width = src.width();
     const int copyHeight = height / num;
     if (copyHeight <= 0)
         return src;
@@ -255,6 +254,10 @@ QImage Descramble(const QImage &src, int num)
     QImage out(src.size(), src.format());
     if (out.isNull())
         return src;
+    // 索引色（Format_Indexed8）的调色板不会随构造函数复制，必须从原图带上；
+    // 否则像素索引搬对了，但映射到的颜色全丢（还原图整幅偏色）。
+    if (src.format() == QImage::Format_Indexed8)
+        out.setColorTable(src.colorTable());
     // 用 bytesPerLine() 而不是 width*depth/8：行尾可能有对齐填充（如 8 位灰度/索引色），
     // 少拷那几字节会让整幅图的列错位。
     const int srcStride = src.bytesPerLine();

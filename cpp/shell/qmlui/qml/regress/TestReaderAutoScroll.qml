@@ -25,8 +25,9 @@
 //   * 以门禁方式启动（配置/数据目录已隔离、网络已阻断）：
 //       cpp\shell\qmlui\build\jmcomic_qml.exe --regress
 //       cpp\shell\qmlui\build\jmcomic_qml.exe --regress-suite reader-autoscroll
-//   * 仓库根下存在 docs/testdata/http/*.png（由 Regress.seedReaderImages 复制成真 PNG）。
-//     夹具缺失时整套记 SKIP，不冒充通过。
+//   * E-04：夹具由 Regress.seedReaderImages 自生成（不依赖仓库 docs/testdata）；
+//     每章张数由 suite.fixtureCount 显式给出，断言不依赖"前 3 张"这类隐含契约。
+//     夹具写入失败时整套记 SKIP，不冒充通过。
 //
 // 运行命令：
 //   单独跑：jmcomic_qml.exe --regress-suite reader-autoscroll
@@ -47,9 +48,12 @@ Item {
     property string dirEmpty: ""
     property int copiedA: -1
     property int copiedB: -1
+    // 夹具显式契约：每章 3 张（自生成固定尺寸图片）
+    readonly property int fixtureCount: 3
 
     property real stopY: -1
     property int beforeCurrent: -1
+    property int pageCountA: -1
     property var clamped: ({})
 
     function maxY() {
@@ -62,11 +66,13 @@ Item {
         suite.dirA = Regress.tempDir("auto-ch1")
         suite.dirB = Regress.tempDir("auto-ch2")
         suite.dirEmpty = Regress.tempDir("auto-empty")
-        suite.copiedA = Regress.seedReaderImages(suite.dirA)
-        suite.copiedB = Regress.seedReaderImages(suite.dirB)
-        if (suite.copiedA < 1 || suite.copiedB < 1) {
+        suite.copiedA = Regress.seedReaderImages(suite.dirA, suite.fixtureCount)
+        suite.copiedB = Regress.seedReaderImages(suite.dirB, suite.fixtureCount)
+        if (suite.copiedA !== suite.fixtureCount
+                || suite.copiedB !== suite.fixtureCount) {
             Regress.skip("P1-9 自动滚动 / 自动翻页套件",
-                         "仓库测试图片缺失（docs/testdata/http），夹具无法生成")
+                         "自生成阅读夹具失败（期望每章 " + suite.fixtureCount
+                         + " 张，实际 " + suite.copiedA + "/" + suite.copiedB + "）")
             return
         }
 
@@ -95,9 +101,10 @@ Item {
                           && item.pageId === "reader",
                           "AS-01 进入 reader 页面", "page=reader",
                           "page=" + Nav.currentPage)
-            Regress.check(Reader.pages.length === suite.copiedA + suite.copiedB,
-                          "AS-01 两章页数串成一本",
-                          String(suite.copiedA + suite.copiedB),
+            Regress.check(Reader.pages.length === suite.fixtureCount * 2
+                          && Reader.pages.length === suite.copiedA + suite.copiedB,
+                          "AS-01 两章页数串成一本（显式夹具 " + suite.fixtureCount + "×2）",
+                          String(suite.fixtureCount * 2),
                           String(Reader.pages.length))
             Regress.check(Reader.localChapters.length === 2
                           && Reader.localChapterIndex === 0,
@@ -224,16 +231,24 @@ Item {
             Reader.openLocal(suite.dirA)
             Reader.mode = 2
             suite.item.current = 0
+            suite.pageCountA = Reader.pages.length
             suite.item.autoStep()
         }, function() {
-            Regress.check(suite.item.unitSize === 2 && suite.item.unitCount === 2,
-                          "AS-08 3 页在双页模式下是 2 格、每格 2 页",
-                          "unitSize=2 unitCount=2",
-                          "unitSize=" + suite.item.unitSize + " unitCount="
+            // 夹具张数由 suite.fixtureCount 显式契约给出（不再依赖"仓库前 3 张"）。
+            var unitSize = suite.item.unitSize
+            var expectUnits = Math.ceil(suite.fixtureCount / unitSize)
+            Regress.check(suite.pageCountA === suite.fixtureCount
+                          && unitSize === 2 && expectUnits === 2
+                          && suite.item.unitCount === expectUnits,
+                          "AS-08 显式 " + suite.fixtureCount + " 页夹具在双页模式下为 2 格、每格 2 页",
+                          "pages=" + suite.fixtureCount
+                          + " unitSize=2 unitCount=" + expectUnits,
+                          "pages=" + suite.pageCountA + " unitSize=" + unitSize
+                          + " expectUnits=" + expectUnits + " unitCount="
                           + suite.item.unitCount)
-            Regress.check(suite.item.current === 2,
-                          "AS-08 翻一格落到第 3 页（奇数尾格只有一张）", "2",
-                          String(suite.item.current))
+            Regress.check(suite.item.current === unitSize,
+                          "AS-08 翻一格从第 1 页落到第 3 页（奇数尾格只有一张）",
+                          String(unitSize), String(suite.item.current))
         }, 160)
 
         ctx.addStep("AS-08b 双页模式尾格到底自动停止", function() {
@@ -243,8 +258,9 @@ Item {
             Regress.check(suite.item.autoRunning === false,
                           "AS-08b 尾格（current+2 >= 页数）到底自动停止", "false",
                           String(suite.item.autoRunning))
-            Regress.check(suite.item.current === 2,
-                          "AS-08b 停止时页码不变", "2",
+            Regress.check(suite.item.current === suite.fixtureCount - 1,
+                          "AS-08b 停止时页码不变（停在尾格首张）",
+                          String(suite.fixtureCount - 1),
                           String(suite.item.current))
         }, 120)
 

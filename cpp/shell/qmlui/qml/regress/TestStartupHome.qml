@@ -19,6 +19,7 @@ Item {
     property var ctx: null
     property int loadsBefore: 0
     property int loadsAfter: 0
+    property var startupTrace: []
 
     function findShell(obj, depth) {
         if (!obj || depth > 12)
@@ -87,14 +88,38 @@ Item {
         // 预热 /setting 必须排在首页首屏请求之后，且最多排一次：单通道队列里
         // 一个无关的 /setting 请求如果抢在 /promote + /latest 之前，弱网下首页
         // 会长时间停在骨架屏（"不操作就不往下走"的另一个来源）。
-        ctx.addStep("START-03 预热 /setting 延后且幂等", function() {
+        // 这里断言的是真实启动路径：QML 加载后 Main.qml 的 Qt.callLater 自动排入
+        // 一次 /setting（不需要测试手动调用），且入队序列里 /promote、/latest 在前。
+        ctx.addStep("START-03 预热 /setting 延后且幂等（真实入队序列）", function() {
             suite.loadsBefore = Home.loadCount
+            // 取走启动阶段已经发生的入队记录（先不调用 startupWarmup）。
+            suite.startupTrace = Regress.takeRequestQueueTrace()
             App.startupWarmup()
             App.startupWarmup()
         }, function() {
-            Regress.check(App.startupWarmupQueued === true,
-                          "START-03 调用 startupWarmup() 后标记为已排入",
-                          "true", String(App.startupWarmupQueued))
+            var trace = suite.startupTrace
+            var iPromote = trace.indexOf("/promote/")
+            var iLatest = trace.indexOf("/latest/")
+            var iSetting = trace.indexOf("/setting")
+            var settingCount = 0
+            for (var i = 0; i < trace.length; ++i) {
+                if (trace[i] === "/setting")
+                    settingCount += 1
+            }
+            Regress.check(iPromote >= 0 && iLatest >= 0 && iSetting > iPromote
+                          && iSetting > iLatest,
+                          "START-03 启动后首屏请求先入队，/setting 预热自动排在其后",
+                          "/promote/、/latest/ 先于 /setting（不手动调用）",
+                          "启动入队顺序=[" + trace.join(" -> ") + "]")
+            Regress.check(settingCount === 1 && App.startupWarmupQueued === true,
+                          "START-03 启动预热自动排入且只排一次",
+                          "settingCount=1 queued=true",
+                          "settingCount=" + settingCount
+                          + " queued=" + App.startupWarmupQueued)
+            var after = Regress.takeRequestQueueTrace()
+            Regress.check(after.length === 0,
+                          "START-03 重复调用 startupWarmup() 幂等：不重复入队 /setting",
+                          "新入队 0 条", "新入队 [" + after.join(",") + "]")
             Regress.check(Home.loadCount === suite.loadsBefore,
                           "START-03 重复 startupWarmup() 不重复触发首页请求",
                           String(suite.loadsBefore), String(Home.loadCount))

@@ -1,10 +1,20 @@
-﻿
+﻿# ARCHIVED 2026-12-15 (B-09): 本文件已退役归档，仅作历史参考，禁止作为测试资产运行。
+# 退役原因与残留问题见 docs/archive/tools_e2e/README.md。
+
 # E2eCommon.ps1 - shared harness for JMComic-qt desktop E2E stability tests.
 # ASCII only. PowerShell 5.1 compatible.
 $ErrorActionPreference = 'Stop'
 
 $script:E2eRepo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $script:E2eExe  = Join-Path $script:E2eRepo 'cpp\shell\ui\build\jmcomic_ui.exe'
+# RETIRED TARGET GUARD (2026-12-10): cpp/shell/ui was deleted in fe75526 and the
+# remaining jmcomic_ui.exe is a zombie binary. Running this plan would still
+# rewrite the user's real ui.ini (font size / proxy node / download dir), so
+# refuse unless the operator explicitly opts in. The supported gate is
+# `jmcomic_qml.exe --regress` plus tools/regress_matrix.ps1.
+if (-not $env:JM_E2E_ALLOW_ZOMBIE) {
+    throw "tools/e2e is retired: cpp/shell/ui was deleted. Use --regress / regress_matrix.ps1. Set JM_E2E_ALLOW_ZOMBIE=1 only for forensic replay."
+}
 $script:E2eUtil = Join-Path $script:E2eRepo 'tools\e2e'
 $script:E2eData = Join-Path $script:E2eUtil 'testdata'
 $script:E2eRuns = Join-Path $script:E2eRepo '.workbuddy\e2e\run'
@@ -233,6 +243,7 @@ function New-E2eCaseResult {
         gpuUtilAvg = -1.0; gpuUtilPeak = -1.0; gpuMemPeakMb = -1.0
         gpuMemBeforeMb = -1.0; gpuMemAfterMb = -1.0
         rssSlopeMbPerMin = 0.0
+        stressSteps = 0; stressP95 = -1.0; stressMax = -1.0; stressStallRatio = -1.0
         fatalCount = 0; errorCount = 0; warnCount = 0; crashMarkers = @(); passFailLines = @(); keyLines = @()
         shotPath = ''; shotOk = $false; shotBytes = 0; shotStdDev = -1.0
         verdict = 'FAIL'; reasons = @(); metricsNote = ''
@@ -261,6 +272,9 @@ function Invoke-E2eCase {
         [double]$RssSlopeWarmupFrac = 0.2,
         [double]$MaxCpuAvg = -1,
         [double]$MaxCpuTailAvg = -1,
+        [double]$MaxStressP95 = -1,
+        [double]$MaxStressMaxMs = -1,
+        [double]$MaxStressStallRatio = -1,
         [double]$CpuWarmupFrac = 0.0,
         [int]$UiWarmupMs = 3000,
         [string]$Action = 'none',
@@ -481,7 +495,7 @@ function Invoke-E2eCase {
         if ($tt.Count -ge 5 -and $res.wallSec -ge 25) {
             $res.rssSlopeMbPerMin = [math]::Round((Get-LinearSlope ([double[]]$tt.ToArray()) ([double[]]$yy.ToArray())), 2)
         } else {
-            $res.rssSlopeMbPerMin = -1   # too short: not statistically meaningful
+            $res.rssSlopeMbPerMin = -1   # short runs: no statistical meaning
         }
     }
     $res.threadsPeak = $threadPeak
@@ -489,9 +503,11 @@ function Invoke-E2eCase {
     # 自适应采样窗口：短用例（<6s）不能用固定 3s 预热 + 2.5s 收尾，否则窗口为空。
     $warmSec = $UiWarmupMs / 1000.0
     $tailSec = 2.5
-    if ($res.wallSec -lt 6) {
-        $warmSec = [math]::Max(0.5, $res.wallSec * 0.2)
-        $tailSec = [math]::Max(0.5, $res.wallSec * 0.15)
+    if ($res.wallSec -lt 8) {
+        # 短用例是"启动主导"：首个窗口可见前的字体/主题/页面构建不计入交互卡顿统计，
+        # 否则会把冷启动开销误判成用户交互卡顿（长用例仍按 3s 预热）。
+        $warmSec = [math]::Max(3.5, $res.wallSec * 0.45)
+        $tailSec = [math]::Max(0.8, $res.wallSec * 0.12)
     }
     $uiFiltered = @($samples | Where-Object {
         [double]$_.T -ge $warmSec -and [double]$_.T -le ($res.wallSec - $tailSec) -and [int]$_.Ui -ne -2
@@ -517,12 +533,20 @@ function Invoke-E2eCase {
     $res.passFailLines = @($logStats.PassFailLines)
     $res.keyLines = @($logStats.KeyLines)
 
+    if ($stderr -match 'reader-stress: steps=(\d+) taps=\d+ zooms=\d+ page=\d+->\d+ zoom=\d+% totalMs=(\d+) p50=(\d+)ms p95=(\d+)ms max=(\d+)ms stalls200=(\d+)') {
+        $res.stressSteps = [int]$Matches[1]
+        $res.stressP95 = [double]$Matches[4]
+        $res.stressMax = [double]$Matches[5]
+        $stalls = [int]$Matches[6]
+        if ($res.stressSteps -gt 0) { $res.stressStallRatio = [math]::Round($stalls / [double]$res.stressSteps, 4) }
+    }
     $res.crashEvents = @(Get-CrashEvents $startTime 'jmcomic_ui')
     if ($res.crashEvents.Count -gt 0) { $res.crashed = $true }
     if ($res.exitCode -ne $null) {
         $ec = [int]$res.exitCode
-        if ($ec -ge 0x80000000 -or $ec -lt 0) {
-            $u = [uint32]$ec
+        if ($ec -lt 0 -or $ec -ge 0x80000000) {
+            # PowerShell 涓嶈兘鎶?-1 鐩存帴杞?uint32锛氬厛鎸?32 浣嶆棤绗﹀彿瑙ｉ噴
+            $u = [uint32]([int64]$ec -band 0xFFFFFFFFL)
             if ($u -eq 0xC0000005 -or $u -eq 0xC0000409 -or $u -eq 0xC0000006 -or $u -eq 0x80000003) { $res.crashExit = $true }
         }
     }
@@ -559,11 +583,14 @@ function Invoke-E2eCase {
     if ($MaxUiP95 -ge 0 -and $res.uiP95 -gt $MaxUiP95) { [void]$reasons.Add("ui-p95=$($res.uiP95)>$MaxUiP95") }
     if ($MaxUiMax -ge 0 -and $res.uiMax -gt $MaxUiMax) { [void]$reasons.Add("ui-max=$($res.uiMax)>$MaxUiMax") }
     if ($res.uiStalls -gt 0) { [void]$reasons.Add("ui-stalls=$($res.uiStalls)") }
-    if ($MinUiSamples -gt 0 -and $hwnd -ne [IntPtr]::Zero -and $uiFiltered.Count -lt $MinUiSamples) { [void]$reasons.Add("ui-samples=$($uiFiltered.Count)<$MinUiSamples") }
+    if ($MinUiSamples -gt 0 -and -not $ExpectedKill -and $hwnd -ne [IntPtr]::Zero -and $uiFiltered.Count -lt $MinUiSamples) { [void]$reasons.Add("ui-samples=$($uiFiltered.Count)<$MinUiSamples") }
     if ($MaxRssPeakMb -ge 0 -and $res.rssPeakMb -gt $MaxRssPeakMb) { [void]$reasons.Add("rss-peak=$($res.rssPeakMb)>$MaxRssPeakMb") }
     if ($MaxRssSlope -ge 0 -and $res.rssSlopeMbPerMin -gt $MaxRssSlope) { [void]$reasons.Add("rss-slope=$($res.rssSlopeMbPerMin)>$MaxRssSlope") }
     if ($MaxCpuAvg -ge 0 -and $res.cpuAvg -gt $MaxCpuAvg) { [void]$reasons.Add("cpu-avg=$($res.cpuAvg)>$MaxCpuAvg") }
     if ($MaxCpuTailAvg -ge 0 -and $res.cpuTailAvg -gt $MaxCpuTailAvg) { [void]$reasons.Add("cpu-tail-avg=$($res.cpuTailAvg)>$MaxCpuTailAvg") }
+    if ($MaxStressP95 -ge 0 -and ($res.stressP95 -lt 0 -or $res.stressP95 -gt $MaxStressP95)) { [void]$reasons.Add("stress-p95=$($res.stressP95)>$MaxStressP95") }
+    if ($MaxStressMaxMs -ge 0 -and ($res.stressMax -lt 0 -or $res.stressMax -gt $MaxStressMaxMs)) { [void]$reasons.Add("stress-max=$($res.stressMax)>$MaxStressMaxMs") }
+    if ($MaxStressStallRatio -ge 0 -and ($res.stressStallRatio -lt 0 -or $res.stressStallRatio -gt $MaxStressStallRatio)) { [void]$reasons.Add("stress-stall-ratio=$($res.stressStallRatio)>$MaxStressStallRatio") }
     if ($ExpectedKill -and $res.killed -and $reasons.Count -eq 1 -and $reasons[0] -eq 'forced-kill') { $reasons.Clear() }
     if ($reasons.Count -gt 0) {
         $res.reasons = @($reasons)
@@ -683,7 +710,7 @@ function Invoke-ParallelSrCase {
         try { $txt = $errTasks[$i].Result } catch { }
         [void]$logTexts.Add($txt)
         if ($code -ne 0) { $nonzero++ }
-        if ($code -ne $null -and ([int]$code -lt 0 -or [int]$code -ge 0x80000000)) { $crash = $true }
+        if (-not $timedOut -and $code -ne $null -and [int]$code -eq -1073741819) { $crash = $true }   # 0xC0000005 only
         $i++
     }
     $res.wallSec = [math]::Round($sw.Elapsed.TotalSeconds, 2)

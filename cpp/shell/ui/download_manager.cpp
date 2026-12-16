@@ -116,13 +116,34 @@ QStringList ImageFiles(const QString &dir)
     return QDir(dir).entryList(ImageSuffixFilters(), QDir::Files, QDir::Name);
 }
 
-// 目录里已有的页（续传）：完整页 = 图片后缀且 > 1024 字节
+// 目录里已有的页是否可信（续传依据）：不仅要求图片后缀且 > 1024 字节，还必须真的
+// 能解码成图片。旧实现只看大小，截断/坏块/非图片文件（>1KB）会被当成已完成页，
+// 续传与重启恢复时永远跳过它，用户看到的是坏图却不再重下。
+bool IsCompletePageFile(const QString &path)
+{
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile() || fi.size() <= 1024)
+        return false;
+    QImage img;
+    if (img.load(path))
+        return true;
+    // Qt 没有 WebP 插件时退回产品自带的 JmWebp 解码（与下载落盘路径一致）。
+    if (fi.size() > kMaxImageBytes)
+        return false;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray data = f.readAll();
+    return JmWebp::IsWebp(data) && !JmWebp::Decode(data).isNull();
+}
+
+// 目录里已有的完整页数（续传）：每张都必须通过 IsCompletePageFile 校验
 int CountExistingPages(const QString &dir)
 {
     int n = 0;
     const QStringList names = ImageFiles(dir);
     for (const QString &f : names) {
-        if (QFileInfo(QDir(dir).filePath(f)).size() > 1024)
+        if (IsCompletePageFile(QDir(dir).filePath(f)))
             ++n;
     }
     return n;
@@ -408,18 +429,31 @@ void DownloadManager::LoadPersisted()
         // 上次进程退出时还在跑的任务：如实标成"已中断"，等用户点继续。
         // 这里不能自动重跑：用户可能是主动杀进程/断电，静默重启会让人以为
         // 下载器自己乱动网络。
+        bool stateDirty = false;
         if (t.state == DownloadTask::Fetching || t.state == DownloadTask::Running
             || t.state == DownloadTask::Queued) {
             t.state = DownloadTask::Interrupted;
             t.error = QStringLiteral("上次退出时未完成");
-            SaveTask(t);
+            stateDirty = true;
         }
-        // 磁盘上已有多少页，以文件为准（防止 meta 与文件不一致）
+        // 磁盘上已有多少页，以文件为准（防止 meta 与文件不一致）。之前只在
+        // have > done 时上调，meta 写着 done 但页文件被删/损坏时仍会保留假进度，
+        // 甚至把缺页的任务当 Done；现在以磁盘可解码的完整页为准。
         const int have = CountExistingPages(t.dir);
-        if (have > t.done)
-            t.done = have;
-        if (t.total > 0 && t.done >= t.total && t.failed == 0)
+        t.done = have;
+        if (t.total > 0 && t.done >= t.total && t.failed == 0) {
+            if (t.state != DownloadTask::Done)
+                stateDirty = true;
             t.state = DownloadTask::Done;
+        } else if (t.state == DownloadTask::Done) {
+            // meta 说 Done 但磁盘页不完整：不能继续显示"已完成"，回到可续传的中断态
+            t.state = DownloadTask::Interrupted;
+            if (t.error.isEmpty())
+                t.error = QStringLiteral("已下载页缺失或损坏");
+            stateDirty = true;
+        }
+        if (stateDirty)
+            SaveTask(t);
         tasks_.push_back(t);
         emit Log(QStringLiteral("dl: restore %1 state=%2 %3/%4")
                      .arg(t.chapterName, t.StateName())
@@ -574,7 +608,7 @@ void DownloadManager::QueuePages()
     int have = 0;
     for (int i = 0; i < total; ++i) {
         const QString path = OutPath(t, i);
-        if (QFileInfo::exists(path) && QFileInfo(path).size() > 1024) {
+        if (IsCompletePageFile(path)) {
             results_[i] = path;
             ++have;
             ++settled_;
@@ -989,6 +1023,15 @@ QString DownloadManager::WithImageDomain(const QString &url, const QString &doma
     QUrl u(url);
     if (!u.isValid() || domain.isEmpty())
         return url;
-    u.setHost(domain);
+    // domain 可能是内网/测试镜像的 "host:port"：QUrl::setHost 不接受带端口的串，
+    // 直接塞进去会把整条 URL 判成非法（重试请求随后被静默丢弃）。带端口时先拆开。
+    const QUrl d(QStringLiteral("https://") + domain);
+    if (d.isValid() && !d.host().isEmpty()) {
+        u.setHost(d.host());
+        if (d.port() > 0)
+            u.setPort(d.port());
+    } else {
+        u.setHost(domain);
+    }
     return u.toString();
 }

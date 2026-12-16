@@ -48,7 +48,16 @@ sys.path.insert(0, os.path.join(REPO, "android"))
 sys.path.insert(0, os.path.join(REPO, "android", "shims"))
 os.chdir(TMP)
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+try:
+    from PySide6.QtWidgets import QApplication  # noqa: E402
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
+    print("SKIP: 本机没有 PySide6 ({})".format(es))
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:
+    print("FAIL: 导入 PySide6 失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 app = QApplication([])
 
@@ -75,12 +84,19 @@ from server.server import Server, Task  # noqa: E402
 from tools.status import Status  # noqa: E402
 
 FAILED = 0
+PASSED = 0
 
 
 def Fail(text):
     global FAILED
     FAILED += 1
     print("[FAIL] " + text)
+
+
+def Ok(text):
+    global PASSED
+    PASSED += 1
+    print("[ok] " + text)
 
 
 def BareReq():
@@ -102,7 +118,7 @@ if probe.DowngradeTlsOptions(False) is not False:
     Fail("垫片下不该降级重试(只会多打一轮请求)")
 if not (probe.isH3 and probe.isEch):
     Fail("垫片下不该改动请求状态(Android 行为必须不变)")
-print("[ok] 垫片下 HTTP/3/ECH 不触发降级重试(不改变 Android 现有行为)")
+Ok("[ok] 垫片下 HTTP/3/ECH 不触发降级重试(不改变 Android 现有行为)")
 
 # --------------------------------------------------------------------------
 # B. 真 curl_cffi 下的降级语义
@@ -152,7 +168,7 @@ try:
         Fail("ECH 被拒应先关 ECH")
     if probe3.isEch is not False or probe3.isH3 is not True:
         Fail("ECH 被拒时保留 HTTP/3")
-    print("[ok] HTTP/3、ECH 失败自动降级并记住(ECH 被拒先关 ECH)，Reset 后重置")
+    Ok("[ok] HTTP/3、ECH 失败自动降级并记住(ECH 被拒先关 ECH)，Reset 后重置")
 
     # ----------------------------------------------------------------------
     # C. 真实调用点：Server._Send 与 DownloadBookHandler
@@ -211,7 +227,7 @@ try:
                 or session.calls[1]["ver"] != CurlHttpVersion.V2_0 or session.calls[1]["ech"] is not True):
             Fail("重试应只用 HTTP/2、保留 ECH: {}".format(session.calls))
         else:
-            print("[ok] 接口失败一次: 关 HTTP/3 重试成功 -> {}".format(session.calls))
+            Ok("[ok] 接口失败一次: 关 HTTP/3 重试成功 -> {}".format(session.calls))
 
         # C2. 连失败两次 -> 再关 ECH，第三次才成功
         req.ResetHttp3EchFallback()
@@ -221,7 +237,7 @@ try:
         if len(session.calls) != 3 or session.calls[2]["ech"] is not False:
             Fail("连失败两次应在第二次降级时关掉 ECH: {}".format(session.calls))
         else:
-            print("[ok] 接口连失败两次: 再关 ECH 重试 -> {}".format(session.calls))
+            Ok("[ok] 接口连失败两次: 再关 ECH 重试 -> {}".format(session.calls))
 
         # C3. 都关完了还在失败 -> 不再无限重试
         req.ResetHttp3EchFallback()
@@ -231,7 +247,7 @@ try:
         if len(session.calls) != 3:
             Fail("最多两轮降级 + 原始一次 = 3: {}".format(session.calls))
         else:
-            print("[ok] 关完还失败不再重试, 调用次数 = {}".format(len(session.calls)))
+            Ok("[ok] 关完还失败不再重试, 调用次数 = {}".format(len(session.calls)))
 
         # C4. 测速 ping 是诊断，故意不降级
         req.ResetHttp3EchFallback()
@@ -241,7 +257,7 @@ try:
         if len(session.calls) != 1:
             Fail("测速 ping 不该降级重试: {}".format(session.calls))
         else:
-            print("[ok] 测速 ping 不降级(让用户看到 h3 到底通不通)")
+            Ok("[ok] 测速 ping 不降级(让用户看到 h3 到底通不通)")
 
         # C5. CDN 图片下载失败 -> 降级后重投（ReDownload）
         req.ResetHttp3EchFallback()
@@ -277,7 +293,7 @@ try:
         elif redownloaded[0].isH3 is not False:
             Fail("CDN 图片重投前应已关掉 HTTP/3")
         else:
-            print("[ok] CDN 图片失败: 关 HTTP/3 后重投(ReDownload)")
+            Ok("[ok] CDN 图片失败: 关 HTTP/3 后重投(ReDownload)")
     finally:
         for name, h in saved.items():
             if h is None:
@@ -292,4 +308,5 @@ if req.IsAdvancedTlsSupported() is not False:
     Fail("测试结束后应还原本机能力探测")
 
 print("\n结果: {}".format("全部通过" if FAILED == 0 else "有 {} 项失败".format(FAILED)))
+print("PASS {} / FAIL {} / SKIP 0".format(PASSED, FAILED))
 raise SystemExit(1 if FAILED else 0)

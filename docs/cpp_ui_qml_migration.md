@@ -1,5 +1,7 @@
 # QML 页面层迁移说明
 
+> **历史快照（2026-12-15 标注）**：本文数字为当时一次性手写记录，已过时；当前测试状态以 runner 输出生成的最新报告为准（见 [test_status_2026-12-15.md](test_status_2026-12-15.md) / `tools/gen_test_report.py`）。
+
 - 日期：2026-12-09
 - 分支：`feat/qml-ui-rewrite`
 - 目标：页面层从 Qt Widgets 全量重写为 QML，只复用后端与底层架构；桌面与 Android 共用同一套前端。
@@ -112,6 +114,8 @@ build\jmcomic_qml.exe --page settings
 | 多收藏夹 | 收藏夹列表 / 新建 / 删除 / 移动；删除走确认框 |
 | 更新包下载 | 下载到本地（临时文件 + sha256 + 原子改名），可取消 / 重试 |
 | WebDAV 浏览与下载 | PROPFIND 列表 + 流式下载，进度 / 取消 / 重试 / 覆盖确认 |
+
+> **勘误（2026-12-15）**：上表「离线回归门禁」行的 `PASS 108 / FAIL 0 / SKIP 4` 是 2026-12-09 的手写快照。`--regress` 现由末行汇总行 `PASS n / FAIL m / SKIP k` 判定（`tools/regress_matrix.ps1` 与 `tools/gen_test_report.py` 均解析汇总行）；复核基线日志 `build_logs/regress_latest.log`（2026-12-14）为 `PASS 625 / FAIL 0 / SKIP 5`，2026-12-15 整改后已实测 `PASS 712 / FAIL 0 / SKIP 5`（SKIP 属于未验证，不计通过）。当前数字以生成报告为准，不在此处手写更新。
 
 ## 7. 已知缺口
 

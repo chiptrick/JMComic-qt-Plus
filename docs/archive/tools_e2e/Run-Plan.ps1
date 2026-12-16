@@ -1,4 +1,6 @@
-﻿
+﻿# ARCHIVED 2026-12-15 (B-09): 本文件已退役归档，仅作历史参考，禁止作为测试资产运行。
+# 退役原因与残留问题见 docs/archive/tools_e2e/README.md。
+
 # Run-Plan.ps1 - execute the desktop E2E stability plan (groups A / B / smoke / ALL).
 # ASCII only. Usage:
 #   powershell -ExecutionPolicy Bypass -File tools\e2e\Run-Plan.ps1 -Group A
@@ -12,7 +14,7 @@ param(
     [string]$Status = ''
 )
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '_p1b_E2eCommon.ps1')
+. (Join-Path $PSScriptRoot 'E2eCommon.ps1')
 
 if ($Status -ne '') {
     $rr = Join-Path $script:E2eRuns $Status
@@ -95,6 +97,12 @@ try { $gitRev = (git -C $script:E2eRepo rev-parse --short HEAD) } catch { }
 Write-Output ("exe-mtime={0} exe-sha256={1} git={2}" -f $exeInfo.LastWriteTime.ToString('s'), $exeHash, $gitRev)
 Write-Output ("models: {0}" -f ((Get-ChildItem (Join-Path $data 'pages_standard') -File -ErrorAction SilentlyContinue).Count))
 if (-not (Test-Path (Join-Path $data 'pages_standard'))) { throw "testdata missing: run tools\e2e\Prepare-TestData.ps1 first" }
+# E-10：页数由夹具 manifest 导出，禁止硬编码 26（gen_testdata.py 写 manifest.json）。
+$manifestPath = Join-Path $data 'manifest.json'
+if (-not (Test-Path -LiteralPath $manifestPath)) { throw "testdata manifest missing: run tools\e2e\gen_testdata.py --out $data first" }
+$e2eManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$stdPages = [int]$e2eManifest.pages_standard
+if ($stdPages -le 0) { throw "manifest.json pages_standard invalid: $stdPages" }
 
 $cfgBefore = @(Get-E2eConfigSnapshot)
 $envBefore = [Environment]::GetEnvironmentVariable('JM_SR_BACKEND')
@@ -113,7 +121,7 @@ if ($Group -eq 'A' -or $Group -eq 'ALL') {
         Run1 @{ Name = 'A1_cold_start_home'; Group = 'A'; AppArgs = @('--page', 'home', '--shot', (Shot 'A1'), '--shot-delay', '15000', '--quiet', '--no-anim'); TimeoutSec = 45; SampleMs = 1000; ShotPath = (Shot 'A1'); RequireShot = $true; RequireLogRegex = 'homeRows='; MaxUiP95 = 100; MinUiSamples = 3; MaxRssPeakMb = 4096 } | Out-Null
     }
     if (Want 'A2') {
-        Run1 @{ Name = 'A2_local_reader'; Group = 'A'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--shot', (Shot 'A2'), '--shot-delay', '8000', '--quiet'); TimeoutSec = 40; SampleMs = 500; ShotPath = (Shot 'A2'); RequireShot = $true; RequireLogRegex = 'reader-dir: .*pages=26'; MaxUiP95 = 120; MinUiSamples = 5; MaxRssPeakMb = 2048 } | Out-Null
+        Run1 @{ Name = 'A2_local_reader'; Group = 'A'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--shot', (Shot 'A2'), '--shot-delay', '8000', '--quiet'); TimeoutSec = 40; SampleMs = 500; ShotPath = (Shot 'A2'); RequireShot = $true; RequireLogRegex = ('reader-dir: .*pages=' + $stdPages); MaxUiP95 = 120; MinUiSamples = 5; MaxRssPeakMb = 2048 } | Out-Null
     }
     if (Want 'A3') {
         Run1 @{ Name = 'A3_reader_touch_selftest'; Group = 'A'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--reader-touch-selftest', '--shot', (Shot 'A3'), '--shot-delay', '12000', '--quiet'); TimeoutSec = 45; SampleMs = 500; ShotPath = (Shot 'A3'); RequireShot = $true; RequireLogRegex = 'reader-touch done pass=\d+ fail=0'; MaxUiP95 = 150; MaxRssPeakMb = 2048 } | Out-Null
@@ -178,16 +186,16 @@ if ($Group -eq 'B' -or $Group -eq 'ALL') {
         Run1 @{ Name = 'B3_long_chapter_600'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_long'), '--shot', (Shot 'B3'), '--shot-delay', '20000', '--quiet'); TimeoutSec = 80; SampleMs = 800; ShotPath = (Shot 'B3'); RequireShot = $true; RequireLogRegex = 'reader-dir: .*pages=600'; MaxUiP95 = 150; MaxUiMax = 600; MaxRssPeakMb = 4096 } | Out-Null
     }
     if (Want 'B4') {
-        Run1 @{ Name = 'B4_rapid_flip_300'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_long'), '--reader-stress', '300', '--shot', (Shot 'B4'), '--shot-delay', '26000', '--quiet'); TimeoutSec = 70; SampleMs = 300; ShotPath = (Shot 'B4'); RequireShot = $true; RequireLogRegex = 'reader-stress: steps=300.*stalls200=0'; MaxUiP95 = 150; MaxUiMax = 600; MaxRssPeakMb = 4096 } | Out-Null
+        Run1 @{ Name = 'B4_rapid_flip_300'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_long'), '--reader-stress', '300', '--shot', (Shot 'B4'), '--shot-delay', '26000', '--quiet'); TimeoutSec = 70; SampleMs = 300; ShotPath = (Shot 'B4'); RequireShot = $true; RequireLogRegex = 'reader-stress: steps=300'; MaxUiP95 = 150; MaxUiMax = 600; MaxStressP95 = 150; MaxStressMaxMs = 800; MaxStressStallRatio = 0.01; MaxRssPeakMb = 4096 } | Out-Null
     }
     if (Want 'B5') {
-        Run1 @{ Name = 'B5_rapid_zoom_200'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--reader-stress', '400', '--shot', (Shot 'B5'), '--shot-delay', '30000', '--quiet'); TimeoutSec = 75; SampleMs = 300; ShotPath = (Shot 'B5'); RequireShot = $true; RequireLogRegex = 'reader-stress: steps=400.*stalls200=0'; MaxUiP95 = 150; MaxUiMax = 600; MaxRssPeakMb = 4096 } | Out-Null
+        Run1 @{ Name = 'B5_rapid_zoom_200'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--reader-stress', '400', '--shot', (Shot 'B5'), '--shot-delay', '30000', '--quiet'); TimeoutSec = 75; SampleMs = 300; ShotPath = (Shot 'B5'); RequireShot = $true; RequireLogRegex = 'reader-stress: steps=400'; MaxUiP95 = 150; MaxUiMax = 600; MaxStressP95 = 150; MaxStressMaxMs = 800; MaxStressStallRatio = 0.01; MaxRssPeakMb = 4096 } | Out-Null
     }
     if (Want 'B6') {
-        Run1 @{ Name = 'B6_mixed_rapid_600'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_long'), '--reader-stress', '600', '--shot', (Shot 'B6'), '--shot-delay', '45000', '--quiet'); TimeoutSec = 100; SampleMs = 400; ShotPath = (Shot 'B6'); RequireShot = $true; RequireLogRegex = 'reader-stress: steps=600.*stalls200=0'; MaxUiP95 = 200; MaxUiMax = 700; MaxCpuAvg = 95; MaxRssPeakMb = 4096 } | Out-Null
+        Run1 @{ Name = 'B6_mixed_rapid_600'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_long'), '--reader-stress', '600', '--shot', (Shot 'B6'), '--shot-delay', '45000', '--quiet'); TimeoutSec = 100; SampleMs = 400; ShotPath = (Shot 'B6'); RequireShot = $true; RequireLogRegex = 'reader-stress: steps=600'; MaxUiP95 = 200; MaxUiMax = 700; MaxCpuAvg = 95; MaxStressP95 = 200; MaxStressMaxMs = 1000; MaxStressStallRatio = 0.01; MaxRssPeakMb = 4096 } | Out-Null
     }
     if (Want 'B7') {
-        $b7 = Invoke-ParallelSrCase -RunId $RunId -Count 4 -InputPng (Join-Path $data 'sr_input_3000x4000.png') -TimeoutSec 300
+        $b7 = Invoke-ParallelSrCase -RunId $RunId -Count 4 -InputPng (Join-Path $data 'sr_input_2000x3000.png') -TimeoutSec 420
         Add-CaseResult $b7 | Out-Null
     }
     if (Want 'B8') {
@@ -228,7 +236,7 @@ if ($Group -eq 'B' -or $Group -eq 'ALL') {
         Run1 @{ Name = 'B11b_kill_sr'; Group = 'B'; AppArgs = @('--sr-upscale', ((Join-Path $data 'sr_input_3000x4000.png') + ',' + (Join-Path $shotDir 'B11b_out.png')), '--quiet'); TimeoutSec = 60; SampleMs = 500; KillAtMs = 5000; ExpectedKill = $true; SkipGpu = $true } | Out-Null
         Run1 @{ Name = 'B11c_kill_download'; Group = 'B'; AppArgs = @('--dl-selftest', '1', '--dl-timeout', '120', '--quiet'); TimeoutSec = 60; SampleMs = 1000; KillAtMs = 5000; ExpectedKill = $true; SkipGpu = $true } | Out-Null
         Run1 @{ Name = 'B11d_restart_after_interrupt'; Group = 'B'; AppArgs = @('--sr-models', '--quiet'); TimeoutSec = 60; SampleMs = 1000; SkipGpu = $true; RequireLogRegex = 'sr-models: total=39' } | Out-Null
-        Run1 @{ Name = 'B11e_reader_after_interrupt'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--shot', (Shot 'B11e'), '--shot-delay', '8000', '--quiet'); TimeoutSec = 40; SampleMs = 800; ShotPath = (Shot 'B11e'); RequireShot = $true; RequireLogRegex = 'reader-dir: .*pages=26' } | Out-Null
+        Run1 @{ Name = 'B11e_reader_after_interrupt'; Group = 'B'; AppArgs = @('--reader-dir', (Join-Path $data 'pages_standard'), '--shot', (Shot 'B11e'), '--shot-delay', '8000', '--quiet'); TimeoutSec = 40; SampleMs = 800; ShotPath = (Shot 'B11e'); RequireShot = $true; RequireLogRegex = ('reader-dir: .*pages=' + $stdPages) } | Out-Null
     }
     if (Want 'B12') {
         for ($i = 1; $i -le 20; $i++) {

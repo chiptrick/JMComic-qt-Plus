@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QImageReader>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -40,6 +41,20 @@ QString SafeName(const QString &s)
     return out;
 }
 
+// 缓存命中的页必须真是可解码的图片：崩溃/写盘损坏留下的 >1KB 垃圾文件不能当成功
+// 交付，否则阅读器会把它当就绪页永远不重下（用户一直看到空白 / 坏图占位）。
+bool IsUsableCachedPage(const QString &path)
+{
+    const QFileInfo fi(path);
+    if (!fi.exists() || fi.size() <= 1024)
+        return false;
+    QImageReader reader(path);
+    if (!reader.canRead())
+        return false;
+    const QSize sz = reader.size();
+    return sz.isValid() && sz.width() > 0 && sz.height() > 0;
+}
+
 }  // namespace
 
 PageLoader::PageLoader(JmApi *api, QObject *parent) : QObject(parent), api_(api)
@@ -48,11 +63,14 @@ PageLoader::PageLoader(JmApi *api, QObject *parent) : QObject(parent), api_(api)
 
     connect(api_, &JmApi::ChapterReady, this,
             [this](bool ok, const JmChapterDetail &ch, const QString &error) {
-                if (!busy_)
+                if (!busy_ || !awaitingChapter_)
                     return;
                 // 切章后旧响应可能晚到：响应里的 id 必须就是当前请求的那一章。
                 if (!ch.id.isEmpty() && !chapterId_.isEmpty() && ch.id != chapterId_)
                     return;
+                // 同一章连续 Load 两次时会有两个在途响应：只认第一个（等待态只消费一次），
+                // 否则第二个晚到的 /chapter 会把已经开始的下载重新 StartImages 一遍。
+                awaitingChapter_ = false;
                 if (!ok || ch.images.isEmpty()) {
                     busy_ = false;
                     emit Finished(false, label_, {},
@@ -95,6 +113,7 @@ void PageLoader::Load(const QString &chapterId, const QString &label)
     Cancel();
     ++generation_;
     busy_ = true;
+    awaitingChapter_ = true;
     chapterId_ = chapterId;
     label_ = label;
     total_ = 0;
@@ -126,6 +145,7 @@ void PageLoader::Cancel()
         return;
     ++generation_;
     busy_ = false;
+    awaitingChapter_ = false;
     queue_.clear();
     running_.clear();
     results_.clear();
@@ -169,11 +189,16 @@ void PageLoader::StartImages()
 
     for (int i = 0; i < total_; ++i) {
         const QString path = OutPath(i);
-        if (QFileInfo::exists(path) && QFileInfo(path).size() > 1024) {
+        if (IsUsableCachedPage(path)) {
             results_[i] = path;
             ++done_;
             ++settled_;
             continue;
+        }
+        if (QFileInfo::exists(path)) {
+            // 坏缓存 / 半截图摘掉重下：既不能当成功交付，也不留在目录里冒充占位页。
+            QFile::remove(path);
+            emit Log(QStringLiteral("page %1 dropped bad cache").arg(i + 1));
         }
         queue_.enqueue(i);
     }

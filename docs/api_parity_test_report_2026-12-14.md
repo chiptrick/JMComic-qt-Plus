@@ -1,5 +1,7 @@
 # 上游 API 对齐（P0/P1/P2）实现与测试报告
 
+> **历史快照（2026-12-15 标注）**：本文数字为当时一次性手写记录，已过时；当前测试状态以 runner 输出生成的最新报告为准（见 [test_status_2026-12-15.md](test_status_2026-12-15.md) / `tools/gen_test_report.py`）。
+
 - 日期：2026-12-14
 - 依据：[api_gap_vs_upstream_2026-12-13.md](api_gap_vs_upstream_2026-12-13.md)
 - 对比上游：hect0x7/JMComic-Crawler-Python **v2.7.15**（2026-12-11）
@@ -200,6 +202,8 @@
 | `test_login_request` | **25 / 0** |
 | `host_test_download` | **46 passed / 0 failed** |
 | `host_test_jm_crypto` | **ALL PASS**（版本断言已更新为 2.1.15） |
+
+> **勘误（2026-12-15）**：上表 `静态门禁 23/23 通过` 是 2026-12-14 的手写快照。B-02 去重（删除与 `host_test_api_parity` 行为断言重复的源码字符串项）+ D-01/D-02 行为测试承接后，`tests/api_parity/run_api_parity.py` 的静态项已收敛为 **11 项**（见脚本 docstring 与 `静态检查：N 项` 汇总行），C++ 断言基线也随之提高（`HOST_TEST_PASS_BASELINE`）。当前数字以 `run_api_parity.py` 汇总行与生成报告为准，不在此处手写更新。
 
 ### 5.3 C++ 离线用例覆盖
 

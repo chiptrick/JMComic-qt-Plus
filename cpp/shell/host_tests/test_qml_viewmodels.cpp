@@ -15,6 +15,9 @@
 //   `emit api->CategoriesReady(...)` 之类的信号来喂数据——与产品里信号接线
 //   完全一致，不经过网络层，所以「迟到响应丢弃」「分页累加」「防连点」这些
 //   逻辑都能被真实执行。
+//   搜索 / 详情不调用纯 setter 测试缝：搜索走真实 SearchVm::search() 再由
+//   JmApi::SearchReady 驱动，详情走真实 DetailVm::open() 再由 JmApi::AlbumReady
+//   驱动；账号用例的网页接口域名在初始化后钉到本机死端口。
 //
 // 覆盖场景
 //   正常：CAT-N01 分类树加载 / CAT-N02 slug 组合（父、子、全部）/ CAT-N03
@@ -35,11 +38,15 @@
 //         LIB-E06 本地收藏越界与不存在
 //
 // 前置条件
-//   * 环境变量 JM_UI_CONFIG / JM_DATA_DIR / JM_CACHE_DIR 必须在第一次触碰
-//     任何 VM 单例之前设好（单例构造时就会读盘并 connect）。
-//   * 网络层被指向本机死端口：万一某个 VM 不小心发了请求，也只会在本机被
-//     拒绝，不会产生真实外网流量。
-//   * 全部断言同步完成，不需要事件循环。
+//   * 环境变量 JM_UI_CONFIG / JM_DATA_DIR 必须在第一次触碰任何 VM 单例之前
+//     设好（单例构造时就会读盘并 connect），且全部落在系统临时目录内。
+//   * 网络层被指向本机死端口：JmApi 域名 / 图床域名固定 127.0.0.1:1；JmAccount
+//     的网页 base 在构造前用 JM_WEB_BASE=http://127.0.0.1:1 固定，Init 后再
+//     SetBases 兜底；JM_REGRESS_OFFLINE=1 关闭 DoH/ECH/H3 预热，并让
+//     QNetworkAccessManager 的代理工厂固定回落到本机死端口。
+//     万一某个 VM 发了请求，也只会在本机被拒绝，不会产生真实外网流量。
+//   * 少数用例（CAT-E05 / SI-N01 等）运行局部事件循环等待在飞请求收口，其余
+//     断言同步完成。
 //
 // 运行命令
 //   cmake -S cpp/shell/host_tests -B cpp/shell/host_tests/build-win -G Ninja \
@@ -67,10 +74,9 @@
 
 #include <cstdio>
 
-#include <QtCore/private/qzipwriter_p.h>
-
 #include "../jm_account.h"
 #include "../jm_api.h"
+#include "../net_client.h"
 #include "../qmlui/core/appcontext.h"
 #include "../qmlui/core/comicmodel.h"
 #include "../qmlui/core/hidewords.h"
@@ -90,6 +96,7 @@
 #include "../ui/account_store.h"
 #include "../ui/app_paths.h"
 #include "../ui/cache_manager.h"
+#include "../ui/cache_path.h"
 #include "../ui/comicinfo.h"
 #include "../ui/convert_queue.h"
 #include "../ui/download_manager.h"
@@ -129,9 +136,31 @@ static JmApi *Api()
     return AppContext::I().api();
 }
 
+// 等 JmApi 的请求队列真正排空（异步尝试/重试需要跑一小段事件循环收口）。
+// 只用于需要观察「在飞/排队请求数」的断言（如 CAT-E05）：只有把已排队的请求都
+// 走完，才能区分「第二次 loadTree 被守卫挡住」与「又入队了一条请求」。
+static bool WaitApiIdle(int timeoutMs = 5000)
+{
+    if (Api()->Idle())
+        return true;
+    QEventLoop loop;
+    QTimer poll;
+    poll.setInterval(10);
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&loop] {
+        if (Api()->Idle())
+            loop.quit();
+    });
+    poll.start();
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    loop.exec();
+    return Api()->Idle();
+}
+
 // ------------------------------------------------------------ 手写 zip 夹具
-// QZipWriter 会把条目名归一化（"../x" → "x"），造不出「中间段带 ..」的穿越用例，
-// 所以这里直接按 zip 规范写 stored 条目（本地头 + 中央目录 + EOCD）。
+// 直接按 zip 规范写 stored 条目（本地头 + 中央目录 + EOCD），不依赖 QtCore 私有头。
+// 条目名按 UTF-8 写入并置通用标志位 bit 11（0x0800），与 QZipWriter 对中文条目名
+// 的编码口径一致；同时能造出「中间段带 ..」的穿越用例（QZipWriter 会把条目名
+// 归一化，"../x" → "x"）。
 static quint32 Crc32Of(const QByteArray &in)
 {
     quint32 crc = 0xFFFFFFFFu;
@@ -168,7 +197,7 @@ static bool WriteRawZip(const QString &path,
         crcs << Crc32Of(e.second);
         ZipU32(out, 0x04034b50);
         ZipU16(out, 20);
-        ZipU16(out, 0);
+        ZipU16(out, 0x0800);   // 通用标志位 bit 11：条目名为 UTF-8
         ZipU16(out, 0);   // stored
         ZipU16(out, 0);
         ZipU16(out, 0);
@@ -187,7 +216,7 @@ static bool WriteRawZip(const QString &path,
         ZipU32(out, 0x02014b50);
         ZipU16(out, 20);
         ZipU16(out, 20);
-        ZipU16(out, 0);
+        ZipU16(out, 0x0800);   // 通用标志位 bit 11：条目名为 UTF-8
         ZipU16(out, 0);
         ZipU16(out, 0);
         ZipU16(out, 0);
@@ -310,7 +339,7 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("JMComicTest"));
     QCoreApplication app(argc, argv);
 
-    QTemporaryDir root(QDir(QCoreApplication::applicationDirPath())
+    QTemporaryDir root(QDir(QDir::tempPath())
                            .filePath(QStringLiteral("tmp-vm-XXXXXX")));
     if (!root.isValid()) {
         std::fprintf(stderr, "FAIL cannot create temp dir\n");
@@ -322,9 +351,29 @@ int main(int argc, char **argv)
     qputenv("JM_DATA_DIR", dataDir.toUtf8());
     qunsetenv("JM_CACHE_DIR");
     qunsetenv("JM_SESSION_FILE");
-    qunsetenv("JM_WEB_BASE");
+    // 账号网页接口同样只允许打本机死端口：JmAccount 默认有 5 个真实站点域名，
+    // 这里在构造（AppContext::Init）之前用 JM_WEB_BASE 钉死唯一 base，并在 Init
+    // 之后再用 SetBases 兜底。必须带 http:// 前缀：JmAccount::Send 用 base + path
+    // 拼 URL，缺 scheme 会被 NodeHttp 同步判成 bad url，反而让"在飞"断言失真。
+    qputenv("JM_WEB_BASE", QByteArrayLiteral("http://127.0.0.1:1"));
+    // 关闭 DoH/ECH/H3 预热与网络代理（与回归离线模式同一开关）：AppContext::Init
+    // 里的 ProxyConfig::Load/SyncDohClient 默认会针对真实线路域名预热 DoH/ECH，
+    // 后面的局部事件循环会让这些请求真的发出去；开着离线开关后它们被硬短路。
+    qputenv("JM_REGRESS_OFFLINE", QByteArrayLiteral("1"));
     QDir().mkpath(AppPaths::ConfigDir());
     CHECK(QDir(AppPaths::DataDir()).absolutePath() == QDir(dataDir).absolutePath());
+    // 配置/数据目录必须落在系统临时目录内（不读写真实 ui.ini / session.ini）。
+    const QString tmpBase = QDir(QDir::tempPath()).absolutePath();
+    const bool cfgIsolated = QDir(AppPaths::ConfigDir()).absolutePath()
+        == QDir(QDir(root.path()).filePath(QStringLiteral("cfg"))).absolutePath();
+    CHECK(cfgIsolated);
+    CHECK(QDir(AppPaths::ConfigDir()).absolutePath().startsWith(tmpBase, Qt::CaseInsensitive)
+          && QDir(AppPaths::DataDir()).absolutePath().startsWith(tmpBase, Qt::CaseInsensitive));
+    if (!cfgIsolated) {
+        std::fprintf(stderr, "FAIL config dir not isolated: %s\n",
+                     qPrintable(AppPaths::ConfigDir()));
+        return 2;
+    }
 
     // 内核对象必须先于 VM：VM 在构造时就会 connect JmApi 的信号。
     AppContext::I().Init();
@@ -333,20 +382,54 @@ int main(int argc, char **argv)
     // 兜底阻断：任何意外发出的请求都只会在本机被拒绝。
     Api()->SetDomains({QStringLiteral("127.0.0.1:1")});
     Api()->SetImageDomains({QStringLiteral("127.0.0.1:1")});
+    // 账号用例初始化后把 bases 指向本地死端口（注册/找回/重发/验证码共用这套
+    // base）：pre-GET 与 POST 都会在 127.0.0.1:1 被本机拒绝，绝不请求真实域名。
+    AppContext::I().account()->SetBases({QStringLiteral("http://127.0.0.1:1")});
+    CHECK(AppContext::I().account()->Bases()
+          == QStringList{QStringLiteral("http://127.0.0.1:1")});
+    {
+        bool allLoopback = true;
+        const QStringList bases = AppContext::I().account()->Bases();
+        for (const QString &b : bases)
+            allLoopback = allLoopback && b.startsWith(QStringLiteral("http://127.0.0.1:"));
+        CHECK(!bases.isEmpty());
+        CHECK(allLoopback);   // 不含任何内置真实站点域名
+    }
 
     std::printf("== QML ViewModel 行为测试 ==\n");
     std::printf("configDir=%s\ndataDir=%s\n", qPrintable(AppPaths::ConfigDir()),
                 qPrintable(AppPaths::DataDir()));
 
     // ======================================================== CategoryVm
-    Begin("CAT-E05 loadTree 幂等（已加载过就不重复发请求）");
+    Begin("CAT-E05 loadTree 幂等（在飞中再次调用不重复发请求）");
     {
         CategoryVm &c = CategoryVm::I();
+        // 用 NetClient 的 DNS 失败测试钩子把这条分类树请求确定性地收口：
+        // "DnsError" 走可重试分支（150ms 后第二次尝试，仍由钩子直接失败），
+        // 全程不建连、不发任何网络包，也不依赖本机端口关闭时的系统重试时延。
+        NetClient::SetDnsResolveHookForTest(
+            [](const QString &) { return QStringLiteral("DnsError"); });
+        int categoriesRequests = 0;
+        QMetaObject::Connection logConn = QObject::connect(
+            Api(), &JmApi::Log, [&categoriesRequests](const QString &line) {
+                // 请求日志形如 "api GET https://.../categories cookie=no token=normal"
+                if (line.contains(QStringLiteral("/categories cookie=")))
+                    ++categoriesRequests;
+            });
+        c.loadTree();
+        CHECK(c.treeLoading() == true);   // 首次尝试失败后排了 150ms 重试，仍算在飞
+        CHECK(categoriesRequests == 1);   // 首次调用确实发出了唯一一次 /categories 请求
+        // 在飞中再次调用：必须被 treeLoading_ 挡住，不能再往队列里塞一条请求
         c.loadTree();
         CHECK(c.treeLoading() == true);
-        // 第二次调用：必须被 treeLoading_ / treeLoaded_ 挡住，不能再发请求
-        c.loadTree();
-        CHECK(c.treeLoading() == true);
+        CHECK(categoriesRequests == 1);   // 当前帧请求计数不增
+        // 让这条请求走完（失败）路径：若守卫漏放，排队的第二条会在这里被派发
+        CHECK(WaitApiIdle() == true);
+        CHECK(categoriesRequests == 1);   // 收口后仍然只有一次请求
+        CHECK(c.treeLoading() == false);
+        CHECK(!c.treeError().isEmpty());  // 离线失败如实进入错误态
+        QObject::disconnect(logConn);
+        NetClient::SetDnsResolveHookForTest(NetClient::DnsResolveHook());
     }
 
     Begin("CAT-N01 分类树加载成功");
@@ -498,15 +581,17 @@ int main(int argc, char **argv)
         CHECK(c.resultTotal() == 1);
     }
 
-    Begin("CAT-E02 树为空时选分类是空操作（不能越界崩溃）");
+    Begin("CAT-E02 分类/子分类下标越界被夹紧（不能越界崩溃）");
     {
         CategoryVm &c = CategoryVm::I();
-        // 用一个独立的空树场景：先清空 categories_ 做不到（无公开清空 API），
-        // 因此这里验证的是「下标越界被夹紧」与「未选分类时 loadMore/reload 是空操作」
+        // 公开 API 没有清空分类树的入口（阶段/用例之间不能把 tree 置空），
+        // 因此这里实际验证的是已加载树上的越界夹紧语义。
         c.selectCategory(99999, -1);      // 远越界 → 夹到最后一个
         CHECK(c.categoryIndex() == c.categories().size() - 1);
+        CHECK(c.slug() == QStringLiteral("hanman"));
         c.selectCategory(-99999, -1);     // 负越界 → 夹到 0
         CHECK(c.categoryIndex() == 0);
+        CHECK(c.slug() == QStringLiteral("doujin"));
 
         // subIndex 越界夹紧
         c.selectCategory(0, 99999);
@@ -515,7 +600,7 @@ int main(int argc, char **argv)
         CHECK(c.subIndex() == -1);
     }
 
-    Begin("CAT-E03 loadMore / reload 在未选分类时是空操作");
+    Begin("CAT-E03 空结果（无更多）时 loadMore 是空操作，reload 重拉第 1 页");
     {
         CategoryVm &c = CategoryVm::I();
         // 先把状态清成「有分类但结果为空」，验证 reload 与 loadMore 的守卫
@@ -530,14 +615,15 @@ int main(int argc, char **argv)
         CHECK(c.resultLoading() == true);
     }
 
-    Begin("CAT-E04 分类树加载失败与重试");
+    Begin("CAT-E04 分类树加载失败不清空已加载的树");
     {
         CategoryVm &c = CategoryVm::I();
-        // 直接构造一次失败：先把 treeLoaded_ 弄成 false 做不到（无公开 API），
-        // 因此这里验证「失败响应不会把已加载的树清掉」这一条真实可观察的行为。
+        // 公开 API 没有把 treeLoaded_ 复位的方法（无法重新进入首次加载分支），
+        // 这里验证真实可观察的行为：失败响应会收口 loading 并给出错误，
+        // 但已加载过的树必须保留（否则用户会看到分类页签凭空消失）。
         emit Api()->CategoriesReady(false, {}, {}, QStringLiteral("网络失败"));
         CHECK(c.treeLoading() == false);
-        // 已加载过的树必须保留：否则用户会看到分类页签凭空消失
+        CHECK(c.treeError() == QStringLiteral("网络失败"));
         CHECK(c.categories().size() == 2);
     }
 
@@ -1235,7 +1321,7 @@ int main(int argc, char **argv)
     }
 
     // ======================================================== SearchVm 高级筛选
-    Begin("SRCH-N01 搜索筛选默认值与合法值");
+    Begin("SRCH-N01 搜索筛选默认值与合法值（走真实 search()）");
     {
         SearchVm &s = SearchVm::I();
         CHECK(s.searchType().isEmpty());
@@ -1249,11 +1335,28 @@ int main(int argc, char **argv)
         s.setMonth(QStringLiteral("7"));
         CHECK(s.month() == QStringLiteral("7"));
 
-        // 实际请求会带上的参数（不发网络请求）
-        const int token = s.beginSearchForTest(QStringLiteral("关键词"));
-        CHECK(token > 0);
-        CHECK(s.lastQueryForTest()
-              == QStringLiteral("o=mr;type=author;y=2024;m=7"));
+        // 走真实 SearchVm::search()：VM 自己生成 token 并调用 JmApi::Search，
+        // 请求指向本机死端口（不触网），界面先进入 loading。
+        s.search(QStringLiteral(" 关键词 "));
+        CHECK(s.query() == QStringLiteral("关键词"));   // trim 后入库
+        CHECK(s.loading() == true);
+        CHECK(s.loadingMore() == false);
+        CHECK(s.error().isEmpty());
+        // 本次搜索实际带上的筛选参数（由 search() 自身写入 lastQuery_）
+        CHECK(s.lastQueryForTest() == QStringLiteral("o=mr;type=author;y=2024;m=7"));
+
+        // 用真实 JmApi::SearchReady 信号驱动收口：首次 search() 的 token 为 1。
+        emit Api()->SearchReady(true, MakeItems({"77"}), 3, 1, QString(), 1);
+        CHECK(s.loading() == false);
+        CHECK(s.error().isEmpty());
+        CHECK(s.results()->rowCount() == 1);
+        if (s.results()->rowCount() == 1) {
+            CHECK(s.results()->at(0).id == QStringLiteral("77"));
+            CHECK(s.results()->at(0).title == QStringLiteral("作品77"));
+        }
+        CHECK(s.total() == 3);
+        CHECK(s.page() == 1);
+        CHECK(s.hasMore() == true);
     }
 
     Begin("SRCH-E01 搜索筛选脏值与越界");
@@ -1290,6 +1393,29 @@ int main(int argc, char **argv)
         const QString before = s.query();
         s.search(QStringLiteral("   "));
         CHECK(s.query() == before);
+    }
+
+    Begin("SRCH-E02 真实 search() 的迟到响应按 token 丢弃");
+    {
+        SearchVm &s = SearchVm::I();
+        s.search(QStringLiteral("第二次"));   // 第二次真实搜索：token 递增为 2
+        CHECK(s.query() == QStringLiteral("第二次"));
+        CHECK(s.loading() == true);
+
+        // 旧 token(1) 迟到：必须整条丢弃，连 loading 都不能被清掉
+        emit Api()->SearchReady(true, MakeItems({"stale"}), 99, 1, QString(), 1);
+        CHECK(s.loading() == true);
+        CHECK(s.results()->rowCount() == 1);   // 仍是第一次的结果
+        CHECK(s.results()->at(0).id == QStringLiteral("77"));
+        CHECK(s.total() == 3);
+
+        // 当前 token(2) 的失败响应（第 1 页）：正常收口并进入错误态
+        emit Api()->SearchReady(false, {}, 0, 1, QStringLiteral("接口 500"), 2);
+        CHECK(s.loading() == false);
+        CHECK(s.loadingMore() == false);
+        CHECK(s.error() == QStringLiteral("接口 500"));
+        CHECK(s.total() == 3);                 // 失败分支只记录错误，不覆盖上次成功的数据
+        CHECK(s.results()->rowCount() == 1);
     }
 
     // ======================================================== CommentsVm 全站评论 / 子评论
@@ -1447,23 +1573,18 @@ int main(int argc, char **argv)
         LibraryVm &l = LibraryVm::I();
         const QString dlRoot = DownloadManager::Root();
 
-        // 正常 zip：条目带章节目录
+        // 正常 zip：条目带章节目录（用手写 zip 夹具，不依赖私有 QZipWriter 头）
         const QString zipPath = QDir(root.path()).filePath(QStringLiteral("pack.zip"));
-        {
-            QZipWriter w(zipPath);
-            w.addFile(QStringLiteral("第1话/00001.jpg"), QByteArray("img"));
-            w.addFile(QStringLiteral("第2话/00001.jpg"), QByteArray("img"));
-            w.close();
-        }
+        CHECK(WriteRawZip(zipPath, {{QStringLiteral("第1话/00001.jpg"), QByteArray("img")},
+                                    {QStringLiteral("第2话/00001.jpg"), QByteArray("img")}}));
         CHECK(l.importZip(zipPath) == true);
         CHECK(QFileInfo::exists(QDir(dlRoot).filePath(QStringLiteral("pack/第1话/00001.jpg"))));
         // 同名已存在
         CHECK(l.importZip(zipPath) == false);
 
         // 路径穿越：整包拒绝，且不留半个作品。
-        // 注意 QZipWriter 自己会把条目名归一化（"../x.jpg" → "x.jpg"），
-        // 所以穿越用例必须手写 zip 字节；QZipReader 只归一化**前导**的 ".."，
-        // 中间的 "a/../../up.jpg" 会原样交给调用方——这正是导入侧必须自己拦的。
+        // 注意 QZipReader 只归一化**前导**的 ".."，中间的 "a/../../up.jpg" 会原样
+        // 交给调用方；穿越用例必须直接写原始 zip 字节——这正是导入侧必须自己拦的。
         const QString evil = QDir(root.path()).filePath(QStringLiteral("evil.zip"));
         WriteRawZip(evil, {{QStringLiteral("a/../../up.jpg"), QByteArray("y")},
                            {QStringLiteral("ok/1.jpg"), QByteArray("w")}});
@@ -2331,43 +2452,195 @@ int main(int argc, char **argv)
     Begin("SET-N04 缓存占用统计与立即清理");
     {
         SettingsVm &s = SettingsVm::I();
+        // 用独立缓存根隔离：计数与清理结果可以精确断言，不受默认缓存目录残留影响。
+        const QString cacheRoot = QDir(dataDir).filePath(QStringLiteral("settings-cache"));
+        CHECK(CachePath::SetRoot(cacheRoot) == true);
+        CHECK(QDir(CachePath::Root()).absolutePath() == QDir(cacheRoot).absolutePath());
         s.setCacheMaxMb(0);
         s.setCacheMaxDays(0);
         s.refreshCacheUsage();
-        CHECK(s.cacheFiles() >= 0);
-        CHECK(!s.cacheUsage().isEmpty());
-        CHECK(s.cleanCache() == 0);   // 不限时什么都不删
+        CHECK(s.cacheFiles() == 0);                 // 空缓存目录必须统计为 0
+        CHECK(s.cacheUsage() == QStringLiteral("0 B"));
+        CHECK(s.cleanCache() == 0);                 // 不限时什么都不删
+
+        // 写入真实缓存文件后刷新：文件数与占用必须随之变化
+        const QString big = QDir(cacheRoot).filePath(QStringLiteral("a-big.bin"));
+        const QString small = QDir(cacheRoot).filePath(QStringLiteral("b-small.bin"));
+        {
+            QFile f(big);
+            CHECK(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(2 * 1024 * 1024, 'x'));
+            f.close();
+            QFile g(small);
+            CHECK(g.open(QIODevice::WriteOnly));
+            g.write(QByteArray(64, 'y'));
+            g.close();
+        }
+        s.refreshCacheUsage();
+        CHECK(s.cacheFiles() == 2);
+        CHECK(s.cacheUsage() != QStringLiteral("0 B"));
+        CHECK(s.cleanCache() == 0);                 // 策略未设：有文件也不删
+
         s.setCacheMaxMb(1);
         CHECK(s.cacheMaxMb() == 1);
         s.setCacheMaxDays(7);
         CHECK(s.cacheMaxDays() == 7);
+        // maxBytes=1MB：按最旧优先删掉 2MB 的 a-big，保留 64B 的 b-small
+        CHECK(s.cleanCache() == 1);
+        CHECK(!QFileInfo::exists(big));
+        CHECK(QFileInfo::exists(small));
+        CHECK(s.cacheFiles() == 1);                 // cleanCache 内部已重新统计
+        QFile::remove(small);
+        s.refreshCacheUsage();
+        CHECK(s.cacheFiles() == 0);
         s.setCacheMaxMb(0);
         s.setCacheMaxDays(0);
+        // 还原默认缓存根，免得影响后续用例
+        CHECK(CachePath::SetRoot(QString()) == true);
     }
 
-    Begin("DET-N01 详情扩展信息与屏蔽提示");
+    Begin("DET-N01 详情信息经 AlbumReady 写回（含扩展字段与屏蔽提示）");
     {
         DetailVm &d = DetailVm::I();
         HideWords::SetWords({"屏蔽测试"});
         HideWords::SetTitleEnabled(true);
-        d.open("det-1");
-        d.simulateAlbumReadyForTest("det-1", "屏蔽测试作品");
+
+        // 走真实入口：open() 清空旧态并进入 loading，随后由 JmApi::AlbumReady
+        // （真实信号连接）驱动 HandleAlbumReady 写回全部字段，不再使用纯 setter 测试缝。
+        d.open(QStringLiteral("det-1"));
+        CHECK(d.albumId() == QStringLiteral("det-1"));
+        CHECK(d.loading() == true);
+        CHECK(d.title().isEmpty());
+
+        JmAlbum full;
+        full.id = QStringLiteral("det-1");
+        full.name = QStringLiteral("屏蔽测试作品");
+        full.author = QStringLiteral("作者甲");
+        full.description = QStringLiteral("详情简介");
+        full.cover = QStringLiteral("cover/abc.jpg");   // 相对路径：必须拼图床域名
+        full.tags = {QStringLiteral("标签A"), QStringLiteral("标签B")};
+        JmChapter ch1;
+        ch1.id = QStringLiteral("det-1-c1");
+        ch1.name = QString();                           // 空章节名 → 「第 1 话」
+        JmChapter ch2;
+        ch2.id = QStringLiteral("det-1-c2");
+        ch2.name = QStringLiteral("第2话");              // 已是「第N话」→ 不重复拼
+        full.chapters = {ch1, ch2};
+        full.likes = 12;
+        full.views = 3456;
+        full.commentTotal = 78;
+        full.price = 20;
+        full.purchased = true;
+        full.liked = true;
+        full.seriesId = QStringLiteral("4242");
+        full.works = {QStringLiteral("原作A")};
+        full.actors = {QStringLiteral("演员B")};
+
+        emit Api()->AlbumReady(true, full, QString());
+
+        CHECK(d.loading() == false);
+        CHECK(d.error().isEmpty());
+        CHECK(d.albumId() == QStringLiteral("det-1"));
+        CHECK(d.title() == QStringLiteral("屏蔽测试作品"));
+        CHECK(d.author() == QStringLiteral("作者甲"));
+        CHECK(d.description() == QStringLiteral("详情简介"));
+        CHECK(d.tags() == QStringList({QStringLiteral("标签A"), QStringLiteral("标签B")}));
+        CHECK(d.likes() == 12);
+        CHECK(d.views() == 3456);
+        CHECK(d.commentTotal() == 78);
+        CHECK(d.price() == 20);
+        CHECK(d.purchased() == true);
+        CHECK(d.liked() == true);
+        CHECK(d.seriesId() == QStringLiteral("4242"));
+        CHECK(d.works() == QStringList({QStringLiteral("原作A")}));
+        CHECK(d.actors() == QStringList({QStringLiteral("演员B")}));
+
+        // 派生字段：屏蔽命中、封面 URL/coverSource、章节显示名
         CHECK(d.hidden() == true);
         CHECK(d.revealed() == false);
+        const QString coverPrefix = QStringLiteral("image://covers/");
+        CHECK(d.coverSource().startsWith(coverPrefix));
+        CHECK(d.coverSource().endsWith(QStringLiteral(".240.320.0")));
+        const QStringList coverParts =
+            d.coverSource().mid(coverPrefix.size()).split(QLatin1Char('.'));
+        CHECK(coverParts.size() == 6);
+        if (coverParts.size() == 6) {
+            const auto decode = [](const QString &s) {
+                return QString::fromUtf8(
+                    QByteArray::fromBase64(s.toLatin1(), QByteArray::Base64UrlEncoding));
+            };
+            CHECK(decode(coverParts.at(0)) == QStringLiteral("det-1"));
+            // 相对 cover 拼上当前图床域名（本测试固定为本机死端口）
+            CHECK(decode(coverParts.at(1)) == QStringLiteral("https://127.0.0.1:1/cover/abc.jpg"));
+            CHECK(decode(coverParts.at(2)) == QStringLiteral("屏蔽测试作品"));
+            CHECK(coverParts.at(3) == QStringLiteral("240"));
+            CHECK(coverParts.at(4) == QStringLiteral("320"));
+            CHECK(coverParts.at(5) == QStringLiteral("0"));
+        }
+        CHECK(ComicFacts::Chapters(QStringLiteral("det-1")) == 2);
+        CHECK(d.chapters().size() == 2);
+        if (d.chapters().size() == 2) {
+            const QVariantMap m0 = d.chapters().at(0).toMap();
+            CHECK(m0.value(QStringLiteral("id")).toString() == QStringLiteral("det-1-c1"));
+            CHECK(m0.value(QStringLiteral("name")).toString().isEmpty());
+            CHECK(m0.value(QStringLiteral("title")).toString() == QStringLiteral("第 1 话"));
+            const QVariantMap m1 = d.chapters().at(1).toMap();
+            CHECK(m1.value(QStringLiteral("id")).toString() == QStringLiteral("det-1-c2"));
+            CHECK(m1.value(QStringLiteral("title")).toString() == QStringLiteral("第2话"));
+        }
+
         d.reveal();
         CHECK(d.revealed() == true);
-        d.simulateAlbumExtrasForTest(12, 3456, 78, 20, false);
-        CHECK(d.likes() == 12 && d.views() == 3456 && d.commentTotal() == 78);
-        CHECK(d.price() == 20 && d.purchased() == false);
-        // 换一个不命中的作品：open 会清空扩展信息与揭示状态
-        d.open("det-2");
-        d.simulateAlbumReadyForTest("det-2", "普通作品");
+        d.reveal();   // 幂等
+        CHECK(d.revealed() == true);
+
+        // 换一个不命中的作品：open() 清空旧结果、扩展信息与揭示状态
+        d.open(QStringLiteral("det-2"));
+        CHECK(d.loading() == true);
+        CHECK(d.title().isEmpty());
+        CHECK(d.chapters().isEmpty());
+        CHECK(d.coverSource().isEmpty());
+        CHECK(d.likes() == 0 && d.views() == 0 && d.commentTotal() == 0);
+        CHECK(d.price() == 0 && d.purchased() == false);
+        CHECK(d.works().isEmpty() && d.actors().isEmpty());
+        CHECK(d.hidden() == false);
+        CHECK(d.revealed() == false);
+
+        JmAlbum plain;
+        plain.id = QStringLiteral("det-2");
+        plain.name = QStringLiteral("普通作品");
+        emit Api()->AlbumReady(true, plain, QString());
+        CHECK(d.loading() == false);
+        CHECK(d.title() == QStringLiteral("普通作品"));
         CHECK(d.hidden() == false);
         CHECK(d.revealed() == false);
         CHECK(d.likes() == 0 && d.price() == 0);
-        // 迟到响应不覆盖当前作品
-        d.simulateAlbumReadyForTest("det-1", "旧作品");
-        CHECK(d.title() == "普通作品");
+        CHECK(d.liked() == false);
+        CHECK(d.seriesId().isEmpty());
+
+        // 迟到响应（旧作品 id）不覆盖当前作品，也不改动它的数据
+        JmAlbum stale;
+        stale.id = QStringLiteral("det-1");
+        stale.name = QStringLiteral("旧作品");
+        stale.likes = 999;
+        emit Api()->AlbumReady(true, stale, QString());
+        CHECK(d.albumId() == QStringLiteral("det-2"));
+        CHECK(d.title() == QStringLiteral("普通作品"));
+        CHECK(d.likes() == 0);
+        // 旧作品的失败响应同样丢弃
+        emit Api()->AlbumReady(false, stale, QStringLiteral("旧作品失败"));
+        CHECK(d.error().isEmpty());
+        CHECK(d.loading() == false);
+
+        // 当前作品的失败响应：loading 收口并给出错误
+        d.open(QStringLiteral("det-3"));
+        CHECK(d.loading() == true);
+        JmAlbum failed;
+        failed.id = QStringLiteral("det-3");
+        emit Api()->AlbumReady(false, failed, QStringLiteral("加载失败"));
+        CHECK(d.loading() == false);
+        CHECK(d.error() == QStringLiteral("加载失败"));
+
         HideWords::SetWords({});
         HideWords::SetTitleEnabled(false);
     }
@@ -2425,6 +2698,6 @@ int main(int argc, char **argv)
         Logout();
     }
 
-    std::printf("\nPASS %d / FAIL %d\n", g_pass, g_fail);
+    std::printf("\nPASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

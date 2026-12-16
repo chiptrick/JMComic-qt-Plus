@@ -10,6 +10,13 @@
   - 包名：org.jmcomic.ui
   - intent extra：jm.args = "--regress"
   - 汇总行：PASS N / FAIL N / SKIP N
+
+判定口径（B-08 / P0-08）：
+  - FAIL == 0、PASS >= MIN_PASS_BASELINE（600）、SKIP <= MAX_SKIP_ALLOWED（12）；
+  - 汇总计数必须与日志里的 ok/FAIL/SKIP 断言行数一致；
+  - 核心套件清单全部出现（缺核心套件/全 SKIP 判 FAIL）；
+  - 崩溃扫描覆盖 FATAL EXCEPTION / native Fatal signal / ANR；
+  - 收尾重抓的 logcat 与设备侧 regress-result.log 参与最终判定。
 """
 
 from __future__ import annotations
@@ -45,8 +52,47 @@ START_TIMEOUT_SECONDS = 60
 LOGCAT_FETCH_TIMEOUT_SECONDS = 30
 CLEANUP_FETCH_TIMEOUT_SECONDS = 20
 CLEANUP_UNINSTALL_TIMEOUT_SECONDS = 120
-FINAL_LOG_SETTLE_SECONDS = 0.5
+RESULT_LOG_FETCH_TIMEOUT_SECONDS = 20
+PROCESS_EXIT_WAIT_SECONDS = 20.0
 POLL_INTERVAL_SECONDS = 1.0
+
+# 回归进程在 Android 上还会把每一行 Out() 追加写入该文件（Regression::Out），
+# 比 logcat 环形缓冲更完整；收尾判定优先用它核对断言计数与套件清单。
+RESULT_LOG_DEVICE_PATH = "/sdcard/Android/data/org.jmcomic.ui/files/regress-result.log"
+
+# PASS 保守基线：build_logs/regress_latest.log（2026-12-14）为 PASS 625 / SKIP 5；
+# 默认套件随后又纳入 reader-sr / api-parity-ui 且增补了断言，已知套件断言总数只会
+# 高于该值。低于此基线说明套件被裁剪、未加载或大面积跳过，必须判 FAIL（P0-08）。
+MIN_PASS_BASELINE = 600
+# SKIP 上限：Android 上已知固定 SKIP 为 4 条离线不可判定项 + 全屏套件（Android 无
+# 桌面窗口化语义）+ SETQ-06（无托盘）+ 可能的 reader-sr 不可用，另留少量时序余量。
+MAX_SKIP_ALLOWED = 12
+
+# 核心套件清单：Regression.qml 默认 buildSteps 必须实际执行的 15 个套件。
+# 用各套件断言行里的编号前缀作为"确实跑过断言"的标记（只看断言行，避免被 note 误导）。
+CORE_SUITE_MARKERS: Tuple[Tuple[str, str], ...] = (
+    ("startup-home", "START-01"),
+    ("detail-chapters", "DT-01"),
+    ("popup-wheel", "PW-01"),
+    ("login-request", "LG-01"),
+    ("reader-autoscroll", "AS-01"),
+    ("reader-zoom", "ZM-01"),
+    ("reader-gif", "GF-01"),
+    ("reader-help", "HP-01"),
+    ("proxy-type", "PXT-01"),
+    ("hide-words", "HWQ-01"),
+    ("settings-new", "SETQ-01"),
+    ("downloads-actions", "DLQ-01"),
+    ("detail-extras", "DEQ-01"),
+    ("back-key", "BK-01"),
+    ("api-parity-ui", "APU-01"),
+)
+# Android 上按平台/依赖可能整套显式 SKIP 的套件：允许缺席，但必须有对应 SKIP 记录，
+# 不能静默消失（否则表现为断言数悄悄变少）。
+OPTIONAL_SUITE_MARKERS: Tuple[Tuple[str, str, str], ...] = (
+    ("reader-fullscreen", "FS-01", "全屏阅读套件"),
+    ("reader-sr", "SR-01", "阅读器超分套件"),
+)
 
 SUMMARY_RE = re.compile(r"PASS (\d+) / FAIL (\d+) / SKIP (\d+)")
 COMPONENT_RE = re.compile(
@@ -55,10 +101,20 @@ COMPONENT_RE = re.compile(
 )
 AAPT_ACTIVITY_NAME_RE = re.compile(r"\bname=['\"]([^'\"]+)['\"]")
 
+# 断言行匹配：logcat 里的 qWarning 形如 "W/jmcomic(...): regress:   ok   NAME"；
+# 设备侧 regress-result.log 里是原始行 "  ok   NAME" / "  FAIL NAME" / "  SKIP NAME  <...>"。
+CHECK_LINE_LOGCAT_RE = re.compile(r"regress:\s+(ok|FAIL|SKIP)\s+(.*)$")
+CHECK_LINE_RAW_RE = re.compile(r"^\s{2}(ok|FAIL|SKIP)\s+(.*)$")
+
+# 崩溃/ANR 正则：删除恒真的 "QML error"（全仓无产出点）与同行冗余的
+# "AndroidRuntime.*FATAL"（被 FATAL EXCEPTION 覆盖）；补 native crash 与 ANR。
 FORBIDDEN_LOG_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("logcat 无 FATAL EXCEPTION", re.compile(r"FATAL EXCEPTION")),
-    ("logcat 无 AndroidRuntime.*FATAL", re.compile(r"AndroidRuntime.*FATAL")),
-    ("logcat 无 QML error", re.compile(r"QML error")),
+    # native crash（tombstone）：Fatal signal 11 (SIGSEGV), code 1, fault addr ...
+    ("logcat 无 native Fatal signal", re.compile(r"Fatal signal")),
+    # ANR：ActivityManager 的 "ANR in <pkg>" 与系统对话框文案
+    ("logcat 无 ANR（ANR in）", re.compile(r"\bANR in\s+")),
+    ("logcat 无 ANR（Application Not Responding）", re.compile(r"Application Not Responding")),
 )
 
 
@@ -515,6 +571,102 @@ def try_fetch_logcat(adb: Path, serial: str, timeout: float) -> str:
         return ""
 
 
+def wait_for_process_exit(
+    adb: Path, serial: str, timeout_seconds: float
+) -> Tuple[bool, str]:
+    """轮询 pidof 直到回归进程自行退出（替代固定 sleep），返回 (是否退出, 说明)。"""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            proc = _run_command(
+                [str(adb), "-s", serial, "shell", "pidof", PACKAGE],
+                timeout=PROPERTY_TIMEOUT_SECONDS,
+                description="检查回归进程是否退出",
+            )
+        except RuntimeCommandError as exc:
+            return False, f"pidof 失败：{exc}"
+        output = (proc.stdout or "").strip()
+        if proc.returncode != 0 or not output:
+            return True, f"pidof 未返回进程（rc={proc.returncode}）"
+        if time.monotonic() >= deadline:
+            return False, f"等待 {timeout_seconds:g} 秒后仍存活：pid={output}"
+        time.sleep(
+            min(POLL_INTERVAL_SECONDS, max(0.0, deadline - time.monotonic()))
+        )
+
+
+def fetch_result_log(adb: Path, serial: str, timeout: float) -> str:
+    """读取设备侧 regress-result.log（Regression::Out 追加写入的完整断言行）。"""
+    try:
+        proc = _run_command(
+            [
+                str(adb),
+                "-s",
+                serial,
+                "shell",
+                "cat",
+                RESULT_LOG_DEVICE_PATH,
+            ],
+            timeout=timeout,
+            description="读取设备侧回归结果文件",
+        )
+    except RuntimeCommandError as exc:
+        print(f"[结果文件] 读取失败：{exc}")
+        return ""
+    if proc.returncode != 0:
+        print("[结果文件] 读取失败：")
+        print(_tail(_combined_output(proc), 10))
+        return ""
+    return proc.stdout or ""
+
+
+def clear_result_log(adb: Path, serial: str) -> None:
+    """启动前删除上一轮残留的结果文件，避免启动失败时误读旧结果。"""
+    try:
+        proc = _run_command(
+            [
+                str(adb),
+                "-s",
+                serial,
+                "shell",
+                "rm",
+                "-f",
+                RESULT_LOG_DEVICE_PATH,
+            ],
+            timeout=PROPERTY_TIMEOUT_SECONDS,
+            description="清理设备侧旧结果文件",
+        )
+    except RuntimeCommandError as exc:
+        print(f"[结果文件] 清理旧文件失败（继续，仅依赖 logcat）：{exc}")
+        return
+    if proc.returncode != 0:
+        print("[结果文件] 清理旧文件失败（继续，仅依赖 logcat）：")
+        print(_tail(_combined_output(proc), 10))
+
+
+def extract_check_lines(text: str) -> List[Tuple[str, str]]:
+    """从 logcat 或 regress-result.log 提取 (kind, name) 断言行。
+
+    kind 为 ok / FAIL / SKIP；name 去掉前导空白。只认真正的断言行，
+    不把 note / 期望 / 实际 / 失败项列表行算进来。
+    """
+    lines: List[Tuple[str, str]] = []
+    for raw in text.splitlines():
+        match = CHECK_LINE_LOGCAT_RE.search(raw)
+        if match:
+            lines.append((match.group(1), match.group(2).strip()))
+            continue
+        match = CHECK_LINE_RAW_RE.match(raw)
+        if match:
+            lines.append((match.group(1), match.group(2).strip()))
+    return lines
+
+
+def find_suite_skip(lines: Sequence[Tuple[str, str]], token: str) -> bool:
+    """断言行里是否存在显式 SKIP 且原因/名称包含 token。"""
+    return any(kind == "SKIP" and token in name for kind, name in lines)
+
+
 def wait_for_summary(
     adb: Path,
     serial: str,
@@ -558,10 +710,35 @@ def build_checks(
     start_detail: str,
     timed_out: bool,
     wait_error: Optional[str],
+    *,
+    result_text: str = "",
 ) -> List[Tuple[bool, str, str]]:
+    """根据最终 logcat + 设备侧结果文件生成判定明细。
+
+    - PASS >= MIN_PASS_BASELINE、SKIP <= MAX_SKIP_ALLOWED、FAIL == 0；
+    - 汇总计数必须与日志里的 ok/FAIL/SKIP 断言行数一致（防汇总与日志不一致）；
+    - 核心套件清单必须全部出现断言行（缺套件/全 SKIP 判 FAIL）；
+    - 崩溃/ANR 只扫 logcat（native Fatal signal / ANR 不会写进 regress-result.log）。
+    """
     checks: List[Tuple[bool, str, str]] = []
 
     checks.append((start_ok, "启动命令无错误", start_detail))
+
+    # 崩溃/ANR 只能从 logcat 判定；空日志不能当成"没发现崩溃"。
+    log_ok = bool(log_text.strip())
+    checks.append(
+        (
+            log_ok,
+            "logcat 可读取（崩溃/ANR 扫描基线有效）",
+            f"bytes={len(log_text.encode('utf-8', errors='replace'))}"
+            if log_ok
+            else "logcat 为空或读取失败",
+        )
+    )
+
+    # 套件/计数优先用设备侧 regress-result.log（不受 logcat 环形缓冲丢行影响）。
+    check_text = result_text if result_text.strip() else log_text
+    check_source = "regress-result.log" if result_text.strip() else "logcat"
 
     if summary is None:
         if timed_out:
@@ -572,15 +749,107 @@ def build_checks(
             detail = "未找到 PASS / FAIL / SKIP 汇总行"
         checks.append((False, "找到回归汇总行", detail))
         checks.append((False, "FAIL 计数为 0", "未找到汇总行，无法确认"))
-        checks.append((False, "PASS 计数大于 0", "未找到汇总行，无法确认"))
+        checks.append(
+            (
+                False,
+                f"PASS 计数 >= 基线 {MIN_PASS_BASELINE}",
+                "未找到汇总行，无法确认",
+            )
+        )
+        checks.append(
+            (
+                False,
+                f"SKIP 计数 <= 上限 {MAX_SKIP_ALLOWED}",
+                "未找到汇总行，无法确认",
+            )
+        )
+        checks.append((False, "汇总计数与日志断言行一致", "未找到汇总行，无法确认"))
+        for suite_id, _marker in CORE_SUITE_MARKERS:
+            checks.append(
+                (False, f"核心套件已执行: {suite_id}", "未找到汇总行，无法确认")
+            )
+        for suite_id, _marker, _token in OPTIONAL_SUITE_MARKERS:
+            checks.append(
+                (False, f"可选套件未静默缺失: {suite_id}", "未找到汇总行，无法确认")
+            )
     else:
         pass_count = int(summary.group(1))
         fail_count = int(summary.group(2))
         skip_count = int(summary.group(3))
         checks.append((True, "找到回归汇总行", summary.group(0)))
         checks.append((fail_count == 0, "FAIL 计数为 0", f"FAIL={fail_count}"))
-        checks.append((pass_count > 0, "PASS 计数大于 0", f"PASS={pass_count}"))
-        print(f"[回归] SKIP={skip_count}（SKIP 记录但不算失败）")
+        checks.append(
+            (
+                pass_count >= MIN_PASS_BASELINE,
+                f"PASS 计数 >= 基线 {MIN_PASS_BASELINE}",
+                f"PASS={pass_count}（基线={MIN_PASS_BASELINE}；"
+                "低于基线说明套件被裁剪、未加载或大面积跳过）",
+            )
+        )
+        checks.append(
+            (
+                skip_count <= MAX_SKIP_ALLOWED,
+                f"SKIP 计数 <= 上限 {MAX_SKIP_ALLOWED}",
+                f"SKIP={skip_count}（上限={MAX_SKIP_ALLOWED}；SKIP 是未验证，不算通过）",
+            )
+        )
+        print(
+            f"[回归] SKIP={skip_count}（上限 {MAX_SKIP_ALLOWED}；SKIP 记录但不算通过）"
+        )
+
+        check_lines = extract_check_lines(check_text)
+        counted = {
+            "ok": sum(1 for kind, _ in check_lines if kind == "ok"),
+            "FAIL": sum(1 for kind, _ in check_lines if kind == "FAIL"),
+            "SKIP": sum(1 for kind, _ in check_lines if kind == "SKIP"),
+        }
+        summary_total = pass_count + fail_count + skip_count
+        log_total = counted["ok"] + counted["FAIL"] + counted["SKIP"]
+        consistent = (
+            counted["ok"] == pass_count
+            and counted["FAIL"] == fail_count
+            and counted["SKIP"] == skip_count
+        )
+        checks.append(
+            (
+                consistent,
+                "汇总计数与日志断言行一致",
+                f"summary=PASS {pass_count}/FAIL {fail_count}/SKIP {skip_count}"
+                f"（total={summary_total}）; {check_source}=ok {counted['ok']}/"
+                f"FAIL {counted['FAIL']}/SKIP {counted['SKIP']}（total={log_total}）",
+            )
+        )
+
+        executed_text = "\n".join(
+            name for kind, name in check_lines if kind in ("ok", "FAIL")
+        )
+        for suite_id, marker in CORE_SUITE_MARKERS:
+            present = marker in executed_text
+            checks.append(
+                (
+                    present,
+                    f"核心套件已执行: {suite_id}",
+                    f"找到 {marker} 断言行"
+                    if present
+                    else f"缺少 {marker} 断言行（套件被裁剪或未加载）",
+                )
+            )
+        for suite_id, marker, skip_token in OPTIONAL_SUITE_MARKERS:
+            present = marker in executed_text
+            skipped = find_suite_skip(check_lines, skip_token)
+            checks.append(
+                (
+                    present or skipped,
+                    f"可选套件未静默缺失: {suite_id}",
+                    "已执行（找到断言行）"
+                    if present
+                    else (
+                        "已显式 SKIP"
+                        if skipped
+                        else f"既无 {marker} 断言行也无对应 SKIP 记录"
+                    ),
+                )
+            )
 
     for check_name, pattern in FORBIDDEN_LOG_PATTERNS:
         matches = _matching_log_lines(log_text, pattern)
@@ -669,8 +938,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     logcat_text = ""
+    result_text = ""
     run_attempted = False
-    exit_code = 1
+    start_ok = False
+    start_detail = "尚未启动"
+    summary: Optional[re.Match] = None
+    timed_out = False
+    wait_error: Optional[str] = None
+    exit_code: Optional[int] = None
 
     try:
         if args.no_install:
@@ -690,11 +965,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         print("[运行] 强制停止旧进程。")
         force_stop_package(adb, serial)
+        # 删除上一轮残留的 regress-result.log，避免启动失败时把旧结果当成新结果。
+        clear_result_log(adb, serial)
 
         start_ok, start_detail = start_application(adb, serial, component)
-        summary: Optional[re.Match] = None
-        timed_out = False
-        wait_error: Optional[str] = None
 
         if start_ok:
             print(f"[运行] 等待回归汇总行，最多 {args.timeout} 秒。")
@@ -703,15 +977,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             if summary is not None:
                 print(f"[运行] 找到汇总行：{summary.group(0)}")
-                time.sleep(FINAL_LOG_SETTLE_SECONDS)
+                # 确定性等待：轮询 pidof 直到回归进程自行退出（取代固定 sleep(0.5)），
+                # 超时后仍继续收尾抓日志。
+                exited, exit_detail = wait_for_process_exit(
+                    adb, serial, PROCESS_EXIT_WAIT_SECONDS
+                )
+                print(
+                    f"[运行] 回归进程{'已自行退出' if exited else '在等待期内未退出'}："
+                    f"{exit_detail}"
+                )
+                result_text = fetch_result_log(
+                    adb, serial, RESULT_LOG_FETCH_TIMEOUT_SECONDS
+                )
                 settled_log = try_fetch_logcat(
                     adb, serial, CLEANUP_FETCH_TIMEOUT_SECONDS
                 )
                 if settled_log:
                     logcat_text = settled_log
-                    settled_matches = list(SUMMARY_RE.finditer(logcat_text))
-                    if settled_matches:
-                        summary = settled_matches[-1]
+                # 汇总行以收尾日志/结果文件里的最后一条为准。
+                for text in (result_text, logcat_text):
+                    matches = list(SUMMARY_RE.finditer(text)) if text else []
+                    if matches:
+                        summary = matches[-1]
+                        break
         else:
             print(f"[运行] 启动失败：{start_detail}")
             logcat_text = try_fetch_logcat(
@@ -724,58 +1012,80 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             if refreshed:
                 logcat_text = refreshed
+            if not result_text:
+                result_text = fetch_result_log(
+                    adb, serial, RESULT_LOG_FETCH_TIMEOUT_SECONDS
+                )
+            for text in (result_text, logcat_text):
+                matches = list(SUMMARY_RE.finditer(text)) if text else []
+                if matches:
+                    summary = matches[-1]
+                    break
             print_log_tail(logcat_text, 200)
-
-        checks = build_checks(
-            log_text=logcat_text,
-            summary=summary,
-            start_ok=start_ok,
-            start_detail=start_detail,
-            timed_out=timed_out,
-            wait_error=wait_error,
-        )
-        passed = print_checks(checks)
-
-        if summary is not None:
-            pass_count = int(summary.group(1))
-            fail_count = int(summary.group(2))
-            skip_count = int(summary.group(3))
-            print(
-                f"\n[结果] PASS {pass_count} / FAIL {fail_count} / SKIP {skip_count}"
-            )
-        else:
-            print("\n[结果] 未获得回归汇总行")
-
-        exit_code = 0 if passed else 1
-        print(f"[结果] 门禁{'通过' if passed else '失败'}。")
-        return exit_code
-
     except PreconditionError as exc:
         exit_code = 2
         print(f"[ENV FAIL] {exc}", file=sys.stderr)
-        return 2
     except RuntimeCommandError as exc:
         exit_code = 1
         print(f"[TEST FAIL] {exc}", file=sys.stderr)
-        return 1
     except Exception as exc:  # 保证 finally 仍能清理并保留现场日志
         exit_code = 1
         print(f"[TEST FAIL] 未预期错误：{exc}", file=sys.stderr)
-        return 1
     finally:
-        # 无论成功失败都先停止应用。
+        # 1) 无论成功失败都先停止应用。
         try:
             force_stop_package(adb, serial)
         except (PreconditionError, RuntimeCommandError) as exc:
             print(f"[清理] 警告：force-stop 失败：{exc}", file=sys.stderr)
 
-        # 再抓一次最终日志并写入 artifacts。
+        # 2) 收尾重抓 logcat 与 regress-result.log，并让收尾日志参与最终判定：
+        #    收尾阶段新增的崩溃/ANR 行、失败项与最终汇总都会计入 checks/fail。
         if run_attempted:
             final_log = try_fetch_logcat(
                 adb, serial, CLEANUP_FETCH_TIMEOUT_SECONDS
             )
             if final_log:
                 logcat_text = final_log
+            if start_ok:
+                final_result = fetch_result_log(
+                    adb, serial, RESULT_LOG_FETCH_TIMEOUT_SECONDS
+                )
+                if final_result.strip():
+                    result_text = final_result
+            for text in (result_text, logcat_text):
+                matches = list(SUMMARY_RE.finditer(text)) if text else []
+                if matches:
+                    summary = matches[-1]
+                    break
+
+        # 3) 最终判定（预处理阶段的 ENV 失败已固定为 2，其余都以收尾日志为准）。
+        if exit_code is None:
+            checks = build_checks(
+                log_text=logcat_text,
+                summary=summary,
+                start_ok=start_ok,
+                start_detail=start_detail,
+                timed_out=timed_out,
+                wait_error=wait_error,
+                result_text=result_text,
+            )
+            passed = print_checks(checks)
+
+            if summary is not None:
+                pass_count = int(summary.group(1))
+                fail_count = int(summary.group(2))
+                skip_count = int(summary.group(3))
+                print(
+                    f"\n[结果] PASS {pass_count} / FAIL {fail_count} / SKIP {skip_count}"
+                )
+            else:
+                print("\n[结果] 未获得回归汇总行")
+
+            exit_code = 0 if passed else 1
+            print(f"[结果] 门禁{'通过' if passed else '失败'}。")
+
+        # 4) 日志落盘：失败/指定 --keep-logcat 保留，通过且未指定则删除。
+        if run_attempted:
             log_path = artifact_dir / "logcat.txt"
             try:
                 save_logcat(log_path, logcat_text)
@@ -793,6 +1103,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             except OSError:
                 pass
 
+        # 5) 可选卸载。
         if args.uninstall:
             try:
                 proc = _run_command(
@@ -812,6 +1123,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     print(f"[清理] 已卸载 {PACKAGE}。")
             except PreconditionError as exc:
                 print(f"[清理] 警告：卸载失败：{exc}", file=sys.stderr)
+
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -180,7 +180,8 @@ void ReaderVm::Wire()
             pages_.resize(total);
         pages_[index] = path;
         SyncSrSize();
-        done_ += 1;
+        // done_ 只由 Progress 维护：缓存命中的页在 StartImages 里先报 Progress(done,total)
+        // 再补发 PageReady，这里再 +=1 会重复计数（done 超过 total）。
         emit pagesChanged();
         emit stateChanged();
         // 自动超分：页一到货就排队（当前页由 noteCurrentPage 提到队首）
@@ -192,13 +193,21 @@ void ReaderVm::Wire()
             [this](bool ok, const QString &, const QStringList &files, const QString &err) {
                 loading_ = false;
                 if (!ok) {
+                    // 整章失败：页表/占位与进度一并收口，不留空槽位或上一章的计数
+                    pages_.clear();
+                    total_ = 0;
+                    done_ = 0;
                     error_ = err;
+                    SyncSrSize();
+                    emit pagesChanged();
                     emit stateChanged();
                     return;
                 }
                 error_.clear();
+                // files 只含成功页：失败页的空串占位在这里被摘掉（列表紧凑化）
                 pages_ = files;
                 total_ = int(files.size());
+                done_ = total_;
                 SyncSrSize();
                 emit pagesChanged();
                 emit stateChanged();
@@ -249,6 +258,10 @@ void ReaderVm::openLocal(const QString &dir)
             files << d.filePath(n);
     }
     ResetSr();
+    // 本地阅读也要作废在途的在线章节加载：旧 ChapterReady/页回调晚到会把本地
+    // 页表/错误态覆盖掉（换成本地阅读后不能再出现在线 Finished 污染）。
+    if (PageLoader *loader = AppContext::I().pages())
+        loader->Cancel();
     chapterId_.clear();
     chapters_.clear();
     chapterIndex_ = -1;
@@ -305,6 +318,8 @@ void ReaderVm::openLocalMany(const QVariantList &dirs)
     }
 
     ResetSr();
+    if (PageLoader *loader = AppContext::I().pages())
+        loader->Cancel();
     chapterId_.clear();
     chapters_.clear();
     chapterIndex_ = -1;
@@ -534,11 +549,15 @@ bool ReaderVm::saveImage(int index)
         return false;
     }
     const QString base = ChapterKey();
+    // 保存文件名只保留 SafeToken 白名单字符（ASCII 字母数字），不含路径分隔符：
+    // dst 始终是 <下载根>/saved 下的直接文件，后续 QFile::remove 不会越出受管目录。
+    QString suffix = SafeToken(QFileInfo(src).suffix()).toLower();
+    if (suffix == QLatin1String("model"))
+        suffix = QStringLiteral("jpg");
     const QString name = QStringLiteral("%1_p%2.%3")
                              .arg(SafeToken(base).left(24))
                              .arg(index + 1, 3, 10, QLatin1Char('0'))
-                             .arg(QFileInfo(src).suffix().isEmpty() ? QStringLiteral("jpg")
-                                                                    : QFileInfo(src).suffix());
+                             .arg(suffix);
     const QString dst = QDir(dir).filePath(name);
     QFile::remove(dst);
     if (!QFile::copy(src, dst)) {

@@ -1,5 +1,7 @@
 # 测试场景覆盖缺口分析（2026-12-11）
 
+> **历史快照（2026-12-15 标注）**：本文数字为当时一次性手写记录，已过时；当前测试状态以 runner 输出生成的最新报告为准（见 [test_status_2026-12-15.md](test_status_2026-12-15.md) / `tools/gen_test_report.py`）。
+
 已有：QML `--regress` + 六视口、6 个宿主测试（net_client 含故障注入）、桌面生命周期/升级/并发、Android APK 静态/设备回归/生命周期/网络压测、data_migrator、model_store。
 
 结论：**UI 外壳与进程级质量门禁较完整，但核心业务链路仍有大块空白**。
@@ -50,5 +52,7 @@
 - 阅读器本地图片：真实 PNG 3 张、Reader.total/pages/current/loading/error 断言通过。
 - JM API 离线契约：`--parse-favorites` 8 条、`--parse-items` 21 条、`--parse-comments` 35 条，全部 ALL PASS；已接入 `run_host_tests.sh`。
 - 桌面发布包：PE x86-64 / DLL 依赖解析 PASS；签名未签 SKIP。
+
+> **勘误（2026-12-15）**：上面「`--parse-favorites` / `--parse-items` / `--parse-comments` … 已接入 `run_host_tests.sh`」在复核时并不成立：脚本 `:67` 的四项被字面 `\n` 连成一次调用（首参 `host_test_qml_corenrun_one`），`--parse-*` 实际没有执行。A-01/A-02 已修掉 `run_host_tests.sh` 的字面 `\n`，`host_test_jm_api` 现由 `--parse-all` 单入口离线执行（无 `--live` 时绝不发真网请求，输出 `[offline]` 标记与 `PASS n / FAIL m / SKIP 0` 汇总行），由 `run_host_tests.sh` 汇总行与生成报告校验。
 
 仍未完成：下载 E2E、更新包 E2E、账号 mock、SR 插件/NAS、QUIC/H3/ECH/DoH、可访问性/i18n、安全日志脱敏、桌面多显示器/睡眠、Android 真机（按要求延后）。

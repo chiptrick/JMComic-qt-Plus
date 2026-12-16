@@ -14,19 +14,35 @@ import re
 import sys
 import time
 
-from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+try:
+    from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
+    print("SKIP: 本机没有 PySide6 ({})".format(es))
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:
+    print("FAIL: 导入 PySide6 失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(_ROOT, "src"))
 sys.path.insert(0, _ROOT)
 
 Failures = []
+Passed = [0]
 
 
 def Check(ok, name):
     print(("  ok  " if ok else "  FAIL ") + name)
-    if not ok:
+    if ok:
+        Passed[0] += 1
+    else:
         Failures.append(name)
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 def MakePage(text):
@@ -150,8 +166,10 @@ def main():
         print("FAILED {} 项:".format(len(Failures)))
         for name in Failures:
             print("  - " + name)
+        Summary()
         return 1
     print("ALL PASS")
+    Summary()
     return 0
 
 

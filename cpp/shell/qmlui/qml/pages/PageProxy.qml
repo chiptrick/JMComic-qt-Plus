@@ -18,6 +18,11 @@ Item {
     // 代理类型下拉只改草稿，点「应用代理设置」才落盘（避免选一下就改掉全局网络行为）
     property int proxyModeDraft: 0
 
+    // `Proxy` 与 JS 全局构造函数同名：Connections 直接写 target: Proxy 会在运行时
+    // 被遮蔽成 JS 构造函数导致 toast 连接静默失效（实测 Toasts 收不到任何代理提示）。
+    // 经 C++ 单例暴露的 qmlSingleton 取到真实对象实例后再交给 Connections.target。
+    readonly property var proxyVmSingleton: Proxy.qmlSingleton
+
     readonly property var regionOptions: {
         var out = [{ label: qsTr("全部地区"), value: "" }]
         for (var i = 0; i < Proxy.regions.length; ++i)
@@ -525,7 +530,7 @@ Item {
     }
 
     Connections {
-        target: Proxy
+        target: page.proxyVmSingleton
         function onToast(text, tone) { Toasts.show(text, { tone: tone }) }
     }
 }

@@ -105,6 +105,9 @@ public:
     // 写盘走 <dest>.part 临时文件 -> sha256（若提供）-> 原子改名；任何失败/取消都不留半成品。
     // progress(done,total) 每 64KB 回调一次（total 为 0 表示服务端没给 Content-Length）；
     // cancel() 返回 true 时尽快中止。cancelled 用于让调用方区分「用户取消」与「失败」。
+    // 只接受 http/https 地址；空地址、空落盘路径、缺失或非 64 位十六进制的 sha256 直接拒绝。
+    // 下载限制默认静默超时 180s、单包上限 2 GiB；回归可用环境变量收紧（不设则用默认）：
+    //   JM_UPDATE_IDLE_TIMEOUT_MS（>= 100 毫秒）、JM_UPDATE_MAX_PACKAGE_BYTES（> 0 字节）。
     static bool DownloadPackage(const QString &url, const QString &destPath,
                                 const QString &sha256,
                                 const std::function<void(qint64, qint64)> &progress,

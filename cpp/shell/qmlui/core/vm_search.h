@@ -64,6 +64,8 @@ public:
     Q_INVOKABLE void simulateSearchReady(int token, int total, int page, const QString &err);
     // 测试支撑：本次搜索实际会带上的筛选参数（不发请求）。
     Q_INVOKABLE QString lastQueryForTest() const;
+    // 最小观测：当前搜索 generation（迟到 token 用例从页面入口发起搜索后读取）。
+    Q_INVOKABLE int tokenForTest() const { return generation_; }
 
 signals:
     void queryChanged();

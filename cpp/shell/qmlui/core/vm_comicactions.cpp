@@ -43,5 +43,6 @@ void ComicActions::addFavorite(const QString &albumId, const QString &folderId)
     if (pending_.contains(albumId))
         return;
     pending_.insert(albumId);
+    ++addRequests_;
     AppContext::I().api()->FavoriteAdd(albumId, folderId);
 }

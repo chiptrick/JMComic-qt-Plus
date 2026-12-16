@@ -299,6 +299,7 @@ bool LibraryVm::BeginFolderOp(const QString &op)
     }
     folderBusy_ = true;
     pendingOp_ = op;
+    ++folderOpRequests_;
     emit stateChanged();
     return true;
 }
@@ -620,11 +621,16 @@ bool LibraryVm::importZip(const QString &zipPath)
         emit toast(QStringLiteral("无法读取这个 zip"), QStringLiteral("danger"));
         return false;
     }
+    // 只接受单级目录名：name 取自 completeBaseName，本身不含目录分隔符；
+    // 再显式拒绝 "." / ".." 与分隔符，保证 dest 始终是 DownloadManager::Root()
+    // 下的直接受管子目录，导入失败时的 removeRecursively() 不会越出下载根。
     const QString name = QFileInfo(path).completeBaseName();
-    if (name.isEmpty()) {
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
+        || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
         emit toast(QStringLiteral("无法识别文件名"), QStringLiteral("danger"));
         return false;
     }
+    // dest = <下载根>/<单级作品名>：只可能是受管下载根的直接子目录
     const QString root = DownloadManager::Root();
     const QString dest = QDir(root).filePath(name);
     if (QFileInfo::exists(dest)) {

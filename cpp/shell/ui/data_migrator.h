@@ -9,12 +9,18 @@
 // 规则：
 //   1. Run() 在 main() 里、任何读写 ui.ini / session.ini 的代码之前调用。
 //   2. 损坏隔离：解析失败的文件改名 .corrupt-<ts> 保留现场；同名 .bak 可用则
-//      拷回来，用户无感恢复。
-//   3. 升级备份：[meta] schemaVersion < kCurrentSchema 时，先把两份 ini（含
-//      .bak）拷到 <ConfigDir>/backup/v<from>/，任何失败都不删原文件。
-//   4. 逐步执行 v<n>->v<n+1> 迁移；失败不提升版本号，下次启动重试。
-//   5. 幂等：schemaVersion 已是当前版本时直接返回，重复运行不改文件。
-//   6. 只 setValue 已知键，绝不 clear()——未知键永远保留。
+//      拷回来，用户无感恢复；.bak 也坏时同样改名 .bak.corrupt-<ts> 保留现场。
+//   3. 编码规范化：QSettings 的 INI 解析器不识别 UTF-16/32 BOM。带 BOM 的
+//      ui.ini / session.ini 先按 BOM 解码、再以 UTF-8 原子写回（内容保留），
+//      原始字节进备份；导入（ImportData）同样把带 BOM 的来源规范化为 UTF-8。
+//   4. 写互斥：Run() 与 ImportData 写盘前都要拿 ConfigLock 写锁（UiPrefs 等
+//      写入口同一把锁）；拿不到锁（最多等 1s）就本次跳过/丢弃，原文件不动，
+//      留给下次启动重试。
+//   5. 升级备份：[meta] schemaVersion < kCurrentSchema（或仅需编码规范化）时，
+//      先把两份 ini（含 .bak）拷到 <ConfigDir>/backup/v<from>/，任何失败都不删原文件。
+//   6. 逐步执行 v<n>->v<n+1> 迁移；失败不提升版本号，下次启动重试。
+//   7. 幂等：schemaVersion 已是当前版本且无编码问题/损坏时直接返回，重复运行不改文件。
+//   8. 只 setValue 已知键，绝不 clear()——未知键永远保留。
 #pragma once
 
 #include <QString>

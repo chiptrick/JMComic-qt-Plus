@@ -6,28 +6,46 @@
   2. GPU 覆盖层不再依赖 OpenGL（QOpenGLWidget 与 Vulkan 合成互斥，回归即失效）
   3. 顶点 UV 的 Y 轴方向随后端切换（Vulkan y 朝下 / OpenGL y 朝上），否则画面上下颠倒
   4. 双纹理位移：两页共用一个整数设备像素偏移、边缘严格相接、落地无残留
+  5. 绘制提交只用视口位移，不调用 sticky 的 scissor 状态
 
 跑法（WSL 的构建树里，需要 PySide6）：
   cd <构建树>/src
   QT_QPA_PLATFORM=offscreen <venv>/bin/python3 android/tools/host_test_gpu_layer.py
+缺 PySide6 时按环境不足(SKIP / 退出码 3)处理，不误报通过。
 """
 import os
 import sys
-
-from PySide6.QtCore import QFile, QIODevice
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(_ROOT, "src"))
 sys.path.insert(0, _ROOT)
 
+try:
+    from PySide6.QtCore import QFile, QIODevice
+except ImportError as es:
+    print("SKIP: 本机没有 PySide6 ({})".format(es))
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:
+    print("FAIL: 导入 PySide6 失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
+
 Failures = []
+Passed = [0]
 ShaderDir = os.path.join(_ROOT, "src", "component", "widget", "shaders")
 
 
 def Check(ok, name):
     print(("  ok  " if ok else "  FAIL ") + name)
-    if not ok:
+    if ok:
+        Passed[0] += 1
+    else:
         Failures.append(name)
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 def TestShaders():
@@ -58,14 +76,17 @@ def TestShaders():
 
 
 def TestNoOpenGl():
-    print("\n[2] GPU 覆盖层不再依赖 OpenGL")
-    path = os.path.join(_ROOT, "src", "component", "widget", "gpu_anim_cover.py")
-    src = open(path, encoding="utf-8").read()
-    for bad in ("QtOpenGL", "QOpenGLWidget", "QOpenGLShader"):
-        Check(bad not in src.split('"""')[2] if src.count('"""') > 2 else bad not in src,
-              "源码里没有 {}".format(bad))
+    print("\n[2] GPU 覆盖层不再依赖 OpenGL（QOpenGLWidget 与 Vulkan 合成互斥）")
+    from PySide6.QtWidgets import QRhiWidget
     from component.widget import gpu_anim_cover as g
+
     Check(hasattr(g, "GpuAnimCover"), "GpuAnimCover 存在")
+    Check(issubclass(g.GpuAnimCover, QRhiWidget), "GpuAnimCover 继承 QRhiWidget")
+    mroNames = [cls.__name__ for cls in g.GpuAnimCover.__mro__]
+    Check("QOpenGLWidget" not in mroNames,
+          "继承链里没有 QOpenGLWidget (MRO={})".format(" -> ".join(mroNames[:4])))
+    openGlNames = sorted(n for n in dir(g) if "OpenGL" in n)
+    Check(not openGlNames, "模块没有引入 OpenGL 符号 {}".format(openGlNames or ""))
     Check(g.GpuAvailable(), "GpuAvailable() 为真（模块 + 着色器齐全）")
 
 
@@ -111,14 +132,145 @@ def TestTranslationOffsets():
     Check(GpuAnimCover._OffsetFor(400, 9999, 1000) == 1000, "进度越界(超宽)被夹到 W")
 
 
+class _FakeViewport(object):
+    def __init__(self, *args):
+        self.args = args
+
+
+class _FakeSize(object):
+    def width(self):
+        return 1000
+
+    def height(self):
+        return 2000
+
+
+class _FakeTarget(object):
+    def pixelSize(self):
+        return _FakeSize()
+
+
+class _FakeRub(object):
+    def uploadTexture(self, *args):
+        pass
+
+
+class _FakeRhi(object):
+    def nextResourceUpdateBatch(self):
+        return _FakeRub()
+
+
+class _FakeSignal(object):
+    def __init__(self):
+        self.emitted = 0
+
+    def emit(self):
+        self.emitted += 1
+
+
+class _FakeCb(object):
+    """ 记录 render() 的提交序列；真 GPU 不在宿主测试范围内 """
+
+    def __init__(self):
+        self.viewports = []
+        self.scissors = 0
+        self.draws = []
+        self.begun = 0
+        self.ended = 0
+
+    def beginPass(self, *args):
+        self.begun += 1
+
+    def setGraphicsPipeline(self, *args):
+        pass
+
+    def setVertexInput(self, *args):
+        pass
+
+    def setViewport(self, vp):
+        self.viewports.append(vp)
+
+    def setScissor(self, *args):
+        self.scissors += 1
+
+    def setShaderResources(self, *args):
+        pass
+
+    def draw(self, count):
+        self.draws.append(count)
+
+    def endPass(self):
+        self.ended += 1
+
+
+class _FakeCover(object):
+    """ 只提供 render() 用到的字段，直接驱动真正的 GpuAnimCover.render() """
+
+    def __init__(self):
+        self._ready = True
+        self._broken = False
+        self._pending = False
+        self._pipeline = object()
+        self._vbuf = object()
+        self._srbPrev = object()
+        self._srbNext = object()
+        self._imgPrev = None
+        self._imgNext = None
+        self._type = 1
+        self._reveal = 200
+        self.PaintCount = 0
+        self.PaintArea = 0
+        self.PaintMs = 0.0
+        self._firstFrameDone = False
+        self.FirstFrame = _FakeSignal()
+        self.rhi = lambda: _FakeRhi()
+        self.renderTarget = lambda: _FakeTarget()
+
+    def _ClearColor(self):
+        return None
+
+    def _Offsets(self, w):
+        from component.widget import gpu_anim_cover as mod
+        return mod.GpuAnimCover._OffsetsFor(400, self._reveal, self._type, w)
+
+
 def TestNoScissor():
-    print("\n[5] 不再依赖 scissor（状态是 sticky 的，混用会把新页裁成一条）")
-    path = os.path.join(_ROOT, "src", "component", "widget", "gpu_anim_cover.py")
-    src = open(path, encoding="utf-8").read()
-    Check("cb.setScissor" not in src, "绘制循环里没有 setScissor")
-    Check("UsesScissor" not in src, "管线不再声明 UsesScissor")
-    Check("QRhiScissor" not in src, "不再 import QRhiScissor")
-    Check("setViewport" in src, "改用视口偏移实现位移")
+    print("\n[5] 绘制只用视口位移，不调用 sticky 的 scissor 状态")
+    from component.widget import gpu_anim_cover as g
+
+    Check(not hasattr(g, "QRhiScissor"), "模块没有引入 QRhiScissor")
+
+    cover = _FakeCover()
+    cb = _FakeCb()
+    originViewport = g.QRhiViewport
+    originClearValue = g.QRhiDepthStencilClearValue
+    g.QRhiViewport = _FakeViewport
+    g.QRhiDepthStencilClearValue = lambda *a: None
+    try:
+        g.GpuAnimCover.render(cover, cb)
+        expected = g.GpuAnimCover._OffsetsFor(400, 200, 1, 1000)
+        Check(cb.begun == 1 and cb.ended == 1, "一帧只有一次 beginPass/endPass")
+        Check(cb.scissors == 0, "render() 从不调用 setScissor")
+        Check(cb.draws == [4, 4], "两页各画一个四边形: {}".format(cb.draws))
+        Check([vp.args for vp in cb.viewports] ==
+              [(expected[0], 0, 1000, 2000), (expected[1], 0, 1000, 2000)],
+              "前进 50%：两次视口偏移与 _OffsetsFor 一致: {}".format(
+                  [vp.args for vp in cb.viewports]))
+        Check(not cover._broken and cover.FirstFrame.emitted == 1,
+              "render 成功并触发 FirstFrame")
+
+        # 后退方向：视口偏移取反，仍然不用 scissor
+        cb2 = _FakeCb()
+        cover._type = 2
+        cover._firstFrameDone = True
+        g.GpuAnimCover.render(cover, cb2)
+        expectedBack = g.GpuAnimCover._OffsetsFor(400, 200, 2, 1000)
+        Check([vp.args[0] for vp in cb2.viewports] == [expectedBack[0], expectedBack[1]],
+              "后退方向视口取反: {}".format([vp.args for vp in cb2.viewports]))
+        Check(cb2.scissors == 0, "后退 render() 同样不调用 setScissor")
+    finally:
+        g.QRhiViewport = originViewport
+        g.QRhiDepthStencilClearValue = originClearValue
 
 
 def main():
@@ -133,8 +285,10 @@ def main():
         print("FAILED {} 项:".format(len(Failures)))
         for name in Failures:
             print("  - " + name)
+        Summary()
         return 1
     print("ALL PASS")
+    Summary()
     return 0
 
 

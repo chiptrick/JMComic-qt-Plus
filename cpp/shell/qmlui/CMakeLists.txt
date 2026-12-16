@@ -21,6 +21,27 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Quick QuickControls2 Concurrent
              ShaderTools LinguistTools Widgets)
 
+# 私有头 include 目录按 Qt 版本动态推导（不硬编码 6.12.0）：
+# QShader / QZipReader 位于 <prefix>/include/<Module>/<Qt 版本>[/<Module>]。
+if(NOT QT6_INSTALL_PREFIX)
+    get_filename_component(QT6_INSTALL_PREFIX "${Qt6_DIR}/../../.." ABSOLUTE)
+endif()
+if(NOT Qt6Core_VERSION)
+    set(Qt6Core_VERSION "${Qt6_VERSION}")
+endif()
+if(NOT Qt6Gui_VERSION)
+    set(Qt6Gui_VERSION "${Qt6_VERSION}")
+endif()
+if(NOT Qt6Core_VERSION OR NOT Qt6Gui_VERSION)
+    message(FATAL_ERROR "无法从 Qt6 目标推导版本号（Qt6Core_VERSION/Qt6Gui_VERSION 为空）")
+endif()
+set(JM_QT_CORE_PRIVATE_INCLUDES
+    "${QT6_INSTALL_PREFIX}/include/QtCore/${Qt6Core_VERSION}"
+    "${QT6_INSTALL_PREFIX}/include/QtCore/${Qt6Core_VERSION}/QtCore")
+set(JM_QT_GUI_PRIVATE_INCLUDES
+    "${QT6_INSTALL_PREFIX}/include/QtGui/${Qt6Gui_VERSION}"
+    "${QT6_INSTALL_PREFIX}/include/QtGui/${Qt6Gui_VERSION}/QtGui")
+
 qt_standard_project_setup(I18N_SOURCE_LANGUAGE zh_CN I18N_TRANSLATED_LANGUAGES en_US)
 
 # QTP0001 必须置 NEW：否则 QML 模块落在 :/JmUi，而引擎内建的资源导入路径是
@@ -183,10 +204,8 @@ target_include_directories(jmcomic_qml PRIVATE
 # QShader（QtGui 内部头 rhi/qshader.h）：解析 qsb 容器取 SPIR-V，需要显式补版本化私有 include。
 # QZipReader（QtCore 内部头 qzipreader_p.h）：本地库导入 zip 用，同样要补版本化私有 include。
 target_include_directories(jmcomic_qml PRIVATE
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui"
-    "${Qt6_DIR}/../../../include/QtCore/6.12.0"
-    "${Qt6_DIR}/../../../include/QtCore/6.12.0/QtCore")
+    ${JM_QT_GUI_PRIVATE_INCLUDES}
+    ${JM_QT_CORE_PRIVATE_INCLUDES})
 
 # ---------------------------------------------------------------- Vulkan 计算后端
 if (ANDROID)

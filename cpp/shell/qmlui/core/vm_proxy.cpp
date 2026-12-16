@@ -271,19 +271,28 @@ void ProxyVm::cancel()
 
 void ProxyVm::beginNodeTestForTest()
 {
+    // 只用于进入「测速进行中」状态（真实测速会发网络请求，离线门禁用它做前置）。
     testingNodes_ = true;
     emit stateChanged();
 }
 
 void ProxyVm::simulateNodesFinishedForTest(const QString &selected)
 {
-    if (!testingNodes_)
+    // 测试支撑：把一轮节点测速结果以真实的 NodeTester::NodesFinished 信号投递，
+    // 由 Wire() 里的产品守卫决定「已取消则丢弃 / 未取消才选节点并弹 toast」。
+    // 这里刻意不再自带 `if (!testingNodes_) return` 早退：否则删掉产品侧守卫
+    // 用例仍然会绿，取消语义失去回归保护。
+    NodeTester *t = AppContext::I().nodes();
+    if (!t)
         return;
-    testingNodes_ = false;
-    ProxyConfig::SetSelectedIp(selected);
-    Rebuild();
-    emit stateChanged();
-    emit toast(QStringLiteral("节点测速完成，已选最优"), QStringLiteral("success"));
+    NodeResult best;
+    best.ip = selected;
+    best.name = QStringLiteral("模拟优选节点");
+    best.delayMs = 20;
+    best.downloadMs = 50;
+    QVector<NodeResult> sorted;
+    sorted.append(best);
+    t->NodesFinished(sorted, selected);
 }
 
 void ProxyVm::selectNode(const QString &ip)

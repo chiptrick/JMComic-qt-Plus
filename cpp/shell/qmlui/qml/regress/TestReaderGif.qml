@@ -58,7 +58,21 @@ Item {
 
     property int frameA: -1
     property int frameB: -1
+    // E-04：帧推进不再靠 160ms 固定采样（夹具帧间隔 100ms，仅 60ms 余量）。
+    // 改由 currentFrameChanged 信号置位 + until 条件轮询等待帧号变化。
+    property bool frameAdvanceSeen: false
+    property bool waitingFrame: false
     property var sources: []
+
+    // 监听动图真实 currentFrameChanged 信号（替代固定时长采样）。
+    Connections {
+        target: suite.img
+        function onCurrentFrameChanged() {
+            if (suite.waitingFrame && suite.img
+                    && suite.img.currentFrame !== suite.frameA)
+                suite.frameAdvanceSeen = true
+        }
+    }
 
     // 路径类极端的探针：openLocal 只能列出真实存在的文件，路径本身的问题从这里测。
     ReaderImage {
@@ -92,15 +106,40 @@ Item {
         return out
     }
 
-    // 图片读取失败会走 QML 警告（QML AnimatedImage: Error Reading Animated Image
-    // File …）。这类告警是极端输入的预期产物，必须单独认领，不能当成「还有别的
-    // 错误」放过，也不能让它漏到收尾的「无残留 QML 错误」里。
+    // 图片读取失败告警的语义匹配（不硬编码 Qt 内部文案）：不同 Qt 版本的
+    // AnimatedImage 解码失败文案可能不同，这里只按「读取/解码失败」语义归类。
+    function isImageFailureWarning(part) {
+        if (!part || part === "")
+            return false
+        var s = String(part).toLowerCase()
+        return s.indexOf("error reading") >= 0
+            || s.indexOf("error decoding") >= 0
+            || s.indexOf("cannot read") >= 0
+            || s.indexOf("unable to read") >= 0
+            || s.indexOf("failed to read") >= 0
+            || s.indexOf("failed to load") >= 0
+            || s.indexOf("failed to decode") >= 0
+            || s.indexOf("invalid image") >= 0
+            || s.indexOf("unsupported image") >= 0
+            || s.indexOf("animated image file") >= 0
+    }
+
+    function hasImageFailureWarning(warn) {
+        var parts = String(warn || "").split(" | ")
+        for (var i = 0; i < parts.length; ++i) {
+            if (suite.isImageFailureWarning(parts[i]))
+                return true
+        }
+        return false
+    }
+
+    // 图片读取失败会走 QML 警告。这类告警是极端输入的预期产物，必须单独认领，
+    // 不能当成「还有别的错误」放过，也不能让它漏到收尾的「无残留 QML 错误」里。
     function unexpectedWarnings(warn) {
-        var parts = warn.split(" | ")
+        var parts = String(warn || "").split(" | ")
         var out = []
         for (var i = 0; i < parts.length; ++i) {
-            if (parts[i] !== ""
-                    && parts[i].indexOf("Error Reading Animated Image File") < 0)
+            if (parts[i] !== "" && !suite.isImageFailureWarning(parts[i]))
                 out.push(parts[i])
         }
         return out
@@ -172,17 +211,24 @@ Item {
         }, 400)
 
         ctx.addStep("GF-02 帧确实在推进", function() {
+            suite.waitingFrame = true
+            suite.frameAdvanceSeen = false
             suite.frameA = suite.img.currentFrame
         }, function() {
+            suite.waitingFrame = false
             suite.frameB = suite.img.currentFrame
             Regress.check(suite.frameA >= 0 && suite.frameB >= 0
                           && suite.frameA < 3 && suite.frameB < 3,
                           "GF-02 采样到的帧号都在合法范围内", "0..2",
                           "A=" + suite.frameA + " B=" + suite.frameB)
-            Regress.check(suite.frameA !== suite.frameB,
-                          "GF-02 两次采样之间帧号发生变化（真的在播）",
-                          "A != B", "A=" + suite.frameA + " B=" + suite.frameB)
-        }, 160)
+            Regress.check(suite.frameA !== suite.frameB && suite.frameAdvanceSeen,
+                          "GF-02 收到 currentFrameChanged 且帧号发生变化（真的在播）",
+                          "A != B 且 currentFrameChanged 已触发",
+                          "A=" + suite.frameA + " B=" + suite.frameB
+                          + " seen=" + suite.frameAdvanceSeen)
+        }, 3000, function() {
+            return suite.waitingFrame && suite.frameAdvanceSeen
+        })
 
         ctx.addStep("GF-03 自身不可见时停止推进", function() {
             suite.ri = suite.img.parent
@@ -276,9 +322,9 @@ Item {
             Regress.check(img !== null && img.status === Image.Error,
                           "GF-08 零字节文件判定为加载失败", "Error",
                           img === null ? "null" : String(img.status))
-            Regress.check(warn.indexOf("Error Reading Animated Image File") >= 0,
-                          "GF-08 读取失败被如实报告（不静默）",
-                          "包含读取失败告警", warn)
+            Regress.check(suite.hasImageFailureWarning(warn),
+                          "GF-08 读取失败告警被如实报告（语义匹配图像读取错误）",
+                          "包含图像读取/解码失败告警", warn)
             Regress.check(suite.item.current === 0
                           && suite.unexpectedWarnings(warn).length === 0,
                           "GF-08 零字节不引入其它 QML 错误", "current=0 无其它错误",
@@ -296,9 +342,9 @@ Item {
             Regress.check(img !== null && img.status === Image.Error,
                           "GF-09 文本内容判定为加载失败（不按后缀信任）", "Error",
                           img === null ? "null" : String(img.status))
-            Regress.check(warn.indexOf("Error Reading Animated Image File") >= 0,
-                          "GF-09 读取失败被如实报告（不静默）",
-                          "包含读取失败告警", warn)
+            Regress.check(suite.hasImageFailureWarning(warn),
+                          "GF-09 读取失败告警被如实报告（语义匹配图像读取错误）",
+                          "包含图像读取/解码失败告警", warn)
             Regress.check(suite.item.current === 0
                           && suite.unexpectedWarnings(warn).length === 0,
                           "GF-09 非图片内容不引入其它 QML 错误",
@@ -395,10 +441,10 @@ Item {
             Regress.check(img !== null && img.status === Image.Error,
                           "GF-13 不存在的路径判定为加载失败", "Error",
                           img === null ? "null" : String(img.status))
-            Regress.check(warn.indexOf("Error Reading Animated Image File") >= 0
+            Regress.check(suite.hasImageFailureWarning(warn)
                           && suite.unexpectedWarnings(warn).length === 0,
                           "GF-13 只产生读取失败告警，没有其它 QML 错误",
-                          "仅读取失败告警", warn)
+                          "仅图像读取失败告警", warn)
             pathProbe.source = ""
         }, 300)
 

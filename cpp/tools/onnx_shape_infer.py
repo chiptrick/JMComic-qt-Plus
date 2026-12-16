@@ -1,3 +1,7 @@
+"""ONNX 形状推导/诊断脚本（手工运行）。
+
+非测试工具（P3-18）：不在任何测试清单/runner 内（0 断言），仅用于人工排查模型结构。
+"""
 import sys, struct
 sys.path.insert(0,'cpp/tools')
 from onnx_ops_inventory import fields, read_varint

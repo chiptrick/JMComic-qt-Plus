@@ -664,6 +664,13 @@ BatchSrJob BatchSrVm::RunOne(const QString &src, const QString &outDir, const QS
         job.error = r.error.isEmpty() ? QStringLiteral("超分失败") : r.error;
         return job;
     }
+    // 推理完成到写盘之间用户点了取消/暂停：结果作废、该张回到待处理且不落盘。
+    // 否则 cancel() 已把条目改回待处理，这里仍会写出输出文件并由 OnJobDone
+    // 标成完成，取消后磁盘结果与列表状态不一致（还会留下用户已取消的输出）。
+    if (cancel_.load()) {
+        job.canceled = true;
+        return job;
+    }
 
     // 原子写：QSaveFile 先写临时文件，commit() 时才改名，不会留下半张图
     QSaveFile out(dst);

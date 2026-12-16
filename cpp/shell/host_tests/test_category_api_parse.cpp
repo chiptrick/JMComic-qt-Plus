@@ -23,6 +23,9 @@
 // 前置条件
 //   * 无需网络、无需真实账号；解析函数是 static，不触碰 NetClient 的通道。
 //   * 链接真实的 jm_api.cpp（与产品同一份实现），不是替身。
+//   * 链接了 jm_api/net_client/proxy_config/app_paths 等真实实现，因此统一开
+//     Qt test mode 并把配置/数据目录指向系统临时目录（JM_UI_CONFIG/JM_DATA_DIR），
+//     断言隔离生效，绝不读写真实 ui.ini / session.ini。
 //
 // 运行命令
 //   cmake -S cpp/shell/host_tests -B cpp/shell/host_tests/build-win -G Ninja \
@@ -35,16 +38,20 @@
 // ============================================================================
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QVector>
 
 #include <cstdio>
 
 #include "../jm_api.h"
+#include "../ui/app_paths.h"
 
 static int g_fail = 0;
 static int g_pass = 0;
@@ -652,10 +659,49 @@ static void TestCategoryFilter()
 
 int main(int argc, char **argv)
 {
+    // 配置/数据隔离：在任何 AppPaths / ProxyConfig 访问之前设好，
+    // 确保不读写真实 ui.ini / session.ini / 用户数据目录。
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setApplicationName(QStringLiteral("test_category_api_parse"));
+    QCoreApplication::setOrganizationName(QStringLiteral("JMComicTest"));
     QCoreApplication app(argc, argv);
+
+    QTemporaryDir isoRoot(QDir(QDir::tempPath())
+                              .filePath(QStringLiteral("jm-cat-parse-XXXXXX")));
+    if (!isoRoot.isValid()) {
+        std::fprintf(stderr, "FAIL [ISO] cannot create temp dir\n");
+        std::printf("\nPASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
+        return 2;
+    }
+    const QString cfgDir = QDir(isoRoot.path()).filePath(QStringLiteral("cfg"));
+    const QString dataDir = QDir(isoRoot.path()).filePath(QStringLiteral("data"));
+    QDir().mkpath(cfgDir);
+    QDir().mkpath(dataDir);
+    qputenv("JM_UI_CONFIG", cfgDir.toUtf8());
+    qputenv("JM_DATA_DIR", dataDir.toUtf8());
+    qunsetenv("JM_CACHE_DIR");
+    qunsetenv("JM_SESSION_FILE");
+
+    const QString tmpBase = QDir(QDir::tempPath()).absolutePath();
+    const QString gotCfg = QDir(AppPaths::ConfigDir()).absolutePath();
+    const QString gotData = QDir(AppPaths::DataDir()).absolutePath();
+    const bool isolated = !gotCfg.isEmpty() && !gotData.isEmpty()
+        && gotCfg == QDir(cfgDir).absolutePath()
+        && gotData == QDir(dataDir).absolutePath()
+        && gotCfg.startsWith(tmpBase, Qt::CaseInsensitive)
+        && gotData.startsWith(tmpBase, Qt::CaseInsensitive);
+    if (!isolated) {
+        std::fprintf(stderr, "FAIL [ISO] %s:%d  config/data dirs not isolated (config=%s data=%s)\n",
+                     __FILE__, __LINE__, qPrintable(gotCfg), qPrintable(gotData));
+        ++g_fail;
+        std::printf("\nPASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
+        return 2;
+    }
+    ++g_pass;
+
     std::printf("== 分类接口解析测试（ParseCategoriesPayload / ParseCategoryFilterPayload）==\n");
     TestCategories();
     TestCategoryFilter();
-    std::printf("\nPASS %d / FAIL %d\n", g_pass, g_fail);
+    std::printf("\nPASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -48,9 +48,18 @@ import faulthandler
 
 faulthandler.dump_traceback_later(FdWatchdogSeconds, exit=True)
 
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
+try:
+    from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
+    print("SKIP: 本机没有 PySide6 ({})".format(es))
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    raise SystemExit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入 PySide6 失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    raise SystemExit(1)
 
 from tools import mobile_file_dialog as mfd
 from tools import platform_mobile
@@ -385,8 +394,6 @@ def TestShortcutsAndShape():
         Check(child.parent() is parent, "覆盖控件 parent 到调用点所在窗口(不是顶层窗口)")
         Check(child.isWindow() is False, "覆盖控件 isWindow() = False(没有第二个顶层窗口)")
         Check(child.geometry() == parent.rect(), "覆盖控件铺满父窗口: {}".format(child.geometry()))
-        Check(child.hintLabel.isVisible() or child.hintLabel.text(),
-              "顶部有手机存储权限提示")
         Check("所有文件访问权限" in child.hintLabel.text(),
               "提示内容说明需要'所有文件访问权限'")
         Check(len(child.pathLabel.text()) <= 400, "路径行受控(中间省略)")
@@ -524,8 +531,10 @@ def Main():
         for item in FAILED:
             print("  FAIL " + item)
         print("结果: 有 {} 项失败".format(len(FAILED)))
+        print("PASS {} / FAIL {} / SKIP 0".format(CHECKS[0] - len(FAILED), len(FAILED)))
         return 1
     print("结果: 全部通过")
+    print("PASS {} / FAIL 0 / SKIP 0".format(CHECKS[0]))
     return 0
 
 

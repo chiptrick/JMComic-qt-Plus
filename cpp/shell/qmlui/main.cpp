@@ -159,7 +159,8 @@ int main(int argc, char *argv[])
                                                      "reader-sr / detail-chapters / popup-wheel / "
                                                      "login-request / reader-help / proxy-type / "
                                                      "hide-words / settings-new / downloads-actions / "
-                                                     "detail-extras / back-key / startup-home），其余用例不加载"),
+                                                     "detail-extras / back-key / startup-home / "
+                                                     "api-parity-ui），其余用例不加载"),
                                       QStringLiteral("id"));
     parser.addOption(pageOpt);
     parser.addOption(smokeOpt);
@@ -198,6 +199,15 @@ int main(int argc, char *argv[])
     // --regress-suite 同理：只加载一个套件，方便定位单个功能点。
     const bool regressMode = parser.isSet(regressOpt) || parser.isSet(gridCheckOpt)
         || parser.isSet(suiteOpt);
+
+    // C-01（P0）：回归门禁的进程内离线硬开关，必须在任何可能触网的调用之前置位
+    // （早于 UseIsolatedConfig / ProxyConfig::Load / AppContext::Init，parser.process
+    // 之后立刻设置）。置位后：ProxyConfig::Load 不再预热 DoH/ECH、代理工厂固定返回
+    // 本机死端口 Socks5（覆盖 mode=None 的 NoProxy）、DohClient 短路全部 DoH/ECH/
+    // 系统 DNS 出站。UseIsolatedConfig 内会再置一次（幂等）并写入隔离 ini 的
+    // ECH/H3 关闭键，互为双保险。
+    if (regressMode)
+        qputenv("JM_REGRESS_OFFLINE", "1");
 
     // 门禁 / 冒烟跑在没有人看着的窗口环境里：默认的 D3D11 + 线程渲染循环在这样的
     // 环境只出 1 帧就停摆（present 拿不到完成信号），场景图不再出帧，Qt 6.12 的
@@ -249,6 +259,7 @@ int main(int argc, char *argv[])
 
     // 旧层在 MainWindow 里才 Load；新层没有 MainWindow，入口统一做一次，
     // 保证代理/节点配置在任何网络请求之前就位。
+    // 回归模式下 JM_REGRESS_OFFLINE 已置位：这里的 Load 不预热 DoH/ECH（C-01）。
     ProxyConfig::Load();
 
     // 低性能档：软件渲染或显式 JM_LOW_PERF=1。关闭 shimmer/自旋并把动效时长减半，
@@ -258,7 +269,9 @@ int main(int argc, char *argv[])
         || qEnvironmentVariable("QSG_RHI_BACKEND").compare("software", Qt::CaseInsensitive) == 0
         || qEnvironmentVariable("QT_QUICK_BACKEND").compare("software", Qt::CaseInsensitive) == 0;
     Theme::I().SetLowPerformance(lowPerf);
-    Theme::I().SetAutoDegradeEnabled(!parser.isSet(regressOpt));
+    // 自动降级只在非回归门禁启用：覆盖 --regress / --gridcheck / --regress-suite；
+    // 用户显式覆盖 QT_QUICK_BACKEND / QSG_RENDER_LOOP 时也不自动降级。
+    Theme::I().SetAutoDegradeEnabled(!regressMode);
     // 可选全局时长倍率：DPR/刷新率差异或用户偏好可在启动时微调。
     bool scaleOk = false;
     double motionScale = qEnvironmentVariable("JM_MOTION_SCALE", "1.0").toDouble(&scaleOk);
@@ -279,16 +292,21 @@ int main(int argc, char *argv[])
 
     // 回归门禁：QML 一加载首页就会发首屏请求，所以阻断必须早于引擎加载；
     // 计数单例也在这里注册（单例名 Regress，避开同名 QML 文件 Regression.qml）。
+    // DoH/ECH/H3 与死端口代理在更早的入口（JM_REGRESS_OFFLINE + UseIsolatedConfig）
+    // 就已生效；这里再把接口/图床域名钉死到 127.0.0.1:1（C-01）。
     if (regressMode) {
         Regression::I().blockNetwork();
         qmlRegisterSingletonInstance("JmUi", 1, 0, "Regress", &Regression::I());
     }
     // 启动预热 /setting 不在这里发：它是单通道请求队列的第一个任务，
     // 若抢先入队，首页首屏请求会被一个与渲染无关的请求挡住；改由 Main.qml 的
-    // Qt.callLater(App.startupWarmup) 在首屏请求入队之后排一次（回归模式同样关闭）。
+    // Qt.callLater(App.startupWarmup) 在首屏请求入队之后排一次。
+    // 回归门禁同样启用预热（真实启动路径）：startup-home 套件要断言
+    // /promote、/latest 先入队、/setting 排在其后且只排一次；离线门禁下
+    // /setting 只会落到本机死端口，不产生真实出站（C-01 出站计数仍为 0）。
 
     RegisterSingletons();
-    AppVm::I().SetStartupWarmupEnabled(!regressMode);
+    AppVm::I().SetStartupWarmupEnabled(true);
 
     // SettingsVm 构造时会按 ui.ini 的 logLevel 再设一次等级，会把上面门禁强制的
     // debug 等级盖回 warn —— 超分/ Vulkan 的 qInfo 诊断与门禁结论就全被吞掉。

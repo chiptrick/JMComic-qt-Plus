@@ -1,4 +1,8 @@
-"""打印单个 ONNX 的节点序列（op + 主要属性 + 初始化器形状），用于设计 Vulkan kernel。"""
+"""打印单个 ONNX 的节点序列（op + 主要属性 + 初始化器形状），用于设计 Vulkan kernel。
+
+非测试工具（P3-18）：人工诊断脚本，不在任何测试清单/runner（tests/desktop/run_all.ps1、
+tools/regress_matrix.ps1、cpp/shell/host_tests）内，也不是测试用例。
+"""
 import sys
 from onnx_ops_inventory import fields, read_varint, parse_node
 

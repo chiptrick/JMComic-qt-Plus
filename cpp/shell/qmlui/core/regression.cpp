@@ -4,15 +4,19 @@
 #include <QQuickWindow>
 #include <functional>
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNetworkProxy>
+#include <QPainter>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -25,19 +29,48 @@
 #include "appcontext.h"
 #include "download_manager.h"
 #include "jm_api.h"
-#include "jm_webp.h"
 #include "models.h"
 #include "proxy_config.h"
+#include "session.h"
 #include "theme.h"
+#include "vm_accountops.h"
+#include "vm_comicactions.h"
+#include "vm_detail.h"
+#include "vm_downloads.h"
+#include "vm_library.h"
+#include "vm_proxy.h"
 
 namespace {
 
-// 看门狗：套件越加越多（详情页 / 下拉弹层 / 登录请求），离线请求每次要等 4s 左右
-// 才失败，整轮门禁已经超过 90s。放宽到 180s，仍然能抓住"卡在某一步"的真死锁。
+// 看门狗：套件越加越多（详情页 / 下拉弹层 / 登录请求 / 超分 / 下载 / 批量任务），
+// 离线请求每次要等 4s 左右才失败，整轮门禁已远超 90s。这里放宽到 600s（10 分钟），
+// 仍能抓住"卡在某一步"的真死锁；外部 runner（regress_matrix.ps1）另设 900s 超时兜底。
 constexpr int kWatchdogMs = 600000;
 constexpr const char *kIsolatedName = "jmcomic-qml-regress";
 // 本机死端口：域名指向它，任何请求都只会在本机被拒绝，不会产生真实外网流量。
 constexpr const char *kDeadHost = "127.0.0.1:1";
+
+}  // namespace
+
+// C-01：出站计数埋点分布在 doh_client.cpp 与 proxy_config.cpp。共享头文件
+// （doh_client.h / proxy_config.h）不在本次整改可改范围内，这里按同一命名空间 +
+// 签名做前向声明，链接期由 qmlui 目标已编入的两个实现单元提供：
+//   DohHttpOutbound    实际发起的 DoH/ECH HTTP 请求次数
+//   DohDnsOutbound     实际发起的 QHostInfo 系统 DNS 兜底次数
+//   DohEchTriggered    FetchEchConfig 真正进入拉取流程的次数（诊断）
+//   DohBlockedCalls    离线模式下被短路的 DoH/ECH 入口调用次数（诊断）
+//   ProxyOfflineRewrites  离线模式下被强制改写到死端口的代理查询次数（诊断）
+//   ProxyOutboundReturns  离线模式下代理工厂对外返回非死端口代理的次数（必须为 0）
+namespace JmRegressNet {
+int DohHttpOutbound();
+int DohDnsOutbound();
+int DohEchTriggered();
+int DohBlockedCalls();
+int ProxyOfflineRewrites();
+int ProxyOutboundReturns();
+}  // namespace JmRegressNet
+
+namespace {
 
 // 隔离根目录。不能直接用 QDir::tempPath()：本机实测该进程写不了 %TEMP%
 // （Qt 的 AppData 落在 LocalLow，进程完整性级别低于 Temp 目录），
@@ -99,6 +132,10 @@ void Regression::UseIsolatedConfig()
     // 上一轮残留会让"读回"断言读到旧值：清干净再重建。
     QDir(dir).removeRecursively();
     QDir().mkpath(dir);
+    // C-01：进程内离线硬开关。必须早于 ProxyConfig::Load / AppContext::Init：
+    // proxy_config.cpp 据此跳过 DoH 预热、固定返回死端口 Socks5 代理，
+    // doh_client.cpp 据此短路全部 DoH/ECH/系统 DNS 出站。
+    qputenv("JM_REGRESS_OFFLINE", "1");
     qputenv("JM_UI_CONFIG", QDir::toNativeSeparators(dir).toUtf8());
     // 数据目录也必须隔离：DataDir 不读 JM_UI_CONFIG，默认会落到真实
     // AppLocalDataLocation，历史记录/下载队列/页缓存会污染用户数据。
@@ -108,6 +145,19 @@ void Regression::UseIsolatedConfig()
     // 缓存根目录有环境变量优先级（JM_CACHE_DIR）：不摘掉的话"改了能读回"
     // 会读到环境变量而不是我们写进 ui.ini 的值，断言就成了环境相关的假失败。
     qunsetenv("JM_CACHE_DIR");
+    // C-01 双保险之一：隔离 ui.ini 显式关闭 ECH / HTTP3。ProxyConfig::Load 读的是
+    // 新键 proxy/enableEch 与 proxy/http3On（缺省 true，见 proxy_config.cpp），
+    // 所以必须写新键而不是旧键。
+    // 说明：proxy/dohOn 不在这里预置 false —— 回归套件 PXT-01 断言产品默认
+    // 「DoH 默认开启」（Proxy.dohEnabled === true），而 qml 不在本次可改范围；
+    // DoH 改由 JM_REGRESS_OFFLINE 在 Load / SyncDohClient / ResolveRoute / DohClient
+    // 四层硬拦截，效果等价（不预热、不解析、不发任何 DoH 请求）。
+    {
+        QSettings ini(QDir(dir).filePath(QStringLiteral("ui.ini")), QSettings::IniFormat);
+        ini.setValue(QStringLiteral("proxy/enableEch"), false);
+        ini.setValue(QStringLiteral("proxy/http3On"), false);
+        ini.sync();
+    }
 }
 
 void Regression::Attach(QQmlEngine *engine)
@@ -122,6 +172,25 @@ void Regression::Attach(QQmlEngine *engine)
     if (JmApi *api = AppContext::I().api()) {
         connect(api, &JmApi::Log, this, [this](const QString &line) { apiLogs_ << line; });
     }
+    // ProxyVm::toast 的真实发射计数（节点测速取消/完成用例）。不依赖 QML Connections：
+    // 名为 Proxy 的 C++ 单例在 QML 表达式里会被 JS 全局 Proxy 构造函数遮蔽。
+    connect(&ProxyVm::I(), &ProxyVm::toast, this,
+            [this](const QString &text, const QString &tone) {
+                ++proxyToasts_;
+                toastLog_ << QStringLiteral("proxy|%1|%2").arg(tone, text);
+            });
+    // D-09：产品 ViewModel 的真实 toast 信号记录（文案 + tone），供页面级用例断言
+    // 「失败/回滚/操作被拒/批量移除」等提示是否真的发出来。只读观测，不改变行为。
+    auto recordToast = [this](const QString &source) {
+        return [this, source](const QString &text, const QString &tone) {
+            toastLog_ << QStringLiteral("%1|%2|%3").arg(source, tone, text);
+        };
+    };
+    connect(&ComicActions::I(), &ComicActions::toast, this, recordToast(QStringLiteral("comicActions")));
+    connect(&DownloadsVm::I(), &DownloadsVm::toast, this, recordToast(QStringLiteral("downloads")));
+    connect(&LibraryVm::I(), &LibraryVm::toast, this, recordToast(QStringLiteral("library")));
+    connect(&DetailVm::I(), &DetailVm::toast, this, recordToast(QStringLiteral("detail")));
+    connect(&AccountOpsVm::I(), &AccountOpsVm::toast, this, recordToast(QStringLiteral("accountOps")));
 
     watchdog_.setSingleShot(true);
     watchdog_.setInterval(kWatchdogMs);
@@ -150,12 +219,28 @@ void Regression::blockNetwork()
         api->SetProxyRoute(QString(), QString());
     }
     // 门禁要的是"立刻失败"：H3 探测在死端口上要等 UDP 超时（单次约 4s），会把后续
-    // 请求堵在队列里，请求侧断言的时序变得不可预测。回归模式直接关掉 HTTP/3，
-    // 走 QNAM → 死端口 Socks5 代理，被拒是瞬时的。
+    // 请求堵在队列里，请求侧断言的时序变得不可预测。回归模式直接关掉 HTTP/3
+    // （离线模式下 SetHttp3Enabled 恒为 false），走 QNAM → 死端口 Socks5 代理，被拒是瞬时的。
     ProxyConfig::SetHttp3Enabled(false);
     // 兜底：QNAM 直连的请求（封面等）也一律走死端口。
+    // 注意：AppContext::Init 安装的进程级 JmProxyFactory 会覆盖这里的应用级代理；
+    // 离线回归模式下工厂本身固定返回 127.0.0.1:1 的 Socks5（见 proxy_config.cpp），
+    // 两者结论一致，mode=None 的 NoProxy 分支也不会再把它绕过。
     QNetworkProxy dead(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 1);
     QNetworkProxy::setApplicationProxy(dead);
+}
+
+int Regression::outboundAttempts() const
+{
+    // C-01：真实外网/DNS 触达 = DoH/ECH HTTP + 系统 DNS 兜底 + 对外代理返回。
+    // 本机死端口 Socks5（127.0.0.1:1）的 QNAM 连接不计入。
+    return JmRegressNet::DohHttpOutbound() + JmRegressNet::DohDnsOutbound()
+           + JmRegressNet::ProxyOutboundReturns();
+}
+
+bool Regression::regressOffline() const
+{
+    return qEnvironmentVariableIntValue("JM_REGRESS_OFFLINE") > 0;
 }
 
 QString Regression::apiDomain() const
@@ -203,27 +288,86 @@ void Regression::fakeSession(const QString &avs, const QString &name)
     UserSession::Ref().name = name;
 }
 
-void Regression::fakeExpiredSession(const QString &avs, const QString &name)
+bool Regression::prepareExpiredSessionForTest(const QString &avs, const QString &name)
 {
-    if (JmApi *api = AppContext::I().api()) {
-        api->RestoreSession(avs.toLatin1(), name);
-        api->SetUid(12345);
+    // 保留本地偏好（屏蔽词 / 分流展示名），其余账号字段清空，模拟磁盘上的
+    // 「上次被 401 标记失效但凭证仍保留」的冷启动前状态。
+    UserState keep;
+    {
+        const UserState cur = UserSession::Ref();
+        keep.proxy = cur.proxy;
+        keep.proxyImg = cur.proxyImg;
+        keep.hideWordList = cur.hideWordList;
     }
+    UserSession::Ref() = keep;
+    if (JmApi *api = AppContext::I().api())
+        api->ClearSession();
+
+    // 走真实落盘：先写一份已登录 session.ini，再 MarkExpired（等价服务端 401
+    // 收口：loggedIn=false + expiredReason/expiredAt，AVS/uid 保留）。
     UserState &u = UserSession::Ref();
-    u.loggedIn = false;
+    u.loggedIn = true;
     u.name = name;
     u.avs = avs;
     u.uid = 12345;
-    u.expiredReason = QStringLiteral("测试：上次会话已失效");
-    u.expiredAt = QStringLiteral("2026-12-14T00:00:00");
+    u.title = QStringLiteral("已登录");
+    SessionStore::Save();
+    SessionStore::MarkExpired(QStringLiteral("测试：上次会话已失效"));
+
+    // 模拟重启：清空内存后从 session.ini 读回，再按 AppContext::RestoreSession
+    // 的规则恢复 JmApi 的 Cookie / uid（探测请求由用例自己投递真实响应驱动）。
+    UserSession::Ref() = keep;
+    SessionStore::Load();
+    const UserState loaded = UserSession::User();
+    if (JmApi *api = AppContext::I().api()) {
+        if (!loaded.avs.isEmpty())
+            api->RestoreSession(loaded.avs.toLatin1(), loaded.name);
+        api->SetUid(loaded.uid);
+    }
+    return loaded.avs == avs && !loaded.loggedIn && !loaded.expiredReason.isEmpty();
 }
 
-void Regression::emitFavoriteFolderReadyForTest(bool ok)
+void Regression::deliverFavoriteResponseForTest(int httpStatus, const QString &body,
+                                                const QString &ts)
 {
-    if (JmApi *api = AppContext::I().api()) {
-        api->FavoriteFolderListReady(ok, {}, 0, QStringLiteral("0"), {},
-                                     ok ? QString() : QStringLiteral("test"));
-    }
+    if (JmApi *api = AppContext::I().api())
+        api->DeliverFavoriteResponseForTest(httpStatus, body.toUtf8(), ts);
+}
+
+bool Regression::deliverAlbumPayloadForTest(bool ok, const QString &albumId,
+                                            const QString &plainJson, const QString &err)
+{
+    JmApi *api = AppContext::I().api();
+    if (!api)
+        return false;
+    // 走真实解析（ParseAlbumPayload）→ 真实信号（JmApi::AlbumReady）→ DetailVm::Wire
+    // 的 lambda → HandleAlbumReady；不是测试专用 setter。
+    JmAlbum album = JmApi::ParseAlbumPayload(plainJson.toUtf8(), albumId, api->ImageDomain());
+    if (!ok)
+        album.id = albumId;
+    // 标记为测试注入窗口：DetailVm 在 suppressNetwork_ 模式下仍放行这次同步信号。
+    DetailVm::I().BeginTestAlbumReady();
+    api->AlbumReady(ok, album, err);
+    DetailVm::I().EndTestAlbumReady();
+    return true;
+}
+
+QString Regression::sessionValue(const QString &key) const
+{
+    const QString path = SessionStore::Path();
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return QString();
+    QSettings s(path, QSettings::IniFormat);
+    return s.value(key).toString();
+}
+
+bool Regression::sessionHasKey(const QString &key) const
+{
+    const QString path = SessionStore::Path();
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return false;
+    QSettings s(path, QSettings::IniFormat);
+    return s.contains(key);
 }
 
 QString Regression::apiAvs() const
@@ -238,12 +382,6 @@ bool Regression::apiLoggedIn() const
     return api && api->LoggedIn();
 }
 
-void Regression::emitSearchReady(bool ok, int total, int page, const QString &err, int token)
-{
-    if (JmApi *api = AppContext::I().api())
-        api->SearchReady(ok, {}, total, page, err, token);
-}
-
 bool Regression::writeFile(const QString &path, const QString &text) const
 {
     QFile f(path);
@@ -252,104 +390,103 @@ bool Regression::writeFile(const QString &path, const QString &text) const
     return f.write(text.toUtf8()) == text.toUtf8().size();
 }
 
+bool Regression::fileExists(const QString &path) const
+{
+    return !path.isEmpty() && QFileInfo::exists(path);
+}
+
 void Regression::expireSession(const QString &message)
 {
     if (JmApi *api = AppContext::I().api())
         api->SessionExpired(message);
 }
 
-int Regression::seedReaderImages(const QString &dir)
+void Regression::deliverFavoriteAddResultForTest(bool ok, const QString &albumId,
+                                                 const QString &err)
 {
-    if (dir.isEmpty())
+    // 走真实 JmApi::FavoriteAddReady 信号：ComicActions 的 Wire 照常处理
+    // 「成功刷新列表 / 失败弹 danger toast」，不是测试自建回调。
+    if (JmApi *api = AppContext::I().api())
+        api->FavoriteAddReady(ok, albumId, err);
+}
+
+void Regression::deliverSearchReadyForTest(bool ok, int total, int page, int token,
+                                           int itemCount, const QString &err)
+{
+    JmApi *api = AppContext::I().api();
+    if (!api)
+        return;
+    QVector<JmComicItem> items;
+    if (ok) {
+        const int n = qMax(0, itemCount);
+        for (int i = 0; i < n; ++i) {
+            JmComicItem it;
+            it.id = QStringLiteral("srch-%1").arg(i + 1);
+            it.name = QStringLiteral("搜索结果 %1").arg(i + 1);
+            it.author = QStringLiteral("搜索作者");
+            it.category = QStringLiteral("漫画");
+            items.append(it);
+        }
+    }
+    api->SearchReady(ok, items, total, page, err, token);
+}
+
+QStringList Regression::takeToastLog()
+{
+    const QStringList out = toastLog_;
+    toastLog_.clear();
+    return out;
+}
+
+void Regression::deliverBuyResultForTest(bool ok, const QString &message, const QString &err)
+{
+    if (JmApi *api = AppContext::I().api())
+        api->BuyReady(ok, message, err);
+}
+
+void Regression::deliverFavoriteFolderOpResultForTest(bool ok, const QString &message,
+                                                      const QString &err)
+{
+    if (JmApi *api = AppContext::I().api())
+        api->FavoriteFolderOpReady(ok, message, err);
+}
+
+void Regression::deliverChapterFailedForTest(const QString &chapterId, const QString &err)
+{
+    JmApi *api = AppContext::I().api();
+    if (!api)
+        return;
+    JmChapterDetail failed;
+    failed.id = chapterId;
+    api->ChapterReady(false, failed, err);
+}
+
+int Regression::seedReaderImages(const QString &dir, int count)
+{
+    // E-04：夹具完全自生成（不读 docs/testdata，也不依赖仓库文件张数）。
+    // 每张图尺寸一致、颜色与内部色块按序号确定性变化，足以被阅读器解码显示。
+    if (dir.isEmpty() || count < 0)
         return -1;
-
-    QString srcPath;
-    const QByteArray envTest = qgetenv("JM_TESTDATA_DIR");
-    if (!envTest.isEmpty()) {
-        const QString candidate = QString::fromLocal8Bit(envTest);
-        if (QDir(candidate).exists())
-            srcPath = candidate;
-    }
-    if (srcPath.isEmpty()) {
-        const QByteArray envRoot = qgetenv("JM_REPO_ROOT");
-        if (!envRoot.isEmpty()) {
-            const QString candidate =
-                QDir(QString::fromLocal8Bit(envRoot)).filePath(QStringLiteral("docs/testdata/http"));
-            if (QDir(candidate).exists())
-                srcPath = candidate;
-        }
-    }
-    if (srcPath.isEmpty()) {
-        QDir d(QCoreApplication::applicationDirPath());
-        for (int i = 0; i < 4; ++i)
-            d.cdUp();
-        const QString candidate = QDir(d).filePath(QStringLiteral("docs/testdata/http"));
-        if (QDir(candidate).exists())
-            srcPath = candidate;
-    }
-    QDir dest(dir);
-    if (!QDir().mkpath(dest.absolutePath()))
+    if (!QDir().mkpath(dir))
         return -1;
-
-    bool resourceSource = false;
-    QStringList pngs;
-    QDir src;
-    if (srcPath.isEmpty()) {
-        // APK/无仓库环境：使用内嵌的 3 张最小测试图（001..003.png）。
-        resourceSource = true;
-        pngs = {QStringLiteral("001.png"), QStringLiteral("002.png"),
-                QStringLiteral("003.png")};
-    } else {
-        src = QDir(srcPath);
-        pngs = src.entryList(QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+    int written = 0;
+    const int w = 400;
+    const int h = 532;
+    for (int i = 0; i < count; ++i) {
+        QImage img(w, h, QImage::Format_RGB32);
+        const QColor base = QColor::fromHsv((i * 73 + 20) % 360, 170, 205);
+        img.fill(base);
+        QPainter p(&img);
+        p.fillRect(w / 6, h / 6, w * 2 / 3, h * 2 / 3, base.darker(135));
+        p.fillRect(w / 3, h / 3, w / 3, h / 3, base.lighter(125));
+        p.end();
+        const QString path = QDir(dir).filePath(
+            QStringLiteral("%1.jpg").arg(i + 1, 3, 10, QLatin1Char('0')));
+        QFile::remove(path);
+        if (img.save(path, "JPG", 92))
+            ++written;
     }
-    if (pngs.isEmpty())
-        return 0;
-
-    int copied = 0;
-    for (int i = 0; i < pngs.size() && i < 3; ++i) {
-        const QString sourcePath = resourceSource
-            ? QStringLiteral(":/regress-testdata/") + pngs.at(i)
-            : src.filePath(pngs.at(i));
-        QFile in(sourcePath);
-        if (!in.open(QIODevice::ReadOnly)) {
-            qWarning("regress-seed: open failed %s", qPrintable(sourcePath));
-            continue;
-        }
-        const QByteArray bytes = in.readAll();
-        in.close();
-
-        const bool webp = JmWebp::IsWebp(bytes);
-        QString target = dest.filePath(pngs.at(i));
-        if (webp)
-            target = dest.filePath(QFileInfo(pngs.at(i)).completeBaseName()
-                                   + QStringLiteral(".jpg"));
-        QFile existing(target);
-        if (existing.exists())
-            existing.remove();
-        QFile stalePng(dest.filePath(pngs.at(i)));
-        if (stalePng.exists())
-            stalePng.remove();
-
-        // 仓库里的 *.png 实际上是 WebP 字节（RIFF/WEBP）。Android APK 不带
-        // qwebp/qpng 插件，因此用内核 JmWebp 解码后写成 JPEG（qjpeg 必带）。
-        if (webp) {
-            const QImage image = JmWebp::Decode(bytes);
-            const bool saved = !image.isNull() && image.save(target, "JPG");
-            if (saved)
-                ++copied;
-            else
-                qWarning("regress-seed: webp decode/save failed src=%s bytes=%d null=%d",
-                         qPrintable(sourcePath), int(bytes.size()), int(image.isNull()));
-            continue;
-        }
-
-        QFile out(target);
-        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)
-            && out.write(bytes) == bytes.size())
-            ++copied;
-    }
-    return copied;
+    return written;
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +706,24 @@ bool Regression::apiIdle() const
     return api && api->Idle();
 }
 
+QVariantList Regression::takeRequestQueueTrace()
+{
+    QVariantList out;
+    if (JmApi *api = AppContext::I().api()) {
+        const QStringList paths = api->TakeRequestQueueTrace();
+        for (const QString &p : paths)
+            out.append(p);
+    }
+    return out;
+}
+
+int Regression::takeProxyToastCount()
+{
+    const int n = proxyToasts_;
+    proxyToasts_ = 0;
+    return n;
+}
+
 void Regression::enqueueDownload(const QString &albumId, const QString &albumTitle,
                                  const QString &chapterId, const QString &chapterName)
 {
@@ -584,6 +739,14 @@ int Regression::downloadState(const QString &key) const
     if (!dm || dm->IndexOf(key) < 0)
         return -1;
     return int(dm->Task(key).state);
+}
+
+QString Regression::downloadDir(const QString &key) const
+{
+    DownloadManager *dm = AppContext::I().downloads();
+    if (!dm || dm->IndexOf(key) < 0)
+        return QString();
+    return dm->Task(key).dir;
 }
 
 QString Regression::iniValue(const QString &key) const
@@ -602,10 +765,45 @@ void Regression::finish()
     finished_ = true;
     watchdog_.stop();
 
+    // A-04：SKIP 不能冒充通过。有效断言数为 0（全 SKIP / 一条断言都没跑）时必须
+    // 记一条 FAIL「0 断言」并以非 0 退出。必须在下面追加收尾断言（残留 QML 警告、
+    // 出站计数）之前判定，否则收尾自己产生的断言会掩盖"用例一条都没执行"的情况。
+    if (pass_ + fail_ == 0) {
+        check(false, QStringLiteral("0 断言（全 SKIP 不冒充通过）"),
+              QStringLiteral("至少 1 条有效断言（SKIP 不计为通过）"),
+              QStringLiteral("0 条（PASS 0 / FAIL 0 / SKIP %1）").arg(skip_));
+    }
+
     // 残留的 QML 警告也算失败：页面"没崩"不等于"起来了"。
     const QString rest = takeWarnings();
     if (!rest.isEmpty())
         check(false, QStringLiteral("收尾：无残留 QML 错误"), QStringLiteral("无"), rest);
+
+    // C-01：全程不触网的硬保证验收：DoH/ECH HTTP 请求、系统 DNS 兜底、离线模式下
+    // 代理工厂对外返回非死端口代理的次数都必须为 0（0 次才通过；计数 > 0 记 FAIL）。
+    const int dohHttp = JmRegressNet::DohHttpOutbound();
+    const int dohDns = JmRegressNet::DohDnsOutbound();
+    const int proxyOut = JmRegressNet::ProxyOutboundReturns();
+    const int outbound = dohHttp + dohDns + proxyOut;
+    note(QStringLiteral("回归网络拦截：outbound=%1（DoH/ECH HTTP=%2 · 系统DNS=%3 · 代理对外返回=%4；"
+                        "死端口代理改写=%5 次 · 拦截 DoH/ECH 调用=%6 次 · ECH 拉取触发=%7 次）")
+             .arg(outbound)
+             .arg(dohHttp)
+             .arg(dohDns)
+             .arg(proxyOut)
+             .arg(JmRegressNet::ProxyOfflineRewrites())
+             .arg(JmRegressNet::DohBlockedCalls())
+             .arg(JmRegressNet::DohEchTriggered()));
+    check(outbound == 0, QStringLiteral("全程不触网：真实外网/DNS 触达为 0"),
+          QStringLiteral("outbound=0"),
+          QStringLiteral("outbound=%1（DoH/ECH HTTP=%2 · 系统DNS=%3 · 代理对外返回=%4）")
+              .arg(outbound)
+              .arg(dohHttp)
+              .arg(dohDns)
+              .arg(proxyOut));
+    check(regressOffline(), QStringLiteral("离线硬开关已生效（JM_REGRESS_OFFLINE=1）"),
+          QStringLiteral("regressOffline=true"),
+          regressOffline() ? QStringLiteral("true") : QStringLiteral("false"));
 
     Out(QString());
     if (!failed_.isEmpty()) {
@@ -622,7 +820,8 @@ void Regression::finish()
         out.flush();
     }
 
-    QCoreApplication::exit(fail_ > 0 ? 1 : 0);
+    // A-04：pass_ == 0（无论是否已补 FAIL）或 fail_ > 0 一律非 0 退出。
+    QCoreApplication::exit((fail_ > 0 || pass_ == 0) ? 1 : 0);
 }
 
 // ---------------------------------------------------------------------------

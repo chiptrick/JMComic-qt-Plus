@@ -18,6 +18,9 @@ public:
     // folderId 非空且不等于 "0"：收藏成功后移入指定收藏夹
     Q_INVOKABLE void addFavorite(const QString &albumId,
                                  const QString &folderId = QString());
+    // 最小观测：真正调用 JmApi::FavoriteAdd 的次数（防连点断言用，只读）。
+    Q_INVOKABLE int addRequestCountForTest() const { return addRequests_; }
+    Q_INVOKABLE void resetRequestCountForTest() { addRequests_ = 0; }
 
 signals:
     void toast(QString text, QString tone);
@@ -26,4 +29,5 @@ signals:
 private:
     ComicActions();
     QSet<QString> pending_;
+    int addRequests_ = 0;
 };

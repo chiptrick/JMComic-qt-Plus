@@ -48,11 +48,15 @@ class ProxyVm : public QObject
     Q_PROPERTY(QString regionFilter READ regionFilter NOTIFY changed)
     Q_PROPERTY(QString asnFilter READ asnFilter NOTIFY changed)
     Q_PROPERTY(int nodeTotal READ nodeTotal NOTIFY changed)
+    // 迁移 QML 侧规避 `Proxy` 与 JS 全局构造函数同名：页面通过 Proxy.qmlSingleton
+    // 取得本对象实例再交给 Connections.target（直接写 target: Proxy 会被遮蔽）。
+    Q_PROPERTY(QObject *qmlSingleton READ qmlSingleton CONSTANT)
 
 public:
     static ProxyVm &I();
 
     QVariantList lines() const { return lines_; }
+    QObject *qmlSingleton() { return this; }
     int apiLine() const;
     int imgLine() const;
     QVariantList lineResults() const { return lineResults_; }
@@ -95,8 +99,10 @@ public:
     Q_INVOKABLE void testNodes();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void selectNode(const QString &ip);
-    // 测试支撑：不发网络请求地进入/收口一轮节点测速。
+    // 测试支撑：不发网络请求地进入一轮节点测速状态。
     Q_INVOKABLE void beginNodeTestForTest();
+    // 测试支撑：以真实的 NodeTester::NodesFinished 信号投递一轮完成结果
+    // （取消后的丢弃由 Wire() 里的产品守卫负责，不在测试支撑里重复实现）。
     Q_INVOKABLE void simulateNodesFinishedForTest(const QString &selected);
     // 返回是否通过校验；不通过时 customIpError 给出原因，且不落盘
     Q_INVOKABLE bool applyCustomIps(const QString &text);

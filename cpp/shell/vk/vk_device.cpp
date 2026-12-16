@@ -781,6 +781,20 @@ bool Device::broken() const
     return g_deviceBroken;
 }
 
+// 测试钩子（见头文件说明）：只改状态标志，不碰驱动对象、不产生真实 GPU 操作
+void Device::SimulateDeviceLostForTest(int lostTimes)
+{
+    g_deviceLost = true;
+    g_lostTimes = lostTimes < 1 ? 1 : lostTimes;
+}
+
+void Device::ResetDeviceLostForTest()
+{
+    g_deviceLost = false;
+    g_lostTimes = 0;
+    g_deviceBroken = false;
+}
+
 bool Device::Recover(QString *error)
 {
     if (!g_deviceLost)

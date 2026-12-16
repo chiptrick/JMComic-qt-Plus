@@ -175,35 +175,55 @@ def main():
 
 
 def verify(path):
-    """Check every lib/**/*.so is STORED and its *local* data offset is page-aligned."""
+    """Check every lib/**/*.so is STORED and its *local* data offset is page-aligned.
+
+    与 check_ui_apk_16kb.py 的 zip 维度门禁保持同一口径（P3-19 / B-10）：
+      * 空包（没有任何 lib/**/*.so）不能证明任何对齐 -> 必须失败，不得返回 0
+        （对齐 check_ui_apk_16kb.py:93-96 的 `total == 0 -> FAIL / return 1`）；
+      * 每个 .so 必须 STORED、local header 合法、数据偏移 % ALIGN == 0；
+      * 有任何失败条目或空包返回 1，全部通过才返回 0。
+    """
     bad = []
     models = 0
-    aligned = 0
+    so_total = 0
+    aligned_ok = 0
     with zipfile.ZipFile(path) as z, open(path, "rb") as raw:
+        entries = len(z.infolist())
         for info in z.infolist():
             if info.filename.startswith("assets/sr_models/") and info.filename.endswith(".onnx"):
                 models += 1
             if not (info.filename.startswith("lib/") and info.filename.endswith(".so")):
                 continue
-            aligned += 1
+            so_total += 1
             if info.compress_type != zipfile.ZIP_STORED:
                 bad.append((info.filename, "compressed"))
                 continue
             raw.seek(info.header_offset)
             lh = raw.read(30)
-            if lh[:4] != b"PK\x03\x04":
+            if len(lh) < 30 or lh[:4] != b"PK\x03\x04":
                 bad.append((info.filename, "bad local header"))
                 continue
             nlen, elen = struct.unpack("<HH", lh[26:30])
             off = info.header_offset + 30 + nlen + elen
             if off % ALIGN:
                 bad.append((info.filename, "offset=%d mod=%d" % (off, off % ALIGN)))
+                continue
+            aligned_ok += 1
+    if so_total == 0:
+        # 旧实现 bad 为空 -> return 0（空包假绿）；空包不得返回 0。
+        bad.append(("<none>", "APK 内没有 lib/**/*.so，无法验证 16 KB 页对齐"))
     print("apk-verify: %s entries=%d aligned_so=%d models=%d size=%.1fMB bad=%d" %
-          (os.path.basename(path), len(z.infolist()), aligned, models,
+          (os.path.basename(path), entries, aligned_ok, models,
            os.path.getsize(path) / 1048576.0, len(bad)))
     for b in bad[:5]:
         print("  BAD", b)
-    return 1 if bad else 0
+    if bad:
+        if so_total == 0:
+            print("FAIL: APK 内没有 lib/**/*.so，无法验证 16 KB 页对齐")
+        else:
+            print("FAIL: %d 个 lib/**/*.so 未通过 16 KB 对齐校验" % len(bad))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

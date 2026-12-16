@@ -133,6 +133,27 @@ State &S()
     return s;
 }
 
+// C-01：回归门禁的进程内离线硬开关。
+// --regress / --gridcheck / --regress-suite 在启动期（main.cpp 与
+// Regression::UseIsolatedConfig）置 JM_REGRESS_OFFLINE=1；产品路径不设该变量，
+// 所有既有默认行为逐字节不变。置位后：
+//   * Load() 跳过 SyncDohClient 预热，不发起 DoH 解析 / ECH 拉取，并强制 ECH/H3 关闭；
+//   * SyncDohClient() 只把 DohClient 收敛到关闭状态，任何配置变更都不会重新预热；
+//   * ResolveRoute() 跳过 DoH 分支（不查缓存、不触发 Resolve）；
+//   * JmProxyFactory::queryProxy() 一律返回本机死端口 Socks5（覆盖 mode=None 的
+//     NoProxy），确保 regression.cpp 的死端口兜底不会再被进程级工厂覆盖。
+bool RegressOffline()
+{
+    return qEnvironmentVariableIntValue("JM_REGRESS_OFFLINE") > 0;
+}
+
+// C-01：出站计数埋点（供 Regression 断言 0 次使用，见文件末尾 JmRegressNet 读出函数）。
+//   g_proxyOfflineRewrites  离线模式下被强制改写到死端口的代理查询次数（证明拦截生效）
+//   g_proxyOutboundReturns  非离线路径返回"对外代理"（含 NoProxy 直连）的次数；
+//                           回归进程里该值必须为 0，>0 说明离线硬开关没有生效
+std::atomic<int> g_proxyOfflineRewrites{0};
+std::atomic<int> g_proxyOutboundReturns{0};
+
 // Python Http3EchFallback：进程内自适应开关，重启/保存设置时复位，不落盘
 struct AdvancedFallback {
     bool http3Off = false;
@@ -190,6 +211,14 @@ QStringList ToStringList(const char *const *arr, int n)
 }
 
 }  // namespace
+
+// C-01：出站计数读出函数。共享头文件（proxy_config.h / doh_client.h）不在本次整改
+// 可改范围内，由 qmlui/core/regression.cpp 以同一命名空间 + 签名前向声明引用；
+// qmlui 目标同时链接了 proxy_config.cpp 与 doh_client.cpp，符号由链接期解析。
+namespace JmRegressNet {
+int ProxyOfflineRewrites() { return g_proxyOfflineRewrites.load(); }
+int ProxyOutboundReturns() { return g_proxyOutboundReturns.load(); }
+}  // namespace JmRegressNet
 
 QString NodeResult::ShortName() const
 {
@@ -540,6 +569,14 @@ bool NodeUsable(const QString &ip)
 
 void SyncDohClient()
 {
+    if (RegressOffline()) {
+        // 离线回归硬保证：不预热任何域名（不调 Resolve）、不拉 ECH（echEnabled=false），
+        // 并把 DoH 置为不参与流量。即使回归期间 UI 改了 DoH/ECH 开关，这里也始终
+        // 收敛到"关闭"；与 DohClient 内部的离线短路互为双保险。
+        DohClient::I().Configure(DohAddress(), false);
+        DohClient::I().SetActive(false);
+        return;
+    }
     DohClient::I().Configure(DohAddress(), EchEnabled());
     DohClient::I().SetActive(DohEnabled());
     // 开启后立即预热当前两条线路的域名：否则第一个请求只能直连，
@@ -554,10 +591,11 @@ QString DohAddress() { return S().dohAddress; }
 void SetDohAddress(const QString &url) { S().dohAddress = url.trimmed(); SyncDohClient(); }
 bool DohEnabled() { return S().dohEnabled; }
 void SetDohEnabled(bool on) { S().dohEnabled = on; SyncDohClient(); }
-bool EchEnabled() { return S().echEnabled; }
-void SetEchEnabled(bool on) { S().echEnabled = on; SyncDohClient(); }
-bool Http3Enabled() { return S().http3Enabled; }
-void SetHttp3Enabled(bool on) { S().http3Enabled = on; }
+// ECH / H3 在离线回归模式下恒为关闭：即使隔离 ini 被绕过或 UI 打开开关也不会生效。
+bool EchEnabled() { return S().echEnabled && !RegressOffline(); }
+void SetEchEnabled(bool on) { S().echEnabled = on && !RegressOffline(); SyncDohClient(); }
+bool Http3Enabled() { return S().http3Enabled && !RegressOffline(); }
+void SetHttp3Enabled(bool on) { S().http3Enabled = on && !RegressOffline(); }
 QString EchConfig() { return S().echConfig; }
 void SetEchConfig(const QString &cfg) { S().echConfig = cfg; }
 
@@ -856,7 +894,8 @@ RoutePlan ResolveRoute(const QUrl &url, bool isApi)
     // 4) DoH：解析到的 IP 同样通过 NodeHttp 落地（连接 IP、SNI/证书名仍是域名）。
     //    缓存未命中时本次先走系统 DNS，同时异步预热，下次请求即可命中。
     //    有代理时不做 IP 覆盖（与 Python 的 proxyUrl/ipList 优先级一致）。
-    if (DohEnabled() && Mode() == HttpProxyMode::None) {
+    //    离线回归（C-01）：整段跳过，不查缓存也不触发 Resolve / 系统 DNS。
+    if (!RegressOffline() && DohEnabled() && Mode() == HttpProxyMode::None) {
         const QStringList ips = DohClient::I().CachedIps(url.host());
         if (!ips.isEmpty()) {
             plan.connectIp = ips.first();
@@ -975,6 +1014,20 @@ void Load()
         lines.append(r);
     }
     S().lineResults = lines;
+
+    if (RegressOffline()) {
+        // 离线回归硬覆盖（不落盘、不预热）：
+        //   * ECH / H3 直接压成 false（隔离 ui.ini 里同键也写了 false，双保险）；
+        //   * DoH 不改 S().dohEnabled：回归套件 PXT-01 断言产品默认「DoH 默认开启」
+        //     （Proxy.dohEnabled === true），配置状态保持默认；DoH 的真实网络行为由
+        //     SyncDohClient / ResolveRoute / DohClient 三层拦截，效果等同关闭。
+        //   * 只把 DohClient 同步到关闭状态，绝不调用 Resolve 预热。
+        S().echEnabled = false;
+        S().http3Enabled = false;
+        DohClient::I().Configure(S().dohAddress, false);
+        DohClient::I().SetActive(false);
+        return;
+    }
     SyncDohClient();   // 启动即按配置预热 DoH / ECH
 }
 
@@ -1051,6 +1104,16 @@ class JmProxyFactory : public QNetworkProxyFactory
 public:
     QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
     {
+        if (RegressOffline()) {
+            // 离线回归（C-01）：无论配置的是直连 / 系统 / HTTP / Socks5，一律落到本机
+            // 死端口 Socks5。QNAM 的 socket 只会连 127.0.0.1:1 被瞬时拒绝，不产生任何
+            // 外网流量；mode=None 也不会再返回 NoProxy 把 regression.cpp 的兜底覆盖掉。
+            g_proxyOfflineRewrites.fetch_add(1);
+            return {QNetworkProxy(QNetworkProxy::Socks5Proxy, QStringLiteral("127.0.0.1"), 1)};
+        }
+        // 非离线模式：每次返回都会让 QNAM 按配置直连或走代理，记为「对外代理返回」；
+        // 回归进程里该计数必须为 0（>0 说明离线硬开关没有生效）。
+        g_proxyOutboundReturns.fetch_add(1);
         switch (ProxyConfig::Mode()) {
         case HttpProxyMode::System:
             return QNetworkProxyFactory::systemProxyForQuery(query);

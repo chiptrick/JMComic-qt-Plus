@@ -1,7 +1,7 @@
 // 在线章节加载：/chapter 拿页表 → 并发下载 → WebP 解码 → scramble 还原 → 落盘。
 //
 // 为什么单独一层而不是塞进 ReaderPage：
-//   * 一个章节十几到几十页，每页 1~5 MB，必须限并发（同时 6 个）并带重试；
+//   * 一个章节十几到几十页，每页 1~5 MB，必须限并发（同时 3 个，与下载器同口径）并带重试；
 //   * 还原需要 chapter id + scramble_id + 文件名三者一起算分条数，逻辑属于协议层；
 //   * 还原后的图要缓存到磁盘（换章再回来不该重新下一遍），缓存键是章节 id + 页序号。
 //
@@ -71,6 +71,8 @@ private:
 
     bool busy_ = false;
     int generation_ = 0;
+    // Load 之后、本章 /chapter 响应被消费之前为 true：重复/迟到的同章响应只认第一个
+    bool awaitingChapter_ = false;
 
     QString chapterId_;
     QString label_;

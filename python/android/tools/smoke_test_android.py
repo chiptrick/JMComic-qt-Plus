@@ -219,15 +219,6 @@ assert not platform_mobile._LibNameMatches("crypto", "libssl.so")
 print("[ok] ctypes find_library 兜底实现: 库名匹配规则正确, 且 main.py 已接线")
 
 limit = mobile_ui.CurrentLimit()
-wide = []
-for widget in main.findChildren(type(main)):
-    pass
-for name in ("weekView", "searchView", "settingView", "favoriteView", "localReadView", "nasView"):
-    view = getattr(main, name, None)
-    if view is None:
-        continue
-    for child in view.findChildren(type(view).__mro__[1]) if False else []:
-        pass
 weekCombo = main.weekView.comboBox
 assert weekCombo.minimumWidth() <= limit, (weekCombo.minimumWidth(), limit)
 print("[ok] 过宽最小尺寸已放宽: weekView.comboBox %d -> %d" % (400, weekCombo.minimumWidth()))
@@ -368,7 +359,13 @@ import asyncio  # noqa: E402
 async def _asyncProbe():
     sess = reqShim.AsyncSession()
     assert isinstance(sess.cookies, reqShim.Cookies)
-    assert sess.curl_options is not None or True
+    # curl_options 必须真实透传到内部同步 Session（jmcomic 会设置 RESOLVE 等选项）
+    assert isinstance(sess.curl_options, dict) and sess.curl_options == {}, sess.curl_options
+    opts = {shim.CurlOpt.RESOLVE: ["example.com:443:1.2.3.4"]}
+    sess.curl_options = opts
+    assert sess.curl_options == opts, sess.curl_options
+    assert sess._sync._resolveIp("example.com") == "1.2.3.4", \
+        "AsyncSession.curl_options 没有生效(内部 Session 解析不到 RESOLVE)"
     await sess.close()
 
 
@@ -1334,8 +1331,6 @@ from tools import mobile_file_dialog  # noqa: E402
 
 originExisting = QFileDialog.getExistingDirectory
 originOpen = QFileDialog.getOpenFileName
-QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: "/tmp/delegated")
-QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: ("/tmp/delegated.jpg", ""))
 try:
     # 主机(非 Android) 模式下 IsAndroid() 为 True(本测试强制 Android)…
     # 所以这里直接验"Android 分支不碰 QFileDialog"，再用 monkeypatch 验桌面分支的转发。

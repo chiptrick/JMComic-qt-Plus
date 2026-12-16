@@ -1,0 +1,41 @@
+{
+  "contract_version": 1,
+  "generator": "tools/e2e/gen_testdata.py",
+  "huge_size": [
+    8000,
+    12000
+  ],
+  "pages_huge": 3,
+  "pages_long": 600,
+  "pages_standard": 26,
+  "pages_strip": 2,
+  "sr_inputs": [
+    {
+      "height": 1024,
+      "name": "sr_input_1024.png",
+      "seed": 1,
+      "width": 1024
+    },
+    {
+      "height": 3000,
+      "name": "sr_input_2000x3000.png",
+      "seed": 2,
+      "width": 2000
+    },
+    {
+      "height": 4000,
+      "name": "sr_input_3000x4000.png",
+      "seed": 3,
+      "width": 3000
+    }
+  ],
+  "standard_size": [
+    1080,
+    1600
+  ],
+  "strip_size": [
+    1200,
+    16000
+  ],
+  "synthetic_seed_base": 100
+}

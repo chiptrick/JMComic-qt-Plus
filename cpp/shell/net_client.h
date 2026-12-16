@@ -23,6 +23,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <functional>
+
 class QNetworkAccessManager;
 class QNetworkReply;
 
@@ -91,6 +93,18 @@ public:
     // 加载 CA：优先用传入的 pem，其次 assets:/cacert.pem，再并上系统证书库。
     // 返回最终可用的证书总数（0 表示 HTTPS 一定失败，调用方应显式告警）。
     static int EnsureCaCertificates(const QString &pemPath = QString());
+
+    // 测试钩子（E-08）：在真正建连前拦截域名解析结果。
+    // 回调返回非空错误码（如 "DnsError"）时，本次尝试直接以该错误收口，绝不触发
+    // 系统 DNS 查询；返回空字符串表示放行，继续正常流程。未设置钩子（默认）时
+    // 生产行为完全不变；传空函数即清除。仅供宿主测试确定性地覆盖 DNS 失败分支。
+    using DnsResolveHook = std::function<QString(const QString &host)>;
+    static void SetDnsResolveHookForTest(DnsResolveHook hook);
+
+    // 测试钩子（D-05）：强制直连 HTTPS GET 走一次 H3 探针（StartSocketAttempt(true)），
+    // 即使本构建未编译 QUIC 或 H3 开关关闭。用于确定性验证探针返回 kH3Unavailable
+    // 时回退 QNAM 的路径（不占重试次数、不改变 attempts 计数）。默认 false，生产行为不变。
+    static void SetForceH3ProbeForTest(bool on);
 
 signals:
     void Finished(const NetResult &result);

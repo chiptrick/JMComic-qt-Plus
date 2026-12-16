@@ -62,8 +62,20 @@ public:
     bool buying() const { return buying_; }
 
     Q_INVOKABLE void open(const QString &albumId);
-    // 测试支撑：不经网络注入一条迟到/当前响应。
+    // 测试支撑：与 open() 同一套状态清理/加载态，但不发 FetchAlbum 网络请求；
+    // 离线夹具用例用它避免死端口请求的迟到失败覆盖夹具写回（桌面/Android 时序一致）。
+    Q_INVOKABLE void openForFixtureTest(const QString &albumId);
+    // 测试支撑：为 true 时丢弃非测试注入的 AlbumReady（真实网络响应），用于
+    // 「真实 open 进入加载态后再注入夹具」类用例消除平台时序差异。
+    Q_INVOKABLE void suppressNetworkAlbumReadyForTest(bool on) { suppressNetwork_ = on; }
+    void BeginTestAlbumReady() { inTestDelivery_ = true; }
+    void EndTestAlbumReady() { inTestDelivery_ = false; }
+    // 最小观测：open() 真正调用 JmApi::FetchAlbum 的次数（重试入口断言用，只读）。
+    Q_INVOKABLE int openRequestCountForTest() const { return openRequests_; }
+    Q_INVOKABLE void resetOpenRequestCountForTest() { openRequests_ = 0; }
+    // 测试支撑：不经网络注入一条迟到/当前响应（走真实 HandleAlbumReady）。
     Q_INVOKABLE void simulateAlbumReadyForTest(const QString &albumId, const QString &title);
+    // 测试支撑：经 HandleAlbumReady 的失败分支注入错误（D-09 详情失败态回归用）。
     Q_INVOKABLE void simulateAlbumFailedForTest(const QString &albumId, const QString &err);
     // 测试支撑：不触发任何网络请求，直接注入一条带 N 话的作品（多章节布局 /
     // 滚轮用例用）。open() 会发请求，离线时失败的响应会把注入的数据盖掉。
@@ -71,9 +83,9 @@ public:
     Q_INVOKABLE void simulateAlbumChaptersForTest(const QString &albumId, const QString &title,
                                                  int chapterCount,
                                                  const QString &namePattern = QString());
-    // 测试支撑：直接注入 /album 的扩展字段（点赞 / 浏览 / 评论数 / 价格 / 已购）
-    Q_INVOKABLE void simulateAlbumExtrasForTest(int likes, int views, int commentTotal,
-                                                int price, bool purchased);
+    // 说明：扩展字段（likes / views / commentTotal / price / purchased）不再提供
+    // setter 测试缝——回归用 JSON 夹具经 JmApi::ParseAlbumPayload + AlbumReady 信号
+    // 走真实 HandleAlbumReady 链路（见 Regression::deliverAlbumPayloadForTest）。
     // 下载：一次可给多章（详情页「下载全部 / 最新 N 话 / 自选」）
     Q_INVOKABLE void download(const QVariantList &chapters);
     Q_INVOKABLE void downloadAll();
@@ -82,6 +94,9 @@ public:
     Q_INVOKABLE void reveal();
     // 用 Jcoin 购买本作品（POST /coin_buy_comics）
     Q_INVOKABLE void buy();
+    // 最小观测：真正调用 JmApi::BuyAlbum 的次数（购买防连点断言用，只读）。
+    Q_INVOKABLE int buyRequestCountForTest() const { return buyRequests_; }
+    Q_INVOKABLE void resetBuyRequestCountForTest() { buyRequests_ = 0; }
     // 清理本作品全部章节的页缓存，返回删除的文件数
     Q_INVOKABLE int clearCache();
 
@@ -93,6 +108,7 @@ signals:
 private:
     DetailVm();
     void Wire();
+    void ResetForOpen(const QString &albumId);
     void HandleAlbumReady(bool ok, const JmAlbum &album, const QString &err);
 
     QString albumId_;
@@ -117,4 +133,8 @@ private:
     bool hidden_ = false;
     bool revealed_ = false;
     bool buying_ = false;
+    int buyRequests_ = 0;
+    int openRequests_ = 0;
+    bool suppressNetwork_ = false;
+    bool inTestDelivery_ = false;
 };

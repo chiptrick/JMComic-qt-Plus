@@ -9,6 +9,32 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network Gui Concurrent Quick)
 
+# ---- Qt 私有头 include 目录（由 Qt 版本动态推导，不硬编码具体版本） ----
+# vm_library.cpp 的 QZipReader、ReaderVm 用到的 rhi/qshader.h 位于版本化私有头目录：
+#   <prefix>/include/<Module>/<Qt 版本> 与 <prefix>/include/<Module>/<Qt 版本>/<Module>
+# 版本取自 find_package 找到的 Qt 模块变量（Qt6Core_VERSION / Qt6Gui_VERSION），
+# 前缀优先用 QT6_INSTALL_PREFIX，缺失时从 Qt6_DIR 上溯推导；换任意 >= 6.5 的
+# Qt 版本都能配置构建（不再出现 find_package 声明 6.5 却写死 6.12.0 的矛盾）。
+if(NOT QT6_INSTALL_PREFIX)
+    get_filename_component(QT6_INSTALL_PREFIX "${Qt6_DIR}/../../.." ABSOLUTE)
+endif()
+if(NOT Qt6Core_VERSION)
+    set(Qt6Core_VERSION "${Qt6_VERSION}")
+endif()
+if(NOT Qt6Gui_VERSION)
+    set(Qt6Gui_VERSION "${Qt6_VERSION}")
+endif()
+if(NOT Qt6Core_VERSION OR NOT Qt6Gui_VERSION)
+    message(FATAL_ERROR "无法从 Qt6 目标推导版本号（Qt6Core_VERSION/Qt6Gui_VERSION 为空）")
+endif()
+set(JM_QT_CORE_PRIVATE_INCLUDES
+    "${QT6_INSTALL_PREFIX}/include/QtCore/${Qt6Core_VERSION}"
+    "${QT6_INSTALL_PREFIX}/include/QtCore/${Qt6Core_VERSION}/QtCore")
+set(JM_QT_GUI_PRIVATE_INCLUDES
+    "${QT6_INSTALL_PREFIX}/include/QtGui/${Qt6Gui_VERSION}"
+    "${QT6_INSTALL_PREFIX}/include/QtGui/${Qt6Gui_VERSION}/QtGui")
+message(STATUS "Qt ${Qt6Core_VERSION}: CorePrivate includes=${JM_QT_CORE_PRIVATE_INCLUDES}")
+
 add_executable(host_test_net_client
     host_test_net_client.cpp
     ../net_client.cpp
@@ -555,8 +581,7 @@ set(JM_VM_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/../ui
     ${CMAKE_CURRENT_SOURCE_DIR}/../qmlui/core
     # vm_library.cpp 用 QZipReader（QtCore 私有头）做本地库 zip 导入
-    "${Qt6_DIR}/../../../include/QtCore/6.12.0"
-    "${Qt6_DIR}/../../../include/QtCore/6.12.0/QtCore"
+    ${JM_QT_CORE_PRIVATE_INCLUDES}
 )
 
 add_executable(test_qml_viewmodels
@@ -617,8 +642,7 @@ target_include_directories(test_reader_vm PRIVATE
     ${JM_VM_INCLUDE_DIRS}
     ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/vulkan/include
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+    ${JM_QT_GUI_PRIVATE_INCLUDES})
 target_compile_definitions(test_reader_vm PRIVATE VK_NO_PROTOTYPES=1)
 target_link_libraries(test_reader_vm PRIVATE
     Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick jmwebp)
@@ -652,8 +676,7 @@ target_include_directories(test_batch_sr PRIVATE
     ${JM_VM_INCLUDE_DIRS}
     ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/vulkan/include
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+    ${JM_QT_GUI_PRIVATE_INCLUDES})
 target_compile_definitions(test_batch_sr PRIVATE VK_NO_PROTOTYPES=1)
 target_link_libraries(test_batch_sr PRIVATE
     Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick jmwebp)
@@ -686,8 +709,7 @@ target_include_directories(test_sr_vulkan PRIVATE
     ${JM_VM_INCLUDE_DIRS}
     ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/onnxruntime/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/vulkan/include
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0"
-    "${Qt6_DIR}/../../../include/QtGui/6.12.0/QtGui")
+    ${JM_QT_GUI_PRIVATE_INCLUDES})
 target_compile_definitions(test_sr_vulkan PRIVATE VK_NO_PROTOTYPES=1)
 target_link_libraries(test_sr_vulkan PRIVATE
     Qt6::Core Qt6::Network Qt6::Gui Qt6::Concurrent Qt6::Quick)

@@ -5,18 +5,27 @@
 用法：
   python tests/android/test_apk_static.py
   python tests/android/test_apk_static.py --apk cpp/dist/JMComic-Qt-1.02-qml-x86_64-nomodels.apk
+  python tests/android/test_apk_static.py --abi arm64-v8a
+  python tests/android/test_apk_static.py --cert-sha256 <发布证书SHA256> --expect-sha256 <APK SHA256>
   python tests/android/test_apk_static.py --json
+
+默认选包：cpp/dist 下最新（mtime）匹配 --abi 且文件名不含 -wsa 的 APK；
+run_all.py 复用同一函数，保证两个入口默认选到同一个 APK。
+签名证书必须同时满足：非 debug/dev 证书（CN=Android Debug、CN=JMComic Dev 等
+一律 FAIL）且 SHA-256 指纹在可信白名单内；白名单来自 --cert-sha256（可重复）
+与环境变量 JM_APK_CERT_SHA256，默认为空（任何证书都 FAIL）。
 
 退出码：
   0  全部通过
   1  存在 FAIL
-  2  aapt2/apksigner 或 build-tools 环境缺失
+  2  aapt2/apksigner 或 build-tools 环境缺失，或参数/配置非法
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import importlib.util
 import json
 import locale
@@ -39,14 +48,33 @@ DIST_DIR = ROOT / "cpp" / "dist"
 CHECKER_16KB = ROOT / "cpp" / "tools" / "check_ui_apk_16kb.py"
 
 EXPECTED_PACKAGE = "org.jmcomic.ui"
-EXPECTED_ABIS = {"x86_64"}
-EXPECTED_NATIVE_CODE = {"x86_64"}
+DEFAULT_ABI = "x86_64"
+SUPPORTED_ABIS = ("x86_64", "arm64-v8a", "armeabi-v7a", "x86")
 REQUIRED_PERMISSIONS = (
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.WRITE_EXTERNAL_STORAGE",
 )
 PAGE_SIZE = 16384
+
+# 发布证书 SHA-256 指纹白名单（小写 hex、无冒号）。默认为空：任何证书都会 FAIL，
+# 必须用 --cert-sha256 或环境变量 JM_APK_CERT_SHA256 显式提供可信发布证书指纹。
+CERT_SHA256_ENV = "JM_APK_CERT_SHA256"
+EXPECTED_CERT_SHA256: Set[str] = set()
+
+# 已知调试/开发证书 DN（SDK 默认 debug 证书 + 本仓库本地签名证书）：必须 FAIL；
+# 即使指纹被误加入白名单也不放行。
+DEBUG_CERT_DN_RE = re.compile(
+    r"CN\s*=\s*(?:Android Debug|JMComic Dev)\b", re.IGNORECASE)
+
+# apksigner verify --print-certs 的新旧输出格式：
+#   旧(build-tools 36 等): Signer #1 certificate DN: ...
+#   新(build-tools 37 等): V3.0 Signer: certificate DN: ...
+SIGNER_LINE_RE = re.compile(
+    r"^(?P<prefix>(?:V\d+(?:\.\d+)?\s+Signer(?:\s*#\d+)?|Signer\s*#\d+))"
+    r"\s*:?\s*(?P<field>.+?)\s*$"
+)
+VERSION_NAME_RE = re.compile(r"^\d+(?:\.\d+)+")
 
 
 @dataclass
@@ -84,6 +112,8 @@ class Badging:
     stdout: str
     stderr: str
     package: Optional[str] = None
+    version_code: Optional[str] = None
+    version_name: Optional[str] = None
     launchables: List[str] = field(default_factory=list)
     native_code: List[str] = field(default_factory=list)
     sdk_field: Optional[str] = None
@@ -155,12 +185,24 @@ def absolute_path(path: Path) -> Path:
     return path if path.is_absolute() else (Path.cwd() / path)
 
 
-def find_default_apk() -> Optional[Path]:
+def _abi_in_name(name: str, abi: str) -> bool:
+    pattern = r"(?:^|[^a-z0-9_])" + re.escape(abi.lower()) + r"(?:$|[^a-z0-9_])"
+    return re.search(pattern, name.lower()) is not None
+
+
+def find_default_apk(abi: str = DEFAULT_ABI) -> Optional[Path]:
+    """选 cpp/dist 下最新（mtime）的匹配 abi 且非 -wsa 的 APK。
+
+    run_all.py 直接复用本函数，保证两个入口默认选到同一个 APK。
+    """
     if not DIST_DIR.is_dir():
         return None
     candidates: List[Tuple[int, str, Path]] = []
     for path in DIST_DIR.glob("*.apk"):
-        if not path.is_file() or "x86_64" not in path.name.lower():
+        name_l = path.name.lower()
+        if not path.is_file() or "-wsa" in name_l:
+            continue
+        if not _abi_in_name(path.name, abi):
             continue
         try:
             candidates.append((path.stat().st_mtime_ns, path.name, path))
@@ -171,11 +213,79 @@ def find_default_apk() -> Optional[Path]:
     return max(candidates, key=lambda item: (item[0], item[1]))[2]
 
 
-def resolve_apk(raw: Optional[str]) -> Optional[Path]:
+def resolve_apk(raw: Optional[str], abi: str = DEFAULT_ABI) -> Optional[Path]:
     if raw:
         return absolute_path(Path(raw))
-    found = find_default_apk()
+    found = find_default_apk(abi)
     return absolute_path(found) if found else None
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize_sha256(value: str) -> str:
+    return re.sub(r"[\s:]+", "", value.strip().lower())
+
+
+def parse_sha256_list(values: Sequence[str]) -> List[str]:
+    """解析 SHA-256 列表；每项必须是 64 位 hex（允许冒号/空白分隔）。"""
+    out: List[str] = []
+    for raw in values:
+        for token in re.split(r"[,;\s]+", raw.strip()):
+            if not token:
+                continue
+            normalized = normalize_sha256(token)
+            if not re.fullmatch(r"[0-9a-f]{64}", normalized):
+                raise ValueError("非法 SHA-256（需 64 位 hex）: %r" % token)
+            if normalized not in out:
+                out.append(normalized)
+    return out
+
+
+def resolve_cert_whitelist(cli_values: Sequence[str]) -> Set[str]:
+    """可信发布证书指纹集合：常量 + 环境变量 JM_APK_CERT_SHA256 + --cert-sha256。"""
+    parsed: List[str] = parse_sha256_list(sorted(EXPECTED_CERT_SHA256))
+    env_value = os.environ.get(CERT_SHA256_ENV, "")
+    if env_value.strip():
+        parsed.extend(parse_sha256_list([env_value]))
+    parsed.extend(parse_sha256_list(cli_values))
+    return set(parsed)
+
+
+def parse_signers(output: str) -> List[Dict[str, str]]:
+    """解析 apksigner --print-certs 输出中的签名者（兼容新旧格式、多签名者）。"""
+    signers: List[Dict[str, str]] = []
+    for raw_line in output.splitlines():
+        match = SIGNER_LINE_RE.match(raw_line.strip())
+        if not match:
+            continue
+        prefix = " ".join(match.group("prefix").split())
+        field_text = match.group("field").strip()
+        if field_text.startswith("certificate DN:"):
+            dn = field_text.split(":", 1)[1].strip()
+            signers.append({"key": prefix, "dn": dn, "sha256": ""})
+        elif field_text.startswith("certificate SHA-256 digest:"):
+            digest = normalize_sha256(field_text.split(":", 1)[1])
+            for signer in reversed(signers):
+                if signer["key"] == prefix and not signer["sha256"]:
+                    signer["sha256"] = digest
+                    break
+            else:
+                signers.append({"key": prefix, "dn": "", "sha256": digest})
+    unique: List[Dict[str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
+    for signer in signers:
+        pair = (signer.get("dn", ""), signer.get("sha256", ""))
+        if pair == ("", "") or pair in seen:
+            continue
+        seen.add(pair)
+        unique.append({"dn": pair[0], "sha256": pair[1]})
+    return unique
 
 
 def resolve_sdk(raw: Optional[str]) -> Path:
@@ -308,6 +418,12 @@ def parse_badging(proc: ProcResult) -> Badging:
         match = re.match(r"^package:\s+name='([^']+)'", line)
         if match and parsed.package is None:
             parsed.package = match.group(1)
+            code_match = re.search(r"versionCode='([^']*)'", line)
+            name_match = re.search(r"versionName='([^']*)'", line)
+            if code_match:
+                parsed.version_code = code_match.group(1)
+            if name_match:
+                parsed.version_name = name_match.group(1)
             continue
         match = re.match(r"^launchable-activity:\s+name='([^']+)'", line)
         if match:
@@ -378,7 +494,18 @@ def _last_meaningful_line(text: str, prefixes: Sequence[str]) -> str:
 
 
 def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
-               min_sdk: int, work_dir: Path, reporter: Reporter) -> None:
+               min_sdk: int, work_dir: Path, reporter: Reporter, *,
+               abi: str = DEFAULT_ABI,
+               cert_whitelist: Optional[Set[str]] = None,
+               expected_version: Optional[str] = None,
+               expected_sha256: Optional[str] = None,
+               apk_sha256: str = "") -> None:
+    expected_abis = {abi}
+    expected_native_code = {abi}
+    abi_tag = abi.replace("-", "_")
+    if cert_whitelist is None:
+        cert_whitelist = set()
+
     # 1. APK 文件本身
     try:
         size = apk.stat().st_size if apk.is_file() else 0
@@ -389,6 +516,19 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
         apk.is_file() and size > 0,
         "exists=%s size=%d path=%s" % (apk.is_file(), size, apk),
         {"path": str(apk), "exists": apk.is_file(), "size": size},
+    )
+    if expected_sha256:
+        sha_ok = bool(apk_sha256) and apk_sha256 == expected_sha256
+        sha_detail = "sha256=%s expected=%s" % (apk_sha256 or "unknown", expected_sha256)
+    else:
+        sha_ok = bool(apk_sha256)
+        sha_detail = "sha256=%s（未提供 --expect-sha256，仅记录）" % (
+            apk_sha256 or "unreadable")
+    reporter.add(
+        "apk_sha256",
+        sha_ok,
+        sha_detail,
+        {"sha256": apk_sha256 or None, "expected": expected_sha256},
     )
 
     # 2. ZIP 打开、CRC 完整性、重复条目、路径安全
@@ -455,6 +595,10 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
     if not badging_ok:
         reporter.add("package_name", False, badging_missing,
                      {"package": badging.package, "exit_code": badging.returncode})
+        reporter.add("version_name", False, badging_missing,
+                     {"version_name": badging.version_name,
+                      "version_code": badging.version_code,
+                      "expected": expected_version})
         reporter.add("launchable_activity", False, badging_missing,
                      {"launchables": badging.launchables})
         reporter.add("native_code_abi", False, badging_missing,
@@ -470,6 +614,21 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
             "actual=%r expected=%r" % (badging.package, EXPECTED_PACKAGE),
             {"actual": badging.package, "expected": EXPECTED_PACKAGE},
         )
+        version_name = badging.version_name or ""
+        version_ok = bool(VERSION_NAME_RE.match(version_name))
+        if expected_version is not None:
+            version_ok = version_ok and version_name == expected_version
+        reporter.add(
+            "version_name",
+            version_ok,
+            "versionName=%r versionCode=%r%s" % (
+                badging.version_name, badging.version_code,
+                "" if expected_version is None
+                else " expected=%r" % expected_version),
+            {"version_name": badging.version_name,
+             "version_code": badging.version_code,
+             "expected": expected_version},
+        )
         reporter.add(
             "launchable_activity",
             bool(badging.launchables),
@@ -480,12 +639,12 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
         actual_native = set(badging.native_code)
         reporter.add(
             "native_code_abi",
-            bool(badging.native_code) and actual_native == EXPECTED_NATIVE_CODE,
+            bool(badging.native_code) and actual_native == expected_native_code,
             "native-code=%s expected=%s" % (
                 json.dumps(badging.native_code, ensure_ascii=False),
-                sorted(EXPECTED_NATIVE_CODE)),
+                sorted(expected_native_code)),
             {"actual": badging.native_code,
-             "expected": sorted(EXPECTED_NATIVE_CODE)},
+             "expected": sorted(expected_native_code)},
         )
 
         if badging.sdk_value is None:
@@ -534,16 +693,16 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
     # 5. 原生库存在性、ZIP_STORED/16KB 数据偏移
     all_so = [name for name in scan.names
               if name.startswith("lib/") and name.endswith(".so")]
-    x86_so = [name for name in all_so
-              if name.startswith("lib/x86_64/") and name.count("/") == 2]
-    native_present_ok = not scan.error and len(x86_so) > 0
+    abi_so = [name for name in all_so
+              if name.startswith("lib/%s/" % abi) and name.count("/") == 2]
+    native_present_ok = not scan.error and len(abi_so) > 0
     reporter.add(
-        "native_libs_x86_64_present",
+        "native_libs_%s_present" % abi_tag,
         native_present_ok,
-        "lib/x86_64/*.so=%d，lib/**/*.so=%d%s" % (
-            len(x86_so), len(all_so),
+        "lib/%s/*.so=%d，lib/**/*.so=%d%s" % (
+            abi, len(abi_so), len(all_so),
             "" if not scan.error else "，ZIP 错误=" + scan.error),
-        {"x86_64_so_count": len(x86_so), "all_so_count": len(all_so),
+        {"abi": abi, "abi_so_count": len(abi_so), "all_so_count": len(all_so),
          "zip_error": scan.error},
     )
 
@@ -606,7 +765,7 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
          "output_tail": _shorten(elf_text[-6000:], 6000)},
     )
 
-    # 7. apksigner 签名
+    # 7. apksigner 签名与证书（debug/dev 证书或非白名单指纹一律 FAIL）
     sig_proc = run_cmd(
         [apksigner, "verify", "--verbose", "--print-certs", apk],
         timeout=300,
@@ -623,13 +782,37 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
             schemes[match.group(1).lower()] = match.group(2).lower() == "true"
     v23_ok = any(value for name, value in schemes.items()
                  if name.startswith(("v2", "v3")))
-    cert_match = re.search(r"Signer #1 certificate DN:\s*(.+)", sig_text)
-    cert_dn = cert_match.group(1).strip() if cert_match else ""
-    signature_ok = sig_proc.returncode == 0 and v23_ok
+    signers = parse_signers(sig_text)
+    cert_dns = [signer["dn"] for signer in signers if signer["dn"]]
+    cert_digests = [signer["sha256"] for signer in signers if signer["sha256"]]
+    cert_known = (bool(signers) and len(cert_dns) == len(signers)
+                  and all(signer["sha256"] for signer in signers))
+    debug_dns = [dn for dn in cert_dns if DEBUG_CERT_DN_RE.search(dn)]
+    is_debug_cert = bool(debug_dns)
+    # 多签名者：每个签名者都必须有指纹且都在发布证书白名单内
+    whitelist_ok = (bool(signers) and bool(cert_whitelist)
+                    and all(bool(signer["sha256"])
+                            and signer["sha256"] in cert_whitelist
+                            for signer in signers))
+    cert_ok = cert_known and not is_debug_cert and whitelist_ok
+    signature_ok = sig_proc.returncode == 0 and v23_ok and cert_ok
     scheme_summary = ", ".join("%s=%s" % (name, str(value).lower())
                                for name, value in sorted(schemes.items())) or "none"
-    sig_detail = "exit=%d; schemes={%s}; cert=%s" % (
-        sig_proc.returncode, scheme_summary, cert_dn or "unknown")
+    cert_summary = "; ".join(
+        "%s [%s]" % (signer["dn"] or "DN unknown",
+                     signer["sha256"] or "sha256 unknown")
+        for signer in signers) or "unknown"
+    sig_detail = (
+        "exit=%d; schemes={%s}; certs=[%s]; debug_cert=%s; "
+        "cert_whitelisted=%s (whitelist=%d)" % (
+            sig_proc.returncode, scheme_summary, cert_summary,
+            str(is_debug_cert).lower(), str(whitelist_ok).lower(),
+            len(cert_whitelist)))
+    if is_debug_cert:
+        sig_detail += "; debug/dev cert DN=%s" % ", ".join(debug_dns)
+    if not cert_whitelist:
+        sig_detail += ("; 证书白名单为空，需通过 --cert-sha256 或 %s 指定"
+                       % CERT_SHA256_ENV)
     if not signature_ok:
         sig_detail += "\n" + _shorten(sig_text, 3000)
     reporter.add(
@@ -639,7 +822,15 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
         {"exit_code": sig_proc.returncode,
          "schemes": schemes,
          "v2_or_v3_true": v23_ok,
-         "certificate_dn": cert_dn,
+         "certificate_dn": cert_dns[0] if cert_dns else "",
+         "certificate_dns": cert_dns,
+         "certificate_sha256": cert_digests,
+         "signers": signers,
+         "debug_certificate": is_debug_cert,
+         "debug_certificate_dns": debug_dns,
+         "certificate_known": cert_known,
+         "certificate_whitelisted": whitelist_ok,
+         "certificate_whitelist_size": len(cert_whitelist),
          "output_tail": _shorten(sig_text[-5000:], 5000)},
     )
 
@@ -658,7 +849,7 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
             {"debuggable_lines": badging.debuggable_lines},
         )
 
-    # 9. 危险项：ABI 混装（只允许 lib/x86_64）
+    # 9. 危险项：ABI 混装（只允许 --abi 指定的一种 ABI）
     lib_entries = [name for name in scan.names
                    if name.startswith("lib/") and not name.endswith("/")]
     abis: Set[str] = set()
@@ -668,14 +859,15 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
     for name in lib_entries:
         parts = name.split("/")
         if len(parts) >= 3:
-            abi = parts[1]
-            abis.add(abi)
-            name_to_abis[parts[-1]].add(abi)
+            abi_name = parts[1]
+            abis.add(abi_name)
+            name_to_abis[parts[-1]].add(abi_name)
             if len(parts) > 3:
                 nested_lib_paths.append(name)
         else:
             direct_lib_paths.append(name)
-    bad_abis = sorted(abi for abi in abis if abi not in EXPECTED_ABIS)
+    bad_abis = sorted(abi_name for abi_name in abis
+                      if abi_name not in expected_abis)
     mixed_names = {
         base: sorted(found_abis)
         for base, found_abis in name_to_abis.items()
@@ -684,13 +876,13 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
     abi_ok = (bool(lib_entries) and not bad_abis and not direct_lib_paths
               and not nested_lib_paths and not mixed_names and not scan.error)
     reporter.add(
-        "native_abi_layout_x86_64_only",
+        "native_abi_layout_%s_only" % abi_tag,
         abi_ok,
-        "abis=%s；非 x86_64=%s；lib 根下文件=%d；嵌套路径=%d；跨 ABI 重名(不含 libc++_shared)=%d%s" % (
-            sorted(abis), bad_abis, len(direct_lib_paths),
+        "abis=%s；非 %s=%s；lib 根下文件=%d；嵌套路径=%d；跨 ABI 重名(不含 libc++_shared)=%d%s" % (
+            sorted(abis), abi, bad_abis, len(direct_lib_paths),
             len(nested_lib_paths), len(mixed_names),
             "" if not scan.error else "；ZIP 错误=" + scan.error),
-        {"abis": sorted(abis), "non_x86_64_abis": bad_abis,
+        {"abi": abi, "abis": sorted(abis), "non_expected_abis": bad_abis,
          "direct_lib_paths": direct_lib_paths[:20],
          "nested_lib_paths": nested_lib_paths[:20],
          "mixed_names": mixed_names, "zip_error": scan.error},
@@ -698,12 +890,16 @@ def run_checks(apk: Path, sdk: Path, aapt2: Path, apksigner: Path,
 
 
 def build_payload(apk: Optional[Path], sdk: Path, build_tools: Optional[Path],
-                  min_sdk: int, reporter: Reporter, exit_code: int) -> Dict[str, Any]:
+                  min_sdk: int, reporter: Reporter, exit_code: int, *,
+                  abi: str = DEFAULT_ABI,
+                  apk_sha256: str = "") -> Dict[str, Any]:
     failures = [case.name for case in reporter.failures()]
     return {
         "status": "PASS" if exit_code == 0 else "FAIL",
         "exit_code": exit_code,
         "apk": str(apk) if apk else None,
+        "apk_sha256": apk_sha256 or None,
+        "abi": abi,
         "sdk": str(sdk),
         "build_tools": str(build_tools) if build_tools else None,
         "min_sdk": min_sdk,
@@ -727,6 +923,8 @@ def emit_environment_error(args, apk: Optional[Path], sdk: Path,
         "status": "ENVIRONMENT_ERROR",
         "exit_code": 2,
         "apk": str(apk) if apk else None,
+        "apk_sha256": None,
+        "abi": getattr(args, "abi", DEFAULT_ABI),
         "sdk": str(sdk),
         "build_tools": str(build_tools) if build_tools else None,
         "min_sdk": args.min_sdk,
@@ -745,16 +943,43 @@ def emit_environment_error(args, apk: Optional[Path], sdk: Path,
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Android APK 静态门禁（真实 aapt2/apksigner/zip/ELF 解析，无需设备）")
-    parser.add_argument("--apk", help="APK 路径；默认选 cpp/dist 下最新 *x86_64*.apk")
+    parser.add_argument(
+        "--apk",
+        help="APK 路径；默认选 cpp/dist 下最新（mtime）匹配 --abi 且不含 -wsa 的 APK")
+    parser.add_argument(
+        "--abi", default=DEFAULT_ABI, choices=SUPPORTED_ABIS,
+        help="目标 ABI（默认 %s）；决定 native-code 期望、lib/<abi> 布局与默认选包" % DEFAULT_ABI)
     parser.add_argument("--sdk", help="Android SDK；默认 %%LOCALAPPDATA%%\\Android\\Sdk")
     parser.add_argument("--build-tools",
                         help="build-tools 目录或版本名；默认选 SDK 下版本号最大的")
     parser.add_argument("--min-sdk", type=int, default=26,
                         help="最低 sdkVersion（默认 26）")
+    parser.add_argument("--expect-version-name", default=None,
+                        help="期望的 versionName；默认只校验存在且为点分数字格式")
+    parser.add_argument("--expect-sha256", default=None,
+                        help="期望的 APK SHA-256（hex，可带冒号）；不提供时仅记录")
+    parser.add_argument(
+        "--cert-sha256", action="append", default=[], metavar="HEX",
+        help="可信发布证书 SHA-256 白名单（可重复；亦可设环境变量 %s）" % CERT_SHA256_ENV)
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
     args = parser.parse_args(argv)
 
-    apk = resolve_apk(args.apk)
+    expected_sha256: Optional[str] = None
+    if args.expect_sha256:
+        try:
+            parsed_hashes = parse_sha256_list([args.expect_sha256])
+        except ValueError as exc:
+            parser.error("--expect-sha256: %s" % exc)
+        if len(parsed_hashes) != 1:
+            parser.error("--expect-sha256 需要且只能给出一个 SHA-256")
+        expected_sha256 = parsed_hashes[0]
+    try:
+        cert_whitelist = resolve_cert_whitelist(args.cert_sha256)
+    except ValueError as exc:
+        parser.error("证书指纹白名单非法（--cert-sha256 / %s）: %s"
+                     % (CERT_SHA256_ENV, exc))
+
+    apk = resolve_apk(args.apk, args.abi)
     sdk = resolve_sdk(args.sdk)
     build_tools = resolve_build_tools(args.build_tools, sdk)
     aapt2 = find_tool(build_tools, "aapt2") if build_tools else None
@@ -773,9 +998,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args, apk, sdk, build_tools,
             "环境缺失: %s；SDK=%s" % ("、".join(missing), sdk))
 
+    apk_sha256 = ""
+    if apk is not None and apk.is_file():
+        try:
+            apk_sha256 = file_sha256(apk)
+        except OSError:
+            apk_sha256 = ""
+
     reporter = Reporter(args.json)
     if not args.json:
         print("APK: %s" % (apk or "<not found>"))
+        print("APK SHA256: %s" % (apk_sha256 or "<unreadable>"))
+        print("ABI: %s" % args.abi)
+        print("CERT WHITELIST: %d 个指纹（--cert-sha256 / %s）"
+              % (len(cert_whitelist), CERT_SHA256_ENV))
         print("SDK: %s" % sdk)
         print("build-tools: %s" % build_tools)
         print("aapt2: %s" % aapt2)
@@ -785,12 +1021,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         reporter.add(
             "apk_exists_nonempty",
             False,
-            "APK 不存在: %s（默认应为 cpp/dist 下最新 *x86_64*.apk）" % apk,
+            "APK 不存在: %s（默认应为 cpp/dist 下最新匹配 --abi %s 且不含 -wsa 的 APK）"
+            % (apk, args.abi),
             {"path": str(apk) if apk else None, "exists": False},
         )
         exit_code = 1
         payload = build_payload(apk, sdk, build_tools, args.min_sdk,
-                                reporter, exit_code)
+                                reporter, exit_code,
+                                abi=args.abi, apk_sha256=apk_sha256)
         if args.json:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
@@ -800,14 +1038,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     work_dir = tempfile.mkdtemp(prefix="jmcomic-apk-static-")
     try:
-        run_checks(apk, sdk, aapt2, apksigner, args.min_sdk, work_dir, reporter)
+        run_checks(apk, sdk, aapt2, apksigner, args.min_sdk, work_dir, reporter,
+                   abi=args.abi, cert_whitelist=cert_whitelist,
+                   expected_version=args.expect_version_name,
+                   expected_sha256=expected_sha256, apk_sha256=apk_sha256)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
     failures = reporter.failures()
     exit_code = 0 if not failures else 1
     payload = build_payload(apk, sdk, build_tools, args.min_sdk,
-                            reporter, exit_code)
+                            reporter, exit_code,
+                            abi=args.abi, apk_sha256=apk_sha256)
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:

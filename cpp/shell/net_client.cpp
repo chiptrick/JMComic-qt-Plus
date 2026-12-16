@@ -12,6 +12,8 @@
 #include <QSslConfiguration>
 #include <QSslSocket>
 
+#include <utility>
+
 #if defined(__ANDROID__)
 #include <android/log.h>
 #define C1_NET_INFO(...) __android_log_print(ANDROID_LOG_INFO, "C1Net", __VA_ARGS__)
@@ -49,6 +51,20 @@ bool IsRetryable(const QString &code)
     // 与 Python 版一致的判据：只有传输层可恢复错误才重试，4xx/5xx 不重试
     return code == QLatin1String("DnsError") || code == QLatin1String("TimeOut")
            || code == QLatin1String("ConnectErr") || code == QLatin1String("ResetErr");
+}
+
+// 测试钩子存储：未设置时为空函数，生产路径不受影响。
+NetClient::DnsResolveHook &DnsResolveHookRef()
+{
+    static NetClient::DnsResolveHook hook;
+    return hook;
+}
+
+// D-05 测试钩子：强制 H3 探针（默认关）。仅测试二进制调用。
+bool &ForceH3ProbeRef()
+{
+    static bool force = false;
+    return force;
 }
 
 }  // namespace
@@ -126,6 +142,16 @@ NetClient::NetClient(QObject *parent)
         C1_NET_ERROR("attempt %d timed out after %dms", attempt_, attemptTimer_.interval());
         reply_->abort();  // 触发 finished，由 OnReplyFinished 统一收口
     });
+}
+
+void NetClient::SetDnsResolveHookForTest(DnsResolveHook hook)
+{
+    DnsResolveHookRef() = std::move(hook);
+}
+
+void NetClient::SetForceH3ProbeForTest(bool on)
+{
+    ForceH3ProbeRef() = on;
 }
 
 int NetClient::EnsureCaCertificates(const QString &pemPath)
@@ -221,6 +247,27 @@ void NetClient::StartAttempt()
     abortedForLimit_ = false;
     timedOut_ = false;
 
+    // 测试钩子：解析错误在真正建连前直接收口，不查系统 DNS（E-08 确定性）。
+    if (const auto &hook = DnsResolveHookRef(); hook) {
+        const QString code = hook(pending_.url.host());
+        if (!code.isEmpty()) {
+            NetResult r;
+            r.attempts = attempt_;
+            r.elapsedMs = started_.elapsed();
+            r.errorCode = code;
+            r.errorText = QStringLiteral("dns resolve failed (test hook): %1")
+                              .arg(pending_.url.host());
+            lastError_ = code + QStringLiteral(": ") + r.errorText;
+            C1_NET_ERROR("attempt %d failed (dns hook): %s", attempt_, qPrintable(lastError_));
+            if (IsRetryable(code) && attempt_ < attemptsAllowed_) {
+                QTimer::singleShot(150 * attempt_, this, [this] { StartAttempt(); });
+                return;
+            }
+            Finish(r);
+            return;
+        }
+    }
+
     // 节点 IP 覆盖：QNetworkAccessManager 的 SNI 固定取 URL 的 host，
     // 把 host 换成 IP 会被 Cloudflare 断连；只能自己用 QSslSocket 连 IP、用域名做 SNI。
     if (!pending_.connectIp.isEmpty()) {
@@ -237,7 +284,9 @@ void NetClient::StartAttempt()
     const bool echBlocked = ProxyConfig::EchH3Blocked(
         pending_.url.host(),
         ProxyConfig::EchH3NodeKey(pending_.url.host(), pending_.connectIp));
-    if (httpsGet && ProxyConfig::Http3Enabled() && quic::Available() && !echBlocked) {
+    const bool h3Eligible = httpsGet && ProxyConfig::Http3Enabled() && quic::Available()
+                            && !echBlocked;
+    if (ForceH3ProbeRef() ? httpsGet : h3Eligible) {
         StartSocketAttempt(true);
         return;
     }
@@ -335,12 +384,22 @@ void NetClient::OnSocketResponse(const NodeHttpResponse &r)
             Finish(out);
             return;
         }
+        // D-05：分类补充 NodeHttp 的传输/证书错误文本，保证与 QNAM 路径同一套错误码。
+        // 证书相关（QSslSocket/OpenSSL/TlsChannel）一律 SSLErr 且不重试，避免被
+        // 当成可重试的传输错误绕过"证书失败不回退/不重试"约束。
         QString code = QStringLiteral("NetError");
         if (r.error.contains(QStringLiteral("timeout"), Qt::CaseInsensitive))
             code = QStringLiteral("TimeOut");
-        else if (r.error.contains(QStringLiteral("ssl"), Qt::CaseInsensitive))
+        else if (r.error.contains(QStringLiteral("ssl"), Qt::CaseInsensitive)
+                 || r.error.contains(QStringLiteral("tls"), Qt::CaseInsensitive)
+                 || r.error.contains(QStringLiteral("certificate"), Qt::CaseInsensitive)
+                 || r.error.contains(QStringLiteral("verify"), Qt::CaseInsensitive))
             code = QStringLiteral("SSLErr");
-        else if (r.error.contains(QStringLiteral("closed"), Qt::CaseInsensitive))
+        else if (r.error.contains(QStringLiteral("refused"), Qt::CaseInsensitive))
+            code = QStringLiteral("ConnectErr");
+        else if (r.error.contains(QStringLiteral("reset"), Qt::CaseInsensitive)
+                 || r.error.contains(QStringLiteral("closed"), Qt::CaseInsensitive)
+                 || r.error.contains(QStringLiteral("incomplete"), Qt::CaseInsensitive))
             code = QStringLiteral("ResetErr");
         else if (r.error.contains(QStringLiteral("Host"), Qt::CaseInsensitive))
             code = QStringLiteral("DnsError");
@@ -406,8 +465,18 @@ void NetClient::OnReplyFinished()
     // 超时也一样会 abort，但**状态不同**：超时后到达的 finished 即使带着 200 头，
     // body 也可能是空的（实测模拟器上响应头先到、体被 7.5s 预算掐掉）——
     // 若不拦住，会把 "net OK 200 0B" 当成功交给上层，解密必然失败且难查。
-    if ((timedOut_ || (!abortedForLimit_ && reply->error() != QNetworkReply::NoError && httpStatus < 100))) {
-        const QString code = ClassifyReply(reply->error(), timedOut_);
+    // D-05：除了 maxBytes 主动 abort，任何 reply 错误都按失败收口（不再只看
+    // httpStatus < 100）。否则"已收到 200 头、但 chunked / Content-Length 体被
+    // 服务端提前断开"会被当成成功，把半截 body 交给上层解密；重定向超限/降级
+    // 这类带 3xx 状态码的错误同样必须走失败分支。
+    if (timedOut_ || (!abortedForLimit_ && reply->error() != QNetworkReply::NoError
+                      && httpStatus < 400)) {
+        QString code = ClassifyReply(reply->error(), timedOut_);
+        // 响应头已到、读体阶段被对端关闭：归类 ResetErr（连接被重置/提前断开），
+        // 与 NodeHttp 的 closed mid-body/incomplete body 口径一致。
+        if (code == QLatin1String("ConnectErr") && httpStatus >= 100
+            && reply->error() == QNetworkReply::RemoteHostClosedError)
+            code = QStringLiteral("ResetErr");
         r.errorCode = code;
         r.errorText = reply->errorString();
         lastError_ = code + QStringLiteral(": ") + r.errorText;

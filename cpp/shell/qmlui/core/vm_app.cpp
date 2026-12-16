@@ -23,7 +23,8 @@ void AppVm::startupWarmup()
         return;
     startupWarmupQueued_ = true;
     emit userChanged();
-    // 门禁模式（--regress）不触网：标记已排入，但不发 /setting。
+    // 启动预热由 Main.qml 的 Qt.callLater 在首屏请求入队之后调用一次；重复调用
+    // 幂等。回归门禁同样走这条真实路径（/setting 落到本机死端口，不触网）。
     if (startupWarmupEnabled_) {
         if (JmApi *api = AppContext::I().api())
             api->FetchSetting();

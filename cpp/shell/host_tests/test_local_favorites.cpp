@@ -136,7 +136,7 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("JMComicTest"));
     QCoreApplication app(argc, argv);
 
-    QTemporaryDir dataTmp(QDir(QCoreApplication::applicationDirPath())
+    QTemporaryDir dataTmp(QDir(QDir::tempPath())
                               .filePath(QStringLiteral("tmp-fav-XXXXXX")));
     if (!dataTmp.isValid()) {
         std::fprintf(stderr, "FAIL cannot create temp data dir\n");
@@ -145,13 +145,22 @@ int main(int argc, char **argv)
     // 必须在第一次触碰单例之前设好：单例构造时就会读盘。
     qputenv("JM_DATA_DIR", dataTmp.path().toUtf8());
     qputenv("JM_UI_CONFIG", QDir(dataTmp.path()).filePath("cfg").toUtf8());
+    qunsetenv("JM_CACHE_DIR");
+    qunsetenv("JM_SESSION_FILE");
     QDir().mkpath(AppPaths::DataDir());
+    QDir().mkpath(AppPaths::ConfigDir());
 
     const QString storePath = StorePath();
     std::printf("dataDir=%s\nstorePath=%s\n", qPrintable(AppPaths::DataDir()),
                 qPrintable(storePath));
     CHECK(!AppPaths::DataDir().isEmpty());
     CHECK(QDir(AppPaths::DataDir()).absolutePath() == QDir(dataTmp.path()).absolutePath());
+    // 配置目录同样必须落在隔离临时目录内（不读写真实 ui.ini / session.ini）。
+    const QString tmpBase = QDir(QDir::tempPath()).absolutePath();
+    CHECK(QDir(AppPaths::ConfigDir()).absolutePath()
+          == QDir(QDir(dataTmp.path()).filePath("cfg")).absolutePath());
+    CHECK(QDir(AppPaths::DataDir()).absolutePath().startsWith(tmpBase, Qt::CaseInsensitive)
+          && QDir(AppPaths::ConfigDir()).absolutePath().startsWith(tmpBase, Qt::CaseInsensitive));
 
     std::printf("== 本地收藏夹（LocalFavoriteStore）==\n");
     ResetStore();
@@ -559,32 +568,50 @@ int main(int argc, char **argv)
             QFile::remove(QDir(AppPaths::DataDir()).filePath(f));
     }
 
-    Begin("FAV-E13 落盘目录不可写（写失败）时不崩、内存态仍可用");
+    Begin("FAV-E13 落盘路径被目录占位（QSaveFile 写失败）时不崩、内存态仍可用");
     {
         ResetStore();
-        // 把数据目录换成一个「被普通文件占位的路径」，让 QSaveFile 必然失败。
-        QTemporaryDir alt(QDir(QCoreApplication::applicationDirPath())
-                              .filePath(QStringLiteral("tmp-fav-ro-XXXXXX")));
-        CHECK(alt.isValid());
-        if (alt.isValid()) {
-            const QString blocked = QDir(alt.path()).filePath(QStringLiteral("not-a-dir"));
-            WriteText(blocked, QStringLiteral("x"));   // 占位成普通文件
-            qputenv("JM_DATA_DIR", QDir(blocked).filePath("sub").toUtf8());
+        // 直接让 local_favorites.json 这个目标路径被同名目录占住：
+        //   * 不改 JM_DATA_DIR（它是可写临时目录，改坏只会触发 AppPaths::DataDir()
+        //     回退到别的可写目录，QSaveFile 反而能写成功）；
+        //   * LocalFavoriteStore::path() 每次都会重取 AppPaths::DataDir() 并拼上
+        //     local_favorites.json，所以落盘目标正好是这个目录，QSaveFile 打开/提交
+        //     必然失败，真实覆盖写失败路径。
+        QFile::remove(storePath);   // 上一用例可能已把损坏文件隔离走，不存在也正常
+        CHECK(QFileInfo::exists(storePath) == false);
+        CHECK(QDir().mkpath(storePath));
+        CHECK(QFileInfo(storePath).isDir());
 
-            // 写入会失败（目录不存在且父路径是文件），但接口不能崩
-            LocalFavoriteStore::I().addBook(MakeBook(QStringLiteral("ro"), QStringLiteral("只读")));
-            CHECK(LocalFavoriteStore::I().books().size() == 1);   // 内存态仍然可用
-            CHECK(LocalFavoriteStore::I().contains(QStringLiteral("ro")) == true);
-            CHECK(LocalFavoriteStore::I().createFolder(QStringLiteral("夹")) == true);
-            CHECK(LocalFavoriteStore::I().removeBook(QStringLiteral("ro")) == true);
+        // 写入会真实失败（QSaveFile 无法落到目录目标），但接口不能崩
+        LocalFavoriteStore::I().addBook(MakeBook(QStringLiteral("ro"), QStringLiteral("只读")));
+        CHECK(LocalFavoriteStore::I().books().size() == 1);   // 内存态仍然可用
+        CHECK(LocalFavoriteStore::I().contains(QStringLiteral("ro")) == true);
+        CHECK(LocalFavoriteStore::I().createFolder(QStringLiteral("夹")) == true);
+        CHECK(LocalFavoriteStore::I().removeBook(QStringLiteral("ro")) == true);
+        CHECK(LocalFavoriteStore::I().books().isEmpty());
+        CHECK(LocalFavoriteStore::I().folders().size() == 1);
 
-            // 还原环境变量
-            qputenv("JM_DATA_DIR", dataTmp.path().toUtf8());
-        }
+        // 失败后磁盘不能被破坏：占位目录原样还在，没有半写文件，也没有
+        // QSaveFile 的临时文件（local_favorites.json.<随机后缀>）残留。
+        CHECK(QFileInfo(storePath).isDir());
+        const QStringList leftovers =
+            QDir(AppPaths::DataDir())
+                .entryList({QStringLiteral("local_favorites.json.*")}, QDir::Files);
+        CHECK(leftovers.isEmpty());
+        CHECK(QDir(storePath).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+
+        // 撤销占位后落盘恢复正常：下一次写入能把完整 JSON 真正写回文件
+        CHECK(QDir().rmdir(storePath));
+        CHECK(LocalFavoriteStore::I().deleteFolder(
+                  LocalFavoriteStore::I().folders().first().id) == true);
+        CHECK(QFileInfo(storePath).isFile());
+        const QString disk = ReadAll(storePath);
+        CHECK(disk.contains(QStringLiteral("\"nextFolderId\"")));
+        CHECK(disk.contains(QStringLiteral("\"folders\":[]")));
     }
 
     ResetStore();
 
-    std::printf("\nPASS %d / FAIL %d\n", g_pass, g_fail);
+    std::printf("\nPASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

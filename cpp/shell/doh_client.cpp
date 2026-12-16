@@ -15,6 +15,8 @@
 #include <QUrlQuery>
 #include <QtEndian>
 
+#include <atomic>
+
 namespace {
 
 // Python GlobalConfig.DohUrlList / EchDomain（顺序一致，配置地址会插到最前）
@@ -28,6 +30,25 @@ const char *kEchDomain = "cloudflare-ech.com";
 constexpr int kTimeoutMs = 5000;
 constexpr int kEchRefreshSec = 15 * 60;
 constexpr int kEchRetrySec = 60;
+
+// C-01：回归门禁的进程内离线硬开关（与 proxy_config.cpp 同一约定，由 main.cpp /
+// Regression::UseIsolatedConfig 在启动期置 JM_REGRESS_OFFLINE=1）。置位后 DohClient
+// 的所有对外 I/O 入口（DoH HTTP GET/POST、系统 DNS 兜底）一律短路并计数，任何
+// 调用方都无法在本进程里触发真实解析请求。产品路径不设该变量，默认行为不变。
+bool RegressOffline()
+{
+    return qEnvironmentVariableIntValue("JM_REGRESS_OFFLINE") > 0;
+}
+
+// C-01：出站计数埋点（Regression::finish 断言 outbound == 0，见文件末尾 JmRegressNet）。
+//   g_outHttp       实际发起 DoH HTTP 请求（GET/POST，含 ECH 拉取）的次数
+//   g_outDns        实际发起系统 DNS（QHostInfo::lookupHost）兜底的次数
+//   g_outEchTrigger FetchEchConfig 真正进入拉取流程的次数（诊断用；网络计入 g_outHttp）
+//   g_blockedDoh    离线模式下被短路的 DoH/ECH 入口调用次数（证明拦截生效）
+std::atomic<int> g_outHttp{0};
+std::atomic<int> g_outDns{0};
+std::atomic<int> g_outEchTrigger{0};
+std::atomic<int> g_blockedDoh{0};
 
 quint16 Be16(const QByteArray &b, int off)
 {
@@ -65,6 +86,15 @@ void Put16(QByteArray &b, quint16 v)
 
 }  // namespace
 
+// C-01：出站计数读出函数。共享头文件 doh_client.h 不在本次整改可改范围内，由
+// qmlui/core/regression.cpp 以同一命名空间 + 签名前向声明引用。
+namespace JmRegressNet {
+int DohHttpOutbound() { return g_outHttp.load(); }
+int DohDnsOutbound() { return g_outDns.load(); }
+int DohEchTriggered() { return g_outEchTrigger.load(); }
+int DohBlockedCalls() { return g_blockedDoh.load(); }
+}  // namespace JmRegressNet
+
 DohClient &DohClient::I()
 {
     static DohClient *inst = new DohClient();
@@ -94,6 +124,17 @@ QStringList DohClient::CandidateAddresses() const
 
 void DohClient::Configure(const QString &dohAddress, bool echEnabled)
 {
+    if (RegressOffline()) {
+        // 离线回归（C-01）：配置照收，但 ECH 永远保持关闭，且绝不触发 FetchEchConfig。
+        if (address_ != dohAddress)
+            cache_.clear();
+        address_ = dohAddress;
+        echEnabled_ = false;
+        echFetching_ = false;
+        echTimer_->stop();
+        echStatus_ = QStringLiteral("ECH 已关闭（离线回归）");
+        return;
+    }
     const bool changed = address_ != dohAddress || echEnabled_ != echEnabled;
     if (address_ != dohAddress)
         cache_.clear();   // 换了 DoH 地址，旧解析结果不能复用
@@ -244,6 +285,16 @@ DohResult DohClient::ParseWire(const QByteArray &response, const QString &host)
 void DohClient::JsonQuery(const QString &host, const QString &address,
                           std::function<void(const DohResult &)> done)
 {
+    if (RegressOffline()) {
+        // 兜底：正常路径已在上层短路，这里保证连 QNAM GET 也不会发出。
+        g_blockedDoh.fetch_add(1);
+        DohResult r;
+        r.host = host;
+        r.error = QStringLiteral("offline regress");
+        if (done)
+            done(r);
+        return;
+    }
     QUrl url(address);
     QUrlQuery q(url.query());
     q.addQueryItem(QStringLiteral("name"), host);
@@ -253,6 +304,7 @@ void DohClient::JsonQuery(const QString &host, const QString &address,
     req.setRawHeader("Accept", "application/dns-json");
     req.setRawHeader("Content-Type", "application/dns-json");
     req.setTransferTimeout(kTimeoutMs);
+    g_outHttp.fetch_add(1);
     QNetworkReply *reply = nam_->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, host, done] {
         reply->deleteLater();
@@ -270,6 +322,16 @@ void DohClient::JsonQuery(const QString &host, const QString &address,
 void DohClient::WireQuery(const QString &host, quint16 qtype, int index,
                           std::function<void(const DohResult &)> done)
 {
+    if (RegressOffline()) {
+        // 兜底：FetchEchConfig / Resolve 的 wire 查询（nam_->post）不得发出。
+        g_blockedDoh.fetch_add(1);
+        DohResult r;
+        r.host = host;
+        r.error = QStringLiteral("offline regress");
+        if (done)
+            done(r);
+        return;
+    }
     const QStringList urls = CandidateAddresses();
     if (index >= urls.size()) {
         DohResult r;
@@ -283,6 +345,7 @@ void DohClient::WireQuery(const QString &host, quint16 qtype, int index,
     req.setRawHeader("Content-Type", "application/dns-message");
     req.setTransferTimeout(kTimeoutMs);
     const QByteArray query = BuildDnsQuery(host, qtype);
+    g_outHttp.fetch_add(1);
     QNetworkReply *reply = nam_->post(req, query);
     connect(reply, &QNetworkReply::finished, this, [this, reply, host, qtype, index, done] {
         reply->deleteLater();
@@ -306,7 +369,14 @@ void DohClient::WireQuery(const QString &host, quint16 qtype, int index,
 
 void DohClient::Resolve(const QString &host)
 {
-    if (host.isEmpty() || resolving_.contains(host))
+    if (host.isEmpty())
+        return;
+    if (RegressOffline()) {
+        // 离线回归（C-01）：不发起 DoH 解析，也不预热门控。
+        g_blockedDoh.fetch_add(1);
+        return;
+    }
+    if (resolving_.contains(host))
         return;
     if (!CachedIps(host).isEmpty())
         return;
@@ -329,9 +399,18 @@ void DohClient::Resolve(const QString &host)
 
 void DohClient::ResolveTry(const QString &host, int index)
 {
+    if (RegressOffline()) {
+        // 兜底：保证连最后的系统 DNS 兜底（QHostInfo::lookupHost）也不会发出。
+        g_blockedDoh.fetch_add(1);
+        resolving_.remove(host);
+        emit Log(QStringLiteral("doh blocked %1 (offline regress)").arg(host));
+        emit Resolved(host, {}, false, QStringLiteral("offline regress"));
+        return;
+    }
     const QStringList urls = CandidateAddresses();
     if (index >= urls.size()) {
         // Python：DoH 失败并不阻断请求，回落系统 DNS
+        g_outDns.fetch_add(1);
         QHostInfo::lookupHost(host, this, [this, host](const QHostInfo &info) {
             QStringList ips;
             for (const QHostAddress &a : info.addresses()) {
@@ -374,6 +453,12 @@ void DohClient::ResolveTry(const QString &host, int index)
 
 void DohClient::CheckAddress(const QString &address, const QString &testHost)
 {
+    if (RegressOffline()) {
+        // 离线回归（C-01）：页面「检查」按钮同样不允许触网。
+        g_blockedDoh.fetch_add(1);
+        emit Checked(address, false, QStringLiteral("offline regress"));
+        return;
+    }
     const QString host = testHost.isEmpty() ? QStringLiteral("www.cdnhjk.net") : testHost;
     JsonQuery(host, address, [this, address, host](const DohResult &json) {
         if (json.fromDoh) {
@@ -387,6 +472,7 @@ void DohClient::CheckAddress(const QString &address, const QString &testHost)
         req.setRawHeader("Accept", "application/dns-message");
         req.setRawHeader("Content-Type", "application/dns-message");
         req.setTransferTimeout(kTimeoutMs);
+        g_outHttp.fetch_add(1);
         QNetworkReply *reply = nam_->post(req, BuildDnsQuery(host, 1));
         connect(reply, &QNetworkReply::finished, this, [this, reply, address, host] {
             reply->deleteLater();
@@ -413,7 +499,7 @@ void DohClient::SetEchEnabled(bool on)
 
 void DohClient::ScheduleEch(int seconds)
 {
-    if (!echEnabled_)
+    if (!echEnabled_ || RegressOffline())
         return;
     echTimer_->start(seconds * 1000);
 }
@@ -422,8 +508,14 @@ void DohClient::FetchEchConfig()
 {
     if (!echEnabled_ || echFetching_)
         return;
+    if (RegressOffline()) {
+        // 离线回归（C-01）：不拉 ECH 配置，也不启动重试定时器。
+        g_blockedDoh.fetch_add(1);
+        return;
+    }
     echFetching_ = true;
     echTimer_->stop();
+    g_outEchTrigger.fetch_add(1);
     WireQuery(QString::fromLatin1(kEchDomain), 65, 0, [this](const DohResult &r) {
         echFetching_ = false;
         if (r.fromDoh && !r.echConfig.isEmpty()) {

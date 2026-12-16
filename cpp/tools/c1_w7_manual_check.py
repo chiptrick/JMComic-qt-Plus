@@ -15,6 +15,11 @@
   REVIEW       —— 需要人眼（观感/图像内容），脚本存截图并写明看什么
   UNREACHABLE  —— 该输入路径在设备上不可达（如无物理键盘），如实记录，不算通过
 
+退出码（P1-27：REVIEW/SKIP 不得静默算通过）：
+  0  全部用例 PASS；
+  1  至少一条 FAIL；
+  3  无 FAIL，但存在 REVIEW / SKIP / UNREACHABLE（未完成取证，不算通过）。
+
 用法：
   python cpp/tools/c1_w7_manual_check.py --serial emulator-5554
   python cpp/tools/c1_w7_manual_check.py --serial 10AF5K2B0D001AM --out cpp/build_logs/manual-xxx
@@ -438,6 +443,11 @@ class Checks:
         m = re.search(r"(\d+)/\d+", title or "")
         return int(m.group(1)) if m else -1
 
+    @staticmethod
+    def _total_pages(title):
+        m = re.search(r"\d+/(\d+)", title or "")
+        return int(m.group(1)) if m else -1
+
     def F5_zoom(self):
         dev = self.dev
         dev.start()
@@ -450,7 +460,8 @@ class Checks:
         for code in (81, 69, 7):  # PLUS / MINUS / 0
             dev.key(code)
             st = dev.status(dev.nodes())
-            if st.startswith("zoom"):
+            # 源码 cpp/shell/reader.cpp:1209,1281 emit "缩放 %1%" / "缩放 100%"（旧串 "zoom" 已不存在）
+            if st.startswith("缩放"):
                 reached = True
                 zoom_shots.append(st)
         if reached:
@@ -491,15 +502,21 @@ class Checks:
         right = dominant(g_a, 13, 23, 12, 40)
         whole = dominant(g_b, 1, 23, 12, 40)
 
-        log = dev.sh("logcat -d -s C1Reader:V | tail -20")[1]
-        on = "two-page on" in log
+        log = dev.sh("logcat -d -s C1Reader:V | tail -40")[1]
+        # 源码 cpp/shell/reader.cpp:1311 输出 LOGI("read-mode %d (%s)")，没有 "two-page on"；
+        # 双页模式编号：2=左右双页 / 3=右左双页 / 6=右左双页(滚轮正序)（ModeNameList）。
+        modes = [int(m) for m in re.findall(r"read-mode\s+(\d+)\s*\(", log)]
+        mode = modes[-1] if modes else -1
+        on = mode in (2, 3, 6)
+        # 恢复单页，避免双页偏好落盘影响后续 F7/S2
+        dev.tap("2-up")
         step = self._page_no(p_next) - self._page_no(p_two)
         spread_ok = is_red(left) and is_blue(right)
         single_ok = is_green(whole)
         ok = on and step == expected - self._page_no(p_two) and spread_ok and single_ok
         self.add("F6", "双页与末页退化",
-                 "2-up 并排（左红右蓝）；步进 2 页；末页单页（绿）",
-                 f"{p_before} →2-up:{p_two} →Next:{p_next}（step={step}）；"
+                 "read-mode 进入双页模式（2/3/6）；2-up 并排（左红右蓝）；步进 2 页；末页单页（绿）",
+                 f"{p_before} →2-up:{p_two} →Next:{p_next}（step={step}, read-mode={mode}）；"
                  f"左={left} 右={right} 末页={whole}",
                  "PASS" if ok else "FAIL", f"{shot_a}; {shot_b}")
 
@@ -541,19 +558,27 @@ class Checks:
         dev.start()
         dev.wait_ready()
         dev.tap("Reader")
-        dev.wait_title(r"Reader\s+\d+/\d+")
+        t0 = dev.wait_title(r"Reader\s+\d+/\d+")
+        p0 = self._page_no(t0)
+        total = self._total_pages(t0)
         pid0 = dev.pid()
         dev.logcat_clear()
+        taps_ok = 0
         for _ in range(10):
-            dev.tap("Next page", wait=0.25)
+            # P1-27：旧实现丢弃 tap() 返回值且无页码差断言 -> 按钮没找到也能过
+            if dev.tap("Next page", wait=0.25):
+                taps_ok += 1
         time.sleep(1.2)
         pid1 = dev.pid()
         log = dev.logcat()
         fatal = len(re.findall(r"FATAL EXCEPTION", log))
         title = dev.title(dev.nodes())
-        ok = bool(pid1) and pid0 == pid1 and fatal == 0
-        self.add("S2", "连续切页 10 次", "进程不重启、无 FATAL",
-                 f"pid {pid0}→{pid1}，FATAL={fatal}，末页={title}", "PASS" if ok else "FAIL",
+        p1 = self._page_no(title)
+        advanced = p0 > 0 and p1 > p0
+        ok = taps_ok == 10 and advanced and bool(pid1) and pid0 == pid1 and fatal == 0
+        self.add("S2", "连续切页 10 次", "10 次点击均命中 Next page、页码前进、进程不重启、无 FATAL",
+                 f"tap 命中 {taps_ok}/10，页 {p0}→{p1}/{total}，pid {pid0}→{pid1}，FATAL={fatal}，末页={title}",
+                 "PASS" if ok else "FAIL",
                  self.shot("S2_after10"))
 
     def S3_network_fault(self):
@@ -679,11 +704,25 @@ def main():
     checks.S2_ten_turns()
     if not args.skip_s3:
         checks.S3_network_fault()
+    else:
+        checks.add("S3", "网络异常后恢复", "断网/恢复探测",
+                   "显式 --skip-s3 跳过（未取证，不算通过）", "SKIP", "")
 
     path = write_report(out, checks.results, meta)
     print(f"\n报告：{path}")
     bad = [r for r in checks.results if r["verdict"] == "FAIL"]
-    return 1 if bad else 0
+    pending = [r for r in checks.results
+               if r["verdict"] in ("REVIEW", "SKIP", "UNREACHABLE")]
+    passed = sum(1 for r in checks.results if r["verdict"] == "PASS")
+    print(f"汇总：PASS {passed} / {len(checks.results)}，FAIL {len(bad)}，"
+          f"REVIEW/SKIP/UNREACHABLE {len(pending)}")
+    if bad:
+        return 1
+    if pending:
+        # P1-27：REVIEW / SKIP / UNREACHABLE 是"未完成取证"，不允许按 0 退出冒充通过
+        print("存在 REVIEW/SKIP/UNREACHABLE 未完成取证项，按 ENV/未验证 返回 3（不算通过）")
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

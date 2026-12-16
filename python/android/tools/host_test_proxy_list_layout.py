@@ -29,19 +29,30 @@ try:
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
-except Exception as es:                      # pragma: no cover
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
     print("SKIP: 本机没有 PySide6 ({})".format(es))
-    sys.exit(0)
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 Failures = []
+Passed = [0]
 
 
 def Check(ok, message):
     if ok:
+        Passed[0] += 1
         print("  ok   {}".format(message))
     else:
         print("  FAIL {}".format(message))
         Failures.append(message)
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 # ---------------------------------------------------------------- 数据
@@ -424,8 +435,10 @@ def main():
         print("\n{} 项不通过：".format(len(Failures)))
         for message in Failures:
             print("  - {}".format(message))
+        Summary()
         return 1
     print("\n全部通过")
+    Summary()
     return 0
 
 

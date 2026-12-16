@@ -67,6 +67,9 @@ void AppContext::RestoreSession()
 void AppContext::ApplyProxySettings()
 {
     ProxyConfig::Load();
+    // 回归离线模式（JM_REGRESS_OFFLINE=1，见 main.cpp / Regression::UseIsolatedConfig）：
+    // SyncDohClient 只把 DohClient 收敛到关闭状态（不预热、不拉 ECH），
+    // ApplyNetworkProxy 安装的工厂在离线模式下固定返回本机死端口 Socks5。
     ProxyConfig::SyncDohClient();
     // 代理类型（无 / HTTP / Socks5 / 系统）是进程级的：必须在任何请求发出前装好，
     // 而且每次改设置都要重新装一次（工厂每次请求都会重新读配置）。
@@ -83,6 +86,20 @@ void AppContext::ApplyProxySettings()
     UserState &u = UserSession::Ref();
     u.proxy = customApi ? QStringLiteral("自定义域名") : api.name;
     u.proxyImg = customImg ? QStringLiteral("自定义域名") : img.name;
+
+    // 离线回归（C-01）：接口/图床域名与节点覆盖、反代一律钉死本机死端口（与
+    // Regression::blockNetwork 同一口径）。Init 早于 main.cpp 的 blockNetwork，
+    // 这里先钉一次，消掉 Init 与 blockNetwork 之间若有早发请求触网的窗口；后续设置页 /
+    // 代理页再次 ApplyProxySettings 也不会把域名改回真实主机。页面状态（proxyName 等）
+    // 仍按配置计算，不受影响。
+    const bool offlineRegress = qEnvironmentVariableIntValue("JM_REGRESS_OFFLINE") > 0;
+    if (offlineRegress) {
+        api_->SetDomains({QStringLiteral("127.0.0.1:1")});
+        api_->SetImageDomains({QStringLiteral("127.0.0.1:1")});
+        api_->SetProxyRoute(QString(), QString());
+        api_->SetNodeOverride(QString(), false);
+        return;
+    }
 
     // 路由优先级集中在 ProxyConfig::ResolveRoute（反代 > 系统代理 > IP 覆盖 > 直连）
     const RoutePlan apiPlan =

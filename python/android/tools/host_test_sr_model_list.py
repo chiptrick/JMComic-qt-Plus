@@ -14,7 +14,7 @@
     显示文件名去后缀；探测不可信(没装引擎)时退回显示全部
   * 阅读页两段式(修改参数→保存)仍在
 
-需要本机有 PySide6；没有就 SKIP(退出码 0)。
+需要本机有 PySide6；没有就 SKIP(退出码 3)。
 用法：py -3.10 android/tools/host_test_sr_model_list.py
 """
 import os
@@ -29,19 +29,30 @@ try:
     from PySide6.QtCore import Qt  # noqa: E402
     from PySide6.QtWidgets import QApplication, QAbstractItemView, QWidget  # noqa: E402
     from PySide6.QtGui import QFontMetrics  # noqa: E402
-except Exception as es:                      # pragma: no cover - CI 的宿主没有 PySide6
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
     print("SKIP: 本机没有 PySide6 ({})".format(es))
-    sys.exit(0)
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 Failures = []
+Passed = [0]
 
 
 def Check(condition, message):
     if condition:
+        Passed[0] += 1
         print("  ok  {}".format(message))
     else:
         Failures.append(message)
         print("  FAIL {}".format(message))
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 def CellTexts(table):
@@ -474,8 +485,10 @@ def Main():
         print("FAILED {} 项:".format(len(Failures)))
         for item in Failures:
             print("  - {}".format(item))
+        Summary()
         return 1
     print("ALL PASS")
+    Summary()
     return 0
 
 

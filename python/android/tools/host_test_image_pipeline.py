@@ -36,12 +36,21 @@ except Exception:
 # Windows 主机上 setting._xdgDir 会退化成相对目录，切到临时目录里跑，避免写仓库
 os.chdir(TMP)
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
-from PySide6.QtGui import QImage  # noqa: E402
+try:
+    from PySide6.QtWidgets import QApplication  # noqa: E402
+    from PySide6.QtGui import QImage  # noqa: E402
+    from PIL import Image  # noqa: E402
+except ImportError as es:                    # 缺 PySide6/Pillow 是环境不足，不能当成通过
+    print("SKIP: 缺少依赖 ({})".format(es))
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 app = QApplication([])
 
-from PIL import Image  # noqa: E402
 from io import BytesIO  # noqa: E402
 
 from tools import platform_mobile  # noqa: E402
@@ -504,7 +513,9 @@ print()
 if FAILS:
     print("FAILED {} / {} 项: {}".format(len(FAILS), CHECKS[0], "; ".join(FAILS)))
     print("FAIL")
+    print("PASS {} / FAIL {} / SKIP 0".format(CHECKS[0] - len(FAILS), len(FAILS)))
     sys.exit(1)
 print("ALL {} IMAGE PIPELINE CHECKS PASSED".format(CHECKS[0]))
 print("PASS")
+print("PASS {} / FAIL 0 / SKIP 0".format(CHECKS[0]))
 sys.exit(0)

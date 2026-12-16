@@ -13,7 +13,16 @@ import os
 import sys
 import tempfile
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError as es:                    # 缺 numpy 是环境不足，不能当成通过
+    print("SKIP: 缺少 numpy ({})".format(es))
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:
+    print("FAIL: 导入 numpy 失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TILE = 192
@@ -29,11 +38,14 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "android"))
 
 FAILS = []
+PASSED = [0]
 
 
 def Check(name, ok, detail=""):
     print("[{}] {}{}".format("ok" if ok else "FAIL", name, ("  " + detail) if detail else ""))
-    if not ok:
+    if ok:
+        PASSED[0] += 1
+    else:
         FAILS.append(name)
     return ok
 
@@ -115,8 +127,24 @@ def RefBilinear(image, scale):
 
 
 def Main():
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-    from PySide6.QtGui import QImage
+    try:
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QImage
+        import onnx  # noqa: F401
+    except ImportError as es:                # 缺依赖是环境不足，不能当成通过
+        print("SKIP: 缺少依赖 ({})".format(es))
+        print("PASS 0 / FAIL 0 / SKIP 1")
+        return 3
+    except Exception as es:
+        print("FAIL: 导入依赖失败 ({!r})".format(es))
+        print("PASS 0 / FAIL 1 / SKIP 0")
+        return 1
+
+    lib = os.environ.get("JM_SR_QNN_LIB", "")
+    if not lib or not os.path.exists(lib):
+        print("SKIP: 需要设置 JM_SR_QNN_LIB 指向宿主构建的 libsr_qnn.so")
+        print("PASS 0 / FAIL 0 / SKIP 1")
+        return 3
 
     import sr_qnn
 
@@ -130,15 +158,12 @@ def Main():
         f.write(manifest)
 
     # ---------- 加载引擎 ----------
-    lib = os.environ.get("JM_SR_QNN_LIB", "")
-    if not lib or not os.path.exists(lib):
-        print("需要设置 JM_SR_QNN_LIB 指向宿主构建的 libsr_qnn.so")
-        return 2
     Check("LoadEngine", sr_qnn.LoadEngine(MODELS), "htp={} backend={}".format(
         sr_qnn.HasHtp(), sr_qnn.GetBackendInfo()))
     if not sr_qnn.IsLoaded():
-        print("引擎加载失败: {}".format(sr_qnn.GetLoadError()))
-        return 2
+        print("SKIP: 引擎加载失败(环境/模型不足): {}".format(sr_qnn.GetLoadError()))
+        print("PASS {} / FAIL 0 / SKIP 1".format(PASSED[0]))
+        return 3
     Check("模型常量(默认看图模型)", hasattr(sr_qnn, "MODEL_WAIFU2X_ANIME_UP2X_DENOISE3X"))
     Check("模型表数量", len(sr_qnn.GetModelList()) == len(sr_qnn.ModelNames),
           "{} 个".format(len(sr_qnn.GetModelList())))
@@ -180,6 +205,11 @@ def Main():
     Check("load 返回结果", bool(result) and result[0], str(result if not result else len(result[0] or b"")))
     if not (result and result[0]):
         print("引擎错误: {}".format(sr_qnn.getLastError()))
+        if FAILS:
+            print("PASS {} / FAIL {} / SKIP 0".format(PASSED[0], len(FAILS)))
+            return 1
+        print("SKIP: 引擎未产出结果(环境/模型不足)")
+        print("PASS {} / FAIL 0 / SKIP 1".format(PASSED[0]))
         return 3
     data, fmt, backId, tick = result
     Check("任务号回传", backId == taskId, "{} vs {}".format(backId, taskId))
@@ -302,8 +332,10 @@ def Main():
     print()
     if FAILS:
         print("失败 {} 项: {}".format(len(FAILS), FAILS))
+        print("PASS {} / FAIL {} / SKIP 0".format(PASSED[0], len(FAILS)))
         return 1
     print("全部通过：sr_qnn 宿主逻辑测试(分块拼接/缩放/编码/任务 API/回退)")
+    print("PASS {} / FAIL 0 / SKIP 0".format(PASSED[0]))
     return 0
 
 

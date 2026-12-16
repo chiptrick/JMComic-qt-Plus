@@ -461,6 +461,9 @@ bool ParsePropfind(const QByteArray &xml, const QString &baseUrl, const QString 
     bool inResType = false;
     bool committed = false;
     bool sawResponse = false;
+    bool sawStart = false;
+    QString rootName;   // 文档根元素的本地名（小写）
+    QString rootNs;     // 文档根元素的命名空间 URI
     QString href;
     QString statusText;
     QString capture;
@@ -481,6 +484,11 @@ bool ParsePropfind(const QByteArray &xml, const QString &baseUrl, const QString 
     while (!xr.atEnd()) {
         xr.readNext();
         if (xr.isStartElement()) {
+            if (!sawStart) {
+                sawStart = true;
+                rootName = xr.name().toString().toLower();
+                rootNs = xr.namespaceUri().toString();
+            }
             const QString n = xr.name().toString().toLower();
             if (n == QLatin1String("response")) {
                 inResponse = true;
@@ -594,11 +602,19 @@ bool ParsePropfind(const QByteArray &xml, const QString &baseUrl, const QString 
         }
     }
 
-    if (!sawResponse) {
-        if (xr.hasError())
-            return fail(QStringLiteral("服务器返回的目录数据无法解析"));
+    // 畸形/截断 XML（包括读到一半的 <response>）一律拒绝：半截目录不能当完整结果返回。
+    if (xr.hasError())
+        return fail(QStringLiteral("服务器返回的目录数据无法解析"));
+    if (!sawStart)
         return fail(QStringLiteral("服务器没有返回目录内容"));
-    }
+    // 根元素必须是 DAV 的 <multistatus>（兼容未声明命名空间的简化响应），
+    // 避免把其它 XML 文档里恰好同名的 response/href 当成目录项。
+    if (rootName != QLatin1String("multistatus")
+        || (!rootNs.isEmpty()
+            && rootNs.compare(QLatin1String("DAV:"), Qt::CaseInsensitive) != 0))
+        return fail(QStringLiteral("服务器返回的目录数据无法解析"));
+    if (!sawResponse)
+        return fail(QStringLiteral("服务器没有返回目录内容"));
 
     std::sort(out.begin(), out.end(), [](const NasEntry &a, const NasEntry &b) {
         if (a.isDir != b.isDir)

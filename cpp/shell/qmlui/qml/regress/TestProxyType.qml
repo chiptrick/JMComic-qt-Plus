@@ -17,11 +17,9 @@ Item {
     id: suite
 
     property var ctx: null
-    property int toastCount: 0
 
     function build(ctx) {
         suite.ctx = ctx
-        suite.toastCount = 0
 
         ctx.addStep("PXT-01 代理入参校验", function() {
             Regress.blockNetwork()
@@ -54,8 +52,7 @@ Item {
         }, 120)
 
         ctx.addStep("PXT-02 应用 HTTP 代理并落盘", function() {
-            var ok = Proxy.applyProxy(1, "127.0.0.1", 1080, "u", "p")
-            suite.toastCount = 0
+            Proxy.applyProxy(1, "127.0.0.1", 1080, "u", "p")
             Regress.blockNetwork()
         }, function() {
             Regress.check(Proxy.proxyMode === 1 && Proxy.proxyHost === "127.0.0.1"

@@ -64,6 +64,15 @@ public:
     bool Recover(QString *error);
     int generation() const { return generation_; }
 
+    // ---- DeviceLost 故障注入钩子（仅宿主单测用，正常路径不调用、默认无副作用）----
+    // 模拟 VK_ERROR_DEVICE_LOST：只置位 lost()/内部丢失计数，不真正触发驱动错误，
+    // 也不销毁已建设备（后续 Recover() 会按真实分支重建或熔断）。lostTimes 表示
+    // 累计丢失次数（<1 按 1 处理），便于分别覆盖一次重建与 >=2 次熔断两条路径。
+    static void SimulateDeviceLostForTest(int lostTimes = 1);
+    // 复位 DeviceLost 状态机（lost / 丢失次数 / broken 熔断标志），让模拟故障不
+    // 影响后续真实使用。不销毁设备、不改 generation()。
+    static void ResetDeviceLostForTest();
+
     const DeviceInfo &info() const { return info_; }
     QString summary() const;   // 一行：dev/vram/budget/limits
     int deviceIndex() const { return deviceIndex_; }

@@ -22,7 +22,7 @@ _TouchRouter，逐条验证：
   8. 已聚焦时再点编辑区：光标挪到手指处(不清空不覆盖)
   9. 禁用中的数值框：点了不聚焦
 
-需要本机有 PySide6；CI 的 python3 没有就直接 SKIP(退出码 0)。
+需要本机有 PySide6；CI 的 python3 没有就直接 SKIP(退出码 3)。
 用法：python android/tools/host_test_spin_focus.py
 """
 import os
@@ -40,21 +40,32 @@ try:
                                    QLabel, QLineEdit, QPushButton, QScrollArea,
                                    QSpinBox, QVBoxLayout, QWidget)
     from PySide6.QtTest import QTest
-except Exception as es:                      # pragma: no cover - CI 的宿主没有 PySide6
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
     print("SKIP: 本机没有 PySide6 ({})".format(es))
-    sys.exit(0)
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 import tools.mobile_ui_touch as touch  # noqa: E402
 
 Failures = []
+Passed = [0]
 
 
 def Check(condition, message):
     if condition:
+        Passed[0] += 1
         print("  ok  {}".format(message))
     else:
         Failures.append(message)
         print("  FAIL {}".format(message))
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 # ---------------------------------------------------------------------------
@@ -276,10 +287,11 @@ def TestRefocusMovesCaret(scene):
     Press(router, scene.viewport, point)
     Release(router, scene.viewport, point)
     scene.Flush()
-    scene.spin.lineEdit().deselect()
     scene.spin.lineEdit().setCursorPosition(0)
+    scene.spin.lineEdit().setSelection(0, 2)   # 先造一个已有选区
     scene.Flush()
-    # 再点右侧一点
+    Check(scene.spin.lineEdit().hasSelectedText(), "前提：已有选区")
+    # 再点右侧一点：已聚焦时只把光标挪到手指处，旧选区必须被清掉
     point2 = scene.spin.mapToGlobal(QPoint(scene.spin.width() // 2 + 20,
                                            scene.spin.height() // 2))
     Press(router, scene.viewport, point2)
@@ -288,7 +300,8 @@ def TestRefocusMovesCaret(scene):
     Check(scene.spin.lineEdit().cursorPosition() > 0,
           "光标被挪到新的手指位置(实际 {})".format(
               scene.spin.lineEdit().cursorPosition()))
-    Check(not scene.spin.lineEdit().hasSelectedText() or True, "再点不改变已有选择语义")
+    Check(not scene.spin.lineEdit().hasSelectedText(),
+          "再点清掉旧选区(不会保留选区把下一次输入整个覆盖)")
 
 
 def TestDragNoStep(scene):
@@ -356,6 +369,7 @@ def main():
     print("\n===== 结果：{} 项失败 =====".format(len(Failures)))
     for f in Failures:
         print("  FAIL {}".format(f))
+    Summary()
     sys.exit(1 if Failures else 0)
 
 

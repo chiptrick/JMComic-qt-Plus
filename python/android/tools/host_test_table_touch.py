@@ -40,21 +40,32 @@ try:
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QTableWidget,
                                    QTableWidgetItem, QVBoxLayout, QWidget)
     from PySide6.QtTest import QTest
-except Exception as es:                      # pragma: no cover - 宿主没有 PySide6
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
     print("SKIP: 本机没有 PySide6 ({})".format(es))
-    sys.exit(0)
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 import tools.mobile_ui_touch as touch  # noqa: E402
 
 Failures = []
+Passed = [0]
 
 
 def Check(condition, message):
     if condition:
+        Passed[0] += 1
         print("  ok  {}".format(message))
     else:
         print("  FAIL {}".format(message))
         Failures.append(message)
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 class Page:
@@ -259,8 +270,10 @@ def Main():
         print("\nFAIL: {} 项未通过".format(len(Failures)))
         for item in Failures:
             print("  - {}".format(item))
+        Summary()
         return 1
     print("\nOK: 全部通过")
+    Summary()
     return 0
 
 

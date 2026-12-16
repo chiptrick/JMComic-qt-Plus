@@ -32,6 +32,46 @@ QString IniPath()
     return AppPaths::ConfigFile(QStringLiteral("ui.ini"));
 }
 
+// 还原 toastr 参数里 JS 字符串字面量的转义（站点偶尔会输出 \" 等）：
+// 只处理常见转义，未知序列原样保留，避免截断或吞字符。
+QString UnescapeJsString(const QString &s)
+{
+    if (!s.contains(QLatin1Char('\\')))
+        return s;
+    QString out;
+    out.reserve(s.size());
+    for (int i = 0; i < s.size(); ++i) {
+        const QChar c = s.at(i);
+        if (c != QLatin1Char('\\') || i + 1 >= s.size()) {
+            out.append(c);
+            continue;
+        }
+        const QChar n = s.at(++i);
+        switch (n.unicode()) {
+        case '"':
+        case '\'':
+        case '\\':
+        case '/':
+            out.append(n);
+            break;
+        case 'n':
+            out.append(QLatin1Char('\n'));
+            break;
+        case 'r':
+            out.append(QLatin1Char('\r'));
+            break;
+        case 't':
+            out.append(QLatin1Char('\t'));
+            break;
+        default:
+            out.append(QLatin1Char('\\'));
+            out.append(n);
+            break;
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 JmAccount::JmAccount(QObject *parent) : QObject(parent), http_(new NodeHttp(this))
@@ -83,7 +123,7 @@ void JmAccount::SetBases(const QStringList &bases)
 QPair<bool, QString> JmAccount::ParseToastr(const QByteArray &html)
 {
     // 与 Python ParseMsg 同口径：只认 toastr['error'] / toastr['success'] 的字符串参数。
-    // 允许参数里有转义引号（\"）——站点偶尔会这么输出。
+    // 允许参数里有转义引号（\"）——站点偶尔会这么输出，解析后还原成字面字符。
     static const QRegularExpression errRe(
         QStringLiteral("toastr\\['error'\\]\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\""));
     static const QRegularExpression okRe(
@@ -93,14 +133,14 @@ QPair<bool, QString> JmAccount::ParseToastr(const QByteArray &html)
     QStringList errors;
     auto it = errRe.globalMatch(text);
     while (it.hasNext()) {
-        const QString msg = it.next().captured(1).trimmed();
+        const QString msg = UnescapeJsString(it.next().captured(1)).trimmed();
         if (!msg.isEmpty())
             errors << msg;
     }
     auto ok = okRe.globalMatch(text);
     QString success;
     if (ok.hasNext())
-        success = ok.next().captured(1).trimmed();
+        success = UnescapeJsString(ok.next().captured(1)).trimmed();
 
     const bool hasSuccess = !success.isEmpty();
     if (hasSuccess)

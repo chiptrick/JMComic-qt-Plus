@@ -98,6 +98,10 @@ void DetailVm::Wire()
 
 void DetailVm::HandleAlbumReady(bool ok, const JmAlbum &album, const QString &err)
 {
+        // 测试夹具模式：丢弃真实网络响应（含迟到的死端口失败），只接受
+        // Regression::deliverAlbumPayloadForTest 的同步注入（inTestDelivery_）。
+        if (suppressNetwork_ && !inTestDelivery_)
+            return;
         // 快速切作品时，旧请求的错误/成功都可能晚到；album.id 由内核回填，
         // 不匹配当前目标就整条丢弃。
         if (album.id != albumId_)
@@ -204,21 +208,8 @@ void DetailVm::simulateAlbumChaptersForTest(const QString &albumId, const QStrin
     HandleAlbumReady(true, album, QString());
 }
 
-void DetailVm::simulateAlbumExtrasForTest(int likes, int views, int commentTotal, int price,
-                                         bool purchased)
+void DetailVm::ResetForOpen(const QString &albumId)
 {
-    likes_ = likes;
-    views_ = views;
-    commentTotal_ = commentTotal;
-    price_ = price;
-    purchased_ = purchased;
-    emit changed();
-}
-
-void DetailVm::open(const QString &albumId)
-{
-    if (albumId.isEmpty())
-        return;
     albumId_ = albumId;
     title_.clear();
     author_.clear();
@@ -232,6 +223,10 @@ void DetailVm::open(const QString &albumId)
     commentTotal_ = 0;
     price_ = 0;
     purchased_ = false;
+    // 换作品必须把点赞态与所属本子 ID 一起清掉：否则旧作品的「已赞」与
+    // seriesId 会残留到新作品加载完成之前（页面会显示错误的点赞态）。
+    liked_ = false;
+    seriesId_.clear();
     works_.clear();
     actors_.clear();
     hidden_ = false;
@@ -240,7 +235,22 @@ void DetailVm::open(const QString &albumId)
     loading_ = true;
     emit changed();
     emit stateChanged();
+}
+
+void DetailVm::open(const QString &albumId)
+{
+    if (albumId.isEmpty())
+        return;
+    ResetForOpen(albumId);
+    ++openRequests_;
     AppContext::I().api()->FetchAlbum(albumId);
+}
+
+void DetailVm::openForFixtureTest(const QString &albumId)
+{
+    if (albumId.isEmpty())
+        return;
+    ResetForOpen(albumId);
 }
 
 void DetailVm::reveal()
@@ -257,6 +267,7 @@ void DetailVm::buy()
         return;
     buying_ = true;
     emit stateChanged();
+    ++buyRequests_;
     AppContext::I().api()->BuyAlbum(albumId_);
 }
 

@@ -28,6 +28,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -185,13 +186,35 @@ bool ParseManifest(const QByteArray &json, QString *baseUrl, QVector<SrPlugin::P
         return false;
     }
     out->clear();
+    QSet<QString> seenFiles;
+    QSet<QString> seenNames;
     for (const QJsonValue &v : models) {
         const QJsonObject o = v.toObject();
         SrPlugin::Package p;
         p.file = o.value(QStringLiteral("file")).toString();
         if (!IsSafePlainFileName(p.file))
             continue;
+        // 文件名是下载/安装/卸载的唯一键：重复条目会导致同名文件互相覆盖、
+        // Catalog 出现歧义，整份清单按无效处理（与 SelfTest 的重复检查一致）。
+        const QString fileKey = p.file.toLower();
+        if (seenFiles.contains(fileKey)) {
+            if (err)
+                *err = QStringLiteral("清单里有重复的模型文件名：%1").arg(p.file);
+            out->clear();
+            return false;
+        }
+        seenFiles.insert(fileKey);
         p.name = DisplayNameFor(p.file, o.value(QStringLiteral("name")).toString());
+        const QString nameKey = p.name.trimmed().toLower();
+        if (!nameKey.isEmpty()) {
+            if (seenNames.contains(nameKey)) {
+                if (err)
+                    *err = QStringLiteral("清单里有重复的模型名：%1").arg(p.name);
+                out->clear();
+                return false;
+            }
+            seenNames.insert(nameKey);
+        }
         p.arch = o.value(QStringLiteral("arch")).toString();
         if (p.arch.isEmpty())
             p.arch = ArchFromFile(p.file);

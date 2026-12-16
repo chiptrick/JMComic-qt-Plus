@@ -22,7 +22,8 @@
 namespace JmCrypto {
 
 // JM 移动端常量（2.7.15）。APP_VERSION 会被 /setting 返回的 jm3_version 覆盖
-// （QML 页面层启动时调用一次 JmApi::FetchSetting()，见 qmlui/main.cpp）。
+// （启动预热由 AppVm::startupWarmup() 调用一次 JmApi::FetchSetting()，见
+// qmlui/core/vm_app.cpp；Main.qml 用 Qt.callLater(App.startupWarmup) 排到首屏请求之后）。
 constexpr const char *kTokenSecret = "185Hcomic3PAPP7R";       // 普通接口
 constexpr const char *kTokenSecretView = "18comicAPPContent";   // /chapter_view_template 专用
 // /login 专用：Python 的 LoginReq2 走 GetHeader()，token 是 md5(ts + "18comicAPP")，

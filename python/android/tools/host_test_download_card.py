@@ -27,21 +27,32 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import Qt, QPoint  # noqa: E402
     from PySide6.QtWidgets import QApplication  # noqa: E402
-except Exception as es:                      # pragma: no cover
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
     print("SKIP: 本机没有 PySide6 ({})".format(es))
-    sys.exit(0)
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 import images_rc  # noqa: E402,F401
 
 Failures = []
+Passed = [0]
 
 
 def Check(condition, message):
     if condition:
+        Passed[0] += 1
         print("  ok  {}".format(message))
     else:
         Failures.append(message)
         print("  FAIL {}".format(message))
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 def MakeItem(bookId, title, dl, eps, speed, status, cv, cvEps, tick, cvStatus):
@@ -301,8 +312,10 @@ def Main():
         print("\n{} 项未通过:".format(len(Failures)))
         for f in Failures:
             print("  - " + f)
+        Summary()
         return 1
     print("\n全部通过")
+    Summary()
     return 0
 
 

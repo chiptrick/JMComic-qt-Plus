@@ -1,8 +1,12 @@
-// 回归探针：真实 ComicGrid 的「计算列数 vs 实际排布」检查。
+// 回归探针：真实 ComicGrid 的布局不变量检查（不复制产品列数公式 / 断点阈值）。
 //
 // 背景：GridView.cellWidth 含每格右侧的 spacing，最后一格也占 spacing。
 // 如果列数计算把最后一格的 spacing 也算成可用宽度，GridView 会少排一列，
 // 右侧空出整整一列。旧的 boundsViolations 只查溢出，抓不到这种「没铺满」。
+//
+// E-05：断言只检查「声明与实际排布一致」的不变量——product 的 narrow 阈值（600dp）
+// 与列数公式可以自由调整；这里只验证声明列数 == GridView 实际容量 == 首行
+// delegate 数、delegate 等宽无重叠、行内铺满且右侧余量小于一整格、无横向溢出。
 //
 // 探针放在窗口外并用 opacity: 0 隐藏，但保持 visible: true，让真实 GridView
 // 正常创建 delegate、完成布局；断言读取的是 delegate 的实际 x/y/宽度。
@@ -80,10 +84,28 @@ Item {
 
         var right = 0
         var xs = []
+        var widths = []
+        var minW = Number.MAX_VALUE
+        var maxW = 0
         for (var j = 0; j < first.length; ++j) {
             xs.push(Math.round(first[j].x))
+            widths.push(Math.round(first[j].width))
+            minW = Math.min(minW, first[j].width)
+            maxW = Math.max(maxW, first[j].width)
             right = Math.max(right, first[j].x + first[j].width)
         }
+        // 重叠检查：首行按 x 排序后，后一项起点必须不小于前一项终点。
+        var overlaps = 0
+        var minGap = Number.MAX_VALUE
+        for (var m2 = 1; m2 < first.length; ++m2) {
+            var diff = first[m2].x - (first[m2 - 1].x + first[m2 - 1].width)
+            if (diff < -0.5)
+                overlaps += 1
+            minGap = Math.min(minGap, diff)
+        }
+        var widthsOk = first.length > 0
+            && (maxW - minW) <= 1.0
+            && Math.abs(first[0].width - grid.cellWidth) <= 1.0
 
         return {
             ok: true,
@@ -97,6 +119,12 @@ Item {
             firstRow: first.length,
             rightEdge: right,
             firstXs: xs.join(","),
+            widths: widths.join(","),
+            minDelegateWidth: minW,
+            maxDelegateWidth: maxW,
+            widthsOk: widthsOk,
+            overlaps: overlaps,
+            minGap: minGap === Number.MAX_VALUE ? 0 : minGap,
             contentChildren: kids.length,
             viewCount: view.count,
             minY: minY

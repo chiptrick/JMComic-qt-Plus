@@ -244,6 +244,9 @@ public:
     // 队列是否已排空（没有任何在途或排队的请求）。只读状态，不改变行为；
     // 回归门禁用它判断"可以发下一条请求了"，避免靠猜等待时长。
     bool Idle() const;
+    // 回归/单测观测：自上次调用以来通过 Enqueue 入队的请求路径序列（只记录带
+    // tracePath 标签的入口：启动预热 / 首屏 / 搜索）。只读观测，不改变网络行为。
+    QStringList TakeRequestQueueTrace();
     // 收藏列表：GET /favorite?page&o=mr&folder_id=<fid>&lang
     // folder_id 缺省 "0"（Python GetFavoritesReq2 的默认值，=「全部」），
     // 旧调用方 FavoriteFolder(1) / FavoriteFolder(0) 语义不变。
@@ -275,6 +278,12 @@ public:
     void FavoriteFolderRename(const QString &folderId, const QString &name);
     // 回归/单测：把 /favorite 解密后的明文里的 folder_list 解析出来（不发网络请求）
     static QVector<JmFavoriteFolder> ParseFavoriteFoldersPayload(const QByteArray &plain);
+    // 回归/单测：把一条原始 /favorite 响应（HTTP 状态码 + 正文；正文是服务端
+    // 信封原文，code=200 的 data 用对应 ts 加密）直接送进真实 Unwrap → 解析 →
+    // FavoriteReady / FavoriteFolderListReady 信号链路（不发任何网络请求）。
+    // 成功/失败/401 都走与线上完全相同的处理入口（FavoriteFolder 的回调体）。
+    void DeliverFavoriteResponseForTest(int httpStatus, const QByteArray &body,
+                                        const QString &ts);
 
     // ---- 云端记录 / 我的评论（与 Python GetHistoryReq2 / GetMyCommentReq2 对齐）----
     // GET /watch_list?page=N        账号的跨设备观看记录，匿名访问返回 code=401
@@ -435,11 +444,15 @@ private:
     // 否则解出来是乱码（这个坑在 Python 版里表现为"偶发解密失败"）。
     using Handler = std::function<void(const NetResult &, const QString &ts)>;
 
-    void Enqueue(const Job &job);
+    void Enqueue(const Job &job, const QString &tracePath = QString());
     // 登录/收藏这类"用户正在等"的请求插队：首页拉取可能正占着单通道，
     // 不插队的话点登录后要等前面 20~40s 的请求跑完（真机实测）。
-    void EnqueueFront(const Job &job);
+    void EnqueueFront(const Job &job, const QString &tracePath = QString());
     void Pump();
+    // /favorite 响应处理（真实 Unwrap + 解析 + 信号发射）。FavoriteFolder 的网络
+    // 回调与 DeliverFavoriteResponseForTest 共用这一份实现。
+    void HandleFavoriteFolderResponse(int page, const QString &fid, const NetResult &r,
+                                      const QString &ts);
     // POST /favorite_folder 的公共实现：type 之外的业务字段由 form 给出。
     void FavoriteFolderOp(const QString &type, const QVector<QPair<QString, QString>> &form,
                           int retries = 1);
@@ -468,6 +481,7 @@ private:
     QVector<Job> jobs_;
     bool pumping_ = false;
     Handler handler_;
+    QStringList queuedPathTrace_;   // 回归观测：入队请求路径（见 TakeRequestQueueTrace）
     QString appVersion_ = QString::fromLatin1(JmCrypto::kAppVersion);
     QString userName_;
     QByteArray avs_;

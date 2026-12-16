@@ -119,6 +119,9 @@ public:
     Q_INVOKABLE bool renameFolder(const QString &folderId, const QString &name);
     // folderId 传空串 = 移回「全部」（与 Python FavoriteFoldView 的语义一致）
     Q_INVOKABLE bool moveToFolder(const QString &albumId, const QString &folderId);
+    // 最小观测：通过防连点守卫、真正发起收藏夹写操作的次数（只读）。
+    Q_INVOKABLE int folderOpRequestCountForTest() const { return folderOpRequests_; }
+    Q_INVOKABLE void resetFolderOpRequestCountForTest() { folderOpRequests_ = 0; }
 
 signals:
     void historyChanged();
@@ -155,6 +158,7 @@ private:
     QVariantList folders_;
     QString folderId_ = QStringLiteral("0");
     bool folderBusy_ = false;
+    int folderOpRequests_ = 0;
     // 本次在飞的收藏夹写操作类型（add/del/move），用于结果回来时挑文案
     QString pendingOp_;
 };

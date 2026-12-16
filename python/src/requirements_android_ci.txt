@@ -18,7 +18,10 @@
 #   * curl_cffi 保留：Android 上由 android/shims 垫片提供，宿主上装真实包来覆盖导入路径。
 PySide6-Essentials==6.12.0
 pillow
-pycryptodome
+# 与 APK 的 p4a recipe 实际版本对齐（buildozer 日志：pycryptodome v3.23.0）。
+# 必须钉版本：4.7+ 新增预编译 cffi 声明后，-OO 下不再回落 ctypes，
+# host_test_crypto_android.py 的 -OO→ctypes 机制断言会失效（P1-29/H-06）。
+pycryptodome==3.23.0
 curl_cffi>=0.13.0,<=0.16.1
 jmcomic==2.7.7
 lxml

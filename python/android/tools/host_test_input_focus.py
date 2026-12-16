@@ -26,7 +26,7 @@
   8. 鼠标点按行为不变(仍然能聚焦/落光标)
   9. 点非输入区域不会把焦点抢到输入框上
 
-需要本机有 PySide6；CI 里的 python3 没有就直接 SKIP(退出码 0)。
+需要本机有 PySide6；CI 里的 python3 没有就直接 SKIP(退出码 3)。
 用法：python android/tools/host_test_input_focus.py
 """
 import os
@@ -44,21 +44,32 @@ try:
                                    QPlainTextEdit, QPushButton, QScrollArea,
                                    QSpinBox, QVBoxLayout, QWidget)
     from PySide6.QtTest import QTest
-except Exception as es:                      # pragma: no cover - CI 的宿主没有 PySide6
+except ImportError as es:                    # 缺 PySide6 是环境不足，不能当成通过
     print("SKIP: 本机没有 PySide6 ({})".format(es))
-    sys.exit(0)
+    print("PASS 0 / FAIL 0 / SKIP 1")
+    sys.exit(3)
+except Exception as es:                      # 其他导入错误是真问题，不能静默放过
+    print("FAIL: 导入依赖失败 ({!r})".format(es))
+    print("PASS 0 / FAIL 1 / SKIP 0")
+    sys.exit(1)
 
 import tools.mobile_ui_touch as touch  # noqa: E402
 
 Failures = []
+Passed = [0]
 
 
 def Check(condition, message):
     if condition:
+        Passed[0] += 1
         print("  ok  {}".format(message))
     else:
         Failures.append(message)
         print("  FAIL {}".format(message))
+
+
+def Summary():
+    print("PASS {} / FAIL {} / SKIP 0".format(Passed[0], len(Failures)))
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +339,10 @@ def main():
         print("FAIL: {} 项没通过".format(len(Failures)))
         for item in Failures:
             print("  - {}".format(item))
+        Summary()
         return 1
     print("OK: 全部通过")
+    Summary()
     return 0
 
 

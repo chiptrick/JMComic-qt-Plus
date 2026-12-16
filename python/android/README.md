@@ -1087,14 +1087,18 @@ SurfaceView 重分配（非本代码可修）。真机未覆盖的两项：TipLi
 SRMD 加入前的硬编码。恢复断言后又暴露一个真 bug：`FullModelName` 对 SRMD 系列拼成
 `MODEL_SRMD_SRMD_UP2X`（`models.txt` 里的键是 `MODEL_SRMD_UP2X`），选中即匹配不到模型。
 
-**回归**：`android/tools/host_test_home_grid.py`（offscreen，不联网）
+**回归**：`android/tools/smoke_test_android.py` §③.5–③.8（offscreen，不联网）
 
 ```bash
-py -3.14 android/tools/host_test_home_grid.py
+QT_QPA_PLATFORM=offscreen python android/tools/smoke_test_android.py
 ```
 
-三条时序（隐藏先填 / 切页后填 / 一直可见）× 8 个宽度（320~480）全部断言"一行 2 个"。
-反证：把 `GridCellGap` 改回 0，同一套用例在**所有**宽度下变成"一行 1 个"，与真机现象一致。
+覆盖首屏冻结封面宽后的自动收敛（③.5）、隐藏分区视口测量与切页重排/标签条滑动（③.6）、
+分区列表与 QScroller 重制后的手指滑动（③.7–③.8）；反证：把 `GridCellGap` 改回 0，
+同一套断言在**所有**宽度下变成"一行 1 个"，与真机现象一致。
+原 `host_test_home_grid.py` 与 smoke ③.5–③.7 覆盖重叠，已按 B-09 删除；
+`python/android/tools` 现有 28 个 `host_test_*.py` + 统一矩阵 runner `run_host_tests.py`
+（`python android/tools/run_host_tests.py`，按 PASS/FAIL/SKIP 汇总退出码）。
 
 ---
 

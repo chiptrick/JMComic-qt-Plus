@@ -1,6 +1,7 @@
 #include "vk_api.h"
 
 #include <QLibrary>
+#include <QRecursiveMutex>
 #include <QVector>
 
 #include <cstring>
@@ -10,6 +11,14 @@ namespace vk {
 namespace {
 
 Api g_api;
+
+// g_api 同时被主线程（页面 GPU 枚举）与 QtConcurrent 工作线程（测速硬件清单）调用；
+// instance 级函数指针的解析/重置/枚举必须串行化，否则并发调用会互相改写悬空指针。
+QRecursiveMutex &ApiMutex()
+{
+    static QRecursiveMutex m;
+    return m;
+}
 
 #ifdef Q_OS_ANDROID
 const char *kLoaderName = "libvulkan.so";
@@ -84,6 +93,7 @@ QString ResultText(VkResult r)
 
 bool Load()
 {
+    QMutexLocker<QRecursiveMutex> lock(&ApiMutex());
     Api &a = g_api;
     if (a.loaded)
         return true;
@@ -124,6 +134,7 @@ bool Load()
 
 bool ResolveInstance(VkInstance inst)
 {
+    QMutexLocker<QRecursiveMutex> lock(&ApiMutex());
     Api &a = g_api;
     if (!a.loaded || inst == VK_NULL_HANDLE) {
         a.error = QStringLiteral("ResolveInstance 需要已加载的 loader 与有效 instance");
@@ -161,6 +172,7 @@ bool ResolveInstance(VkInstance inst)
 
 void ResetInstanceEntries()
 {
+    QMutexLocker<QRecursiveMutex> lock(&ApiMutex());
     Api &a = g_api;
     a.DestroyInstance = nullptr;
     a.GetDeviceProcAddr = nullptr;
@@ -176,9 +188,19 @@ void ResetInstanceEntries()
 
 bool EnumerateDevices(QList<DeviceInfo> *out, QString *error)
 {
+    // 并发安全：本函数只使用局部解析出的函数指针（临时 instance），绝不写全局
+    // g_api 的 instance 级入口——主线程打开 SR 页与测速工作线程会同时枚举设备，
+    // 旧实现用 ResolveInstance/ResetInstanceEntries 并发改写 g_api 会偶发访问违例。
+    QMutexLocker<QRecursiveMutex> lock(&ApiMutex());
     if (!Load()) {
         if (error)
             *error = g_api.error;
+        return false;
+    }
+    const PFN_vkGetInstanceProcAddr gipa = g_api.GetInstanceProcAddr;
+    if (!gipa) {
+        if (error)
+            *error = QStringLiteral("Vulkan loader 缺少 vkGetInstanceProcAddr");
         return false;
     }
     VkApplicationInfo app{};
@@ -195,20 +217,30 @@ bool EnumerateDevices(QList<DeviceInfo> *out, QString *error)
             *error = QStringLiteral("vkCreateInstance 失败：%1").arg(ResultText(r));
         return false;
     }
-    if (!ResolveInstance(inst)) {
+    auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(gipa(inst, "vkDestroyInstance"));
+    auto enumPhys = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+        gipa(inst, "vkEnumeratePhysicalDevices"));
+    auto getProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        gipa(inst, "vkGetPhysicalDeviceProperties"));
+    auto getMem = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+        gipa(inst, "vkGetPhysicalDeviceMemoryProperties"));
+    if (!enumPhys || !getProps || !getMem) {
+        if (destroy)
+            destroy(inst, nullptr);
         if (error)
-            *error = g_api.error;
+            *error = QStringLiteral("instance 级入口缺失：vkEnumeratePhysicalDevices/"
+                                    "vkGetPhysicalDeviceProperties/vkGetPhysicalDeviceMemoryProperties");
         return false;
     }
     quint32 count = 0;
-    g_api.EnumeratePhysicalDevices(inst, &count, nullptr);
+    enumPhys(inst, &count, nullptr);
     QVector<VkPhysicalDevice> devs(static_cast<int>(count));
     if (count > 0)
-        g_api.EnumeratePhysicalDevices(inst, &count, devs.data());
+        enumPhys(inst, &count, devs.data());
 
     for (quint32 i = 0; i < count; ++i) {
         VkPhysicalDeviceProperties p{};
-        g_api.GetPhysicalDeviceProperties(devs[int(i)], &p);
+        getProps(devs[int(i)], &p);
         DeviceInfo info;
         info.name = QString::fromUtf8(p.deviceName);
         info.vendorId = p.vendorID;
@@ -224,7 +256,7 @@ bool EnumerateDevices(QList<DeviceInfo> *out, QString *error)
         info.maxComputeSharedMemory = p.limits.maxComputeSharedMemorySize;
 
         VkPhysicalDeviceMemoryProperties mp{};
-        g_api.GetPhysicalDeviceMemoryProperties(devs[int(i)], &mp);
+        getMem(devs[int(i)], &mp);
         for (quint32 h = 0; h < mp.memoryHeapCount; ++h) {
             if (mp.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
                 info.vramBytes = qMax(info.vramBytes, quint64(mp.memoryHeaps[h].size));
@@ -232,12 +264,8 @@ bool EnumerateDevices(QList<DeviceInfo> *out, QString *error)
         if (out)
             out->append(info);
     }
-    // 用 instance 层销毁：此处只需枚举，立即销毁（DestroyInstance 可能未解析）
-    if (g_api.DestroyInstance)
-        g_api.DestroyInstance(inst, nullptr);
-    // 临时 instance 已销毁：instance 级入口指针随之悬空，必须清掉，
-    // 否则之后真正建设备时会复用这批死指针（表现为"枚举过设备后 Vulkan 就初始化失败"）。
-    ResetInstanceEntries();
+    if (destroy)
+        destroy(inst, nullptr);
     if (count == 0) {
         if (error)
             *error = QStringLiteral("没有可用 Vulkan 物理设备（驱动/显卡不支持）");

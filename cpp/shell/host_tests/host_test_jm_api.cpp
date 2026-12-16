@@ -2,29 +2,51 @@
 //   token/tokenparam 生成 -> HTTPS -> 响应 envelope -> AES 解密 -> JSON 字段解析
 // 全链路。失败即说明"网络收编"还没通，不依赖模拟器/真机。
 //
-// 用法：host_test_jm_api [keyword]
-//       host_test_jm_api --parse-login     # 离线：/login 明文字段映射（不联网）
-//       host_test_jm_api --parse-album     # 离线：/album、/chapter 明文 -> 界面模型（不联网）
-//       host_test_jm_api --parse-favorites # 离线：/favorite 的 folder_list 解析（不联网）
-//       host_test_jm_api --parse-items     # 离线：/watch_list 等 {list,total} 作品列表解析（不联网）
-//       host_test_jm_api --parse-comments  # 离线：/forum 的 {list,total} 评论解析（不联网）
-// 退出码 0 = 拿到 >=1 条搜索结果且字段可读 / 解析断言全过。
+// 用法：
+//   host_test_jm_api --parse-login      # 离线：/login 明文字段映射（不联网）
+//   host_test_jm_api --parse-album      # 离线：/album、/chapter 明文 -> 界面模型（不联网）
+//   host_test_jm_api --parse-favorites  # 离线：/favorite 的 folder_list 解析（不联网）
+//   host_test_jm_api --parse-items      # 离线：/watch_list 等 {list,total} 作品列表解析（不联网）
+//   host_test_jm_api --parse-comments   # 离线：/forum 的 {list,total} 评论解析（不联网）
+//   host_test_jm_api --parse-all        # 离线：依次跑上面 5 组解析（不联网，runner 的单入口）
+//   host_test_jm_api --live [keyword]   # 真网：做一次真实搜索（必须显式 --live；默认 keyword=test）
+//
+// 无参数 / 未知参数：打印用法并直接非 0 退出，绝不发任何真网请求。
+// 退出码：0 = 通过；1 = 断言失败 / 隔离自检失败；2 = 用法错误（不触网）。
+// 离线模式每组都输出 `[offline]` 标记与 `PASS n / FAIL m / SKIP 0` 汇总，供 run_host_tests.sh 断言。
+// 配置隔离（C-05）：启动最开始就开 Qt test mode，并把 JM_UI_CONFIG / JM_DATA_DIR 指到
+// QDir::tempPath() 下的唯一临时目录；断言不读写默认位置的 ui.ini / session.ini。
 #include "jm_api.h"
 #include "net_client.h"
+#include "app_paths.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <cstdio>
 
 namespace {
 
-// 返回 0=通过 / 1=失败，调用方直接累加即可。
+int g_pass = 0;
+int g_fail = 0;
+
+// 返回 0=通过 / 1=失败，调用方直接累加即可；同时累计全局 PASS / FAIL 计数。
 int CheckInt(const char *what, int got, int want)
 {
     const bool ok = got == want;
     std::printf("%s %s: got=%d want=%d\n", ok ? "[ok]  " : "[FAIL]", what, got, want);
-    return ok ? 0 : 1;
+    if (ok) {
+        ++g_pass;
+        return 0;
+    }
+    ++g_fail;
+    return 1;
 }
 
 int CheckStr(const char *what, const QString &got, const QString &want)
@@ -32,7 +54,12 @@ int CheckStr(const char *what, const QString &got, const QString &want)
     const bool ok = got == want;
     std::printf("%s %s: got=[%s] want=[%s]\n", ok ? "[ok]  " : "[FAIL]", what,
                 qPrintable(got), qPrintable(want));
-    return ok ? 0 : 1;
+    if (ok) {
+        ++g_pass;
+        return 0;
+    }
+    ++g_fail;
+    return 1;
 }
 
 int CheckBool(const char *what, bool got, bool want)
@@ -40,7 +67,24 @@ int CheckBool(const char *what, bool got, bool want)
     const bool ok = got == want;
     std::printf("%s %s: got=%s want=%s\n", ok ? "[ok]  " : "[FAIL]", what,
                 got ? "true" : "false", want ? "true" : "false");
-    return ok ? 0 : 1;
+    if (ok) {
+        ++g_pass;
+        return 0;
+    }
+    ++g_fail;
+    return 1;
+}
+
+// 纯布尔断言（不带 got/want 数值），同样累计 PASS / FAIL。
+int CheckThat(bool ok, const char *what)
+{
+    std::printf("%s %s\n", ok ? "[ok]  " : "[FAIL]", what);
+    if (ok) {
+        ++g_pass;
+        return 0;
+    }
+    ++g_fail;
+    return 1;
 }
 
 // 登录响应（解密后的 data 段）→ JmUserInfo 的字段映射。
@@ -66,8 +110,7 @@ int RunParseLoginTest()
         fails += CheckInt("hasProfile", int(u.hasProfile), 1);
         const bool nameOk = u.name == QStringLiteral("misaka18240")
                             && u.levelName == QStringLiteral("Lv.3");
-        std::printf("%s name/level_name\n", nameOk ? "[ok]  " : "[FAIL]");
-        fails += nameOk ? 0 : 1;
+        fails += CheckThat(nameOk, "name/level_name");
     }
     {
         // 不同账号类型的数字是字符串：不能解成 0
@@ -86,8 +129,7 @@ int RunParseLoginTest()
         const JmUserInfo u = JmApi::ParseLoginPayload(R"({"s":"only-token"})");
         fails += CheckInt("minimal hasProfile", int(u.hasProfile), 0);
     }
-    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
-    return fails == 0 ? 0 : 5;
+    return fails == 0 ? 0 : 1;
 }
 
 // 详情/章节的离线解析断言：钉住"单章节作品兜底"与"页图按真实文件名拼"。
@@ -111,8 +153,7 @@ int RunParseAlbumTest()
         const bool idOk = !a.chapters.isEmpty()
                           && a.chapters.first().id == QStringLiteral("1471982")
                           && a.chapters.first().name.isEmpty();
-        std::printf("%s single chapter id == album id\n", idOk ? "[ok]  " : "[FAIL]");
-        fails += idOk ? 0 : 1;
+        fails += CheckThat(idOk, "single chapter id == album id");
     }
     {
         // 多章节：series 原样映射，顺序与 sort 都不改写
@@ -126,8 +167,7 @@ int RunParseAlbumTest()
                              && a.chapters.at(0).id == QStringLiteral("313833")
                              && a.chapters.at(1).id == QStringLiteral("900001")
                              && a.chapters.at(1).name == QStringLiteral("2");
-        std::printf("%s multi chapters order/id\n", orderOk ? "[ok]  " : "[FAIL]");
-        fails += orderOk ? 0 : 1;
+        fails += CheckThat(orderOk, "multi chapters order/id");
     }
     {
         // 响应缺 id：用请求参数回填，保证详情页的"切作品"判定与单章兜底仍然成立
@@ -135,8 +175,7 @@ int RunParseAlbumTest()
                                                   QStringLiteral("555"), QStringLiteral("cdn.example"));
         const bool ok = a.id == QStringLiteral("555") && a.chapters.size() == 1
                         && a.chapters.first().id == QStringLiteral("555");
-        std::printf("%s album id fallback\n", ok ? "[ok]  " : "[FAIL]");
-        fails += ok ? 0 : 1;
+        fails += CheckThat(ok, "album id fallback");
     }
     {
         // 页图：编号有洞时按真实文件名拼，不做 00001..N 的假设
@@ -151,8 +190,7 @@ int RunParseAlbumTest()
         const bool urlOk = c.images.size() == 3
                            && c.images.at(0).endsWith(QStringLiteral("/media/photos/313833/00001.webp"))
                            && c.images.at(2).endsWith(QStringLiteral("/media/photos/313833/00028.webp"));
-        std::printf("%s chapter urls use real filenames\n", urlOk ? "[ok]  " : "[FAIL]");
-        fails += urlOk ? 0 : 1;
+        fails += CheckThat(urlOk, "chapter urls use real filenames");
         fails += CheckInt("chapter siblings", int(c.siblings.size()), 1);
     }
     {
@@ -163,19 +201,16 @@ int RunParseAlbumTest()
             QStringLiteral("7"), QStringLiteral("cdn.example"));
         const bool ok = c.images.size() == 1
                         && c.images.first().endsWith(QStringLiteral("/media/photos/7/00001.jpg"));
-        std::printf("%s chapter object images\n", ok ? "[ok]  " : "[FAIL]");
-        fails += ok ? 0 : 1;
+        fails += CheckThat(ok, "chapter object images");
     }
     {
         // 缺 id 的章节响应：用请求参数回填，PageLoader 的迟到判定才有依据
         const JmChapterDetail c = JmApi::ParseChapterPayload(
             R"({"images":[],"series":[]})", QStringLiteral("42"), QStringLiteral("cdn.example"));
         const bool ok = c.id == QStringLiteral("42") && c.images.isEmpty();
-        std::printf("%s chapter id fallback\n", ok ? "[ok]  " : "[FAIL]");
-        fails += ok ? 0 : 1;
+        fails += CheckThat(ok, "chapter id fallback");
     }
-    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
-    return fails == 0 ? 0 : 6;
+    return fails == 0 ? 0 : 1;
 }
 
 // 收藏夹：/favorite 解密明文里的 folder_list（Python ToolUtil.ParseFavoritesReq2）。
@@ -212,7 +247,6 @@ int RunParseFavoritesTest()
         fails += CheckInt("invalid json", int(JmApi::ParseFavoriteFoldersPayload("{not json").size()), 0);
         fails += CheckInt("non-object json", int(JmApi::ParseFavoriteFoldersPayload("[1,2]").size()), 0);
     }
-    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
     return fails == 0 ? 0 : 1;
 }
 
@@ -286,7 +320,6 @@ int RunParseItemsTest()
         fails += CheckBool("401 payload ok", ok, false);
         fails += CheckInt("401 payload count", int(items.size()), 0);
     }
-    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
     return fails == 0 ? 0 : 1;
 }
 
@@ -373,41 +406,88 @@ int RunParseCommentsTest()
         fails += CheckBool("401 payload ok", ok, false);
         fails += CheckInt("401 payload count", int(items.size()), 0);
     }
-    std::printf(fails == 0 ? "\nALL PASS\n" : "\nFAILED (%d)\n", fails);
     return fails == 0 ? 0 : 1;
 }
 
-}  // namespace
+// ---------------------------------------------------------------- 离线/真网调度
 
-int main(int argc, char **argv)
+struct OfflineGroup {
+    const char *flag;
+    const char *title;
+    int (*run)();
+};
+
+// 离线解析 5 组共用一张表：--parse-* 单跑与 --parse-all 单入口不会各列一份而漂移。
+const OfflineGroup kOfflineGroups[] = {
+    {"--parse-login", "/login 明文字段映射", RunParseLoginTest},
+    {"--parse-album", "/album、/chapter 明文 -> 界面模型", RunParseAlbumTest},
+    {"--parse-favorites", "/favorite 的 folder_list 解析", RunParseFavoritesTest},
+    {"--parse-items", "/watch_list 等 {list,total} 作品列表解析", RunParseItemsTest},
+    {"--parse-comments", "/forum 的 {list,total} 评论解析", RunParseCommentsTest},
+};
+
+// 跑一组离线解析：打印 `[offline]` 标记与该组 `PASS n / FAIL m / SKIP 0` 汇总，
+// 返回该组失败数（0 = 全过）。
+int RunOfflineGroup(const OfflineGroup &g)
 {
-    QCoreApplication app(argc, argv);
+    std::printf("\n== [offline] %s：%s（不联网）==\n", g.flag, g.title);
+    const int passBefore = g_pass;
+    const int failBefore = g_fail;
+    g.run();
+    const int pass = g_pass - passBefore;
+    const int fail = g_fail - failBefore;
+    std::printf("\n[offline] %s\n", g.flag);
+    std::printf("PASS %d / FAIL %d / SKIP 0\n", pass, fail);
+    return fail;
+}
 
-    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-login"))
-        return RunParseLoginTest();
-    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-album"))
-        return RunParseAlbumTest();
-    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-favorites"))
-        return RunParseFavoritesTest();
-    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-items"))
-        return RunParseItemsTest();
-    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--parse-comments"))
-        return RunParseCommentsTest();
+int RunAllOffline()
+{
+    std::printf("== [offline] --parse-all：依次运行 %d 组离线解析（不联网）==\n",
+                int(sizeof(kOfflineGroups) / sizeof(kOfflineGroups[0])));
+    int totalFail = 0;
+    for (const OfflineGroup &g : kOfflineGroups)
+        totalFail += RunOfflineGroup(g);
+    std::printf("\n== [offline] --parse-all 汇总 ==\n");
+    std::printf("PASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
+    return totalFail == 0 ? 0 : 1;
+}
 
-    const QString keyword = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("test");
+void PrintUsage()
+{
+    std::printf(
+        "用法：host_test_jm_api <mode>\n"
+        "  --parse-login              离线：/login 明文字段映射（不联网）\n"
+        "  --parse-album              离线：/album、/chapter 明文 -> 界面模型（不联网）\n"
+        "  --parse-favorites          离线：/favorite 的 folder_list 解析（不联网）\n"
+        "  --parse-items              离线：/watch_list 等 {list,total} 作品列表解析（不联网）\n"
+        "  --parse-comments           离线：/forum 的 {list,total} 评论解析（不联网）\n"
+        "  --parse-all                离线：依次跑上面 5 组解析（不联网）\n"
+        "  --live [keyword]           真网：做一次真实搜索（必须显式 --live；默认 keyword=test）\n"
+        "\n无参数 / 未知参数不会发任何网络请求，直接以非 0 退出。\n"
+        "退出码：0=通过 1=断言失败 2=用法错误。\n");
+}
+
+// 真网搜索：只有显式 `--live` 才会进入这里（避免误触真实站点请求）。
+int RunLive(QCoreApplication &app, const QString &keyword)
+{
+    std::printf("[live] keyword=%s（真实网络请求）\n", qPrintable(keyword));
     NetClient net;
     JmApi api(&net);
     QObject::connect(&api, &JmApi::Log, [](const QString &line) {
         std::printf("[api] %s\n", qPrintable(line));
     });
 
-    int rc = 1;
+    int pass = 0;
+    int fail = 0;
+    bool finished = false;
     QObject::connect(&api, &JmApi::SearchReady,
                      [&](bool ok, const QVector<JmComicItem> &items, int total, int page,
                          const QString &error) {
+                         finished = true;
                          if (!ok) {
                              std::printf("[FAIL] search: %s\n", qPrintable(error));
-                             rc = 2;
+                             ++fail;
                              app.quit();
                              return;
                          }
@@ -419,18 +499,173 @@ int main(int argc, char **argv)
                                          qPrintable(items[i].author.left(24)),
                                          qPrintable(items[i].category));
                          }
-                         rc = items.isEmpty() ? 3 : 0;
+                         if (items.isEmpty()) {
+                             std::printf("[FAIL] search 返回 0 条结果\n");
+                             ++fail;
+                         } else {
+                             ++pass;
+                         }
                          app.quit();
                      });
 
     QTimer::singleShot(0, &api, [&] { api.FetchSetting(); api.Search(keyword, 1); });
     QTimer::singleShot(60000, &app, [&] {
-        std::printf("[FAIL] timeout waiting for search\n");
-        rc = 4;
+        if (!finished) {
+            std::printf("[FAIL] timeout waiting for search\n");
+            ++fail;
+        }
         app.quit();
     });
 
     app.exec();
-    std::printf(rc == 0 ? "\nALL PASS\n" : "\nFAILED (rc=%d)\n", rc);
+    if (!finished && fail == 0) {
+        std::printf("[FAIL] 事件循环在拿到搜索结论前结束\n");
+        ++fail;
+    }
+    std::printf("\n%s\n", fail == 0 ? "ALL PASS" : "FAILED");
+    std::printf("PASS %d / FAIL %d / SKIP 0\n", pass, fail);
+    return fail == 0 ? 0 : 1;
+}
+
+// ---------------------------------------------------------------- C-05 配置隔离
+
+// 未被 JM_UI_CONFIG / JM_DATA_DIR 覆盖时，AppPaths / SessionStore / ProxyConfig 会
+// 落到 Qt 的默认配置/数据位置。开跑前记快照，结束时断言这些 ui.ini / session.ini
+// 没有被读写（隔离生效时它们必须保持原样）。
+QStringList DefaultConfigGuards()
+{
+    const QString cfg = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QStringList list{
+        QDir(cfg).filePath(QStringLiteral("ui.ini")),
+        QDir(cfg).filePath(QStringLiteral("session.ini")),
+        QDir(data).filePath(QStringLiteral("ui.ini")),
+        QDir(data).filePath(QStringLiteral("session.ini")),
+    };
+    list.removeDuplicates();
+    return list;
+}
+
+QStringList GuardSnapshot(const QStringList &paths)
+{
+    QStringList out;
+    for (const QString &p : paths) {
+        const QFileInfo fi(p);
+        out << QStringLiteral("%1|%2|%3")
+                   .arg(fi.exists() ? 1 : 0)
+                   .arg(fi.exists() ? fi.size() : -1)
+                   .arg(fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : -1);
+    }
+    return out;
+}
+
+}  // namespace
+
+int main(int argc, char **argv)
+{
+    // C-05：配置隔离在启动最开始生效（任何 AppPaths / QSettings / 网络对象之前）。
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setApplicationName(QStringLiteral("host_test_jm_api"));
+    QCoreApplication::setOrganizationName(QStringLiteral("JMComicTest"));
+    QCoreApplication app(argc, argv);
+
+    // 默认位置的 ui.ini / session.ini 快照：结束时断言未被读写。
+    const QStringList guards = DefaultConfigGuards();
+    const QStringList guardBefore = GuardSnapshot(guards);
+
+    // 唯一临时目录（QDir::tempPath 下）：JM_UI_CONFIG / JM_DATA_DIR 全部指进去。
+    QTemporaryDir iso(QDir(QDir::tempPath()).filePath(QStringLiteral("jm-jm-api-test-XXXXXX")));
+    if (!iso.isValid()) {
+        std::printf("[FAIL] 无法创建隔离临时目录（%s）\n", qPrintable(QDir::tempPath()));
+        return 3;   // ENV：环境不足
+    }
+    const QString isoCfg = QDir(iso.path()).filePath(QStringLiteral("cfg"));
+    const QString isoData = QDir(iso.path()).filePath(QStringLiteral("data"));
+    QDir().mkpath(isoCfg);
+    QDir().mkpath(isoData);
+    qputenv("JM_UI_CONFIG", isoCfg.toUtf8());
+    qputenv("JM_DATA_DIR", isoData.toUtf8());
+    qunsetenv("JM_CACHE_DIR");
+    qunsetenv("JM_SESSION_FILE");
+
+    // 隔离自检（不计入离线解析的 PASS/FAIL 计数；失败直接按 FAIL 退出）。
+    int isoFails = 0;
+    auto isoCheck = [&isoFails](bool ok, const QString &what) {
+        std::printf("%s iso: %s\n", ok ? "[ok]  " : "[FAIL]", qPrintable(what));
+        if (!ok)
+            ++isoFails;
+    };
+    isoCheck(QStandardPaths::isTestModeEnabled(), QStringLiteral("Qt test mode 已开启"));
+    isoCheck(QDir(AppPaths::ConfigDir()).absolutePath() == QDir(isoCfg).absolutePath(),
+             QStringLiteral("AppPaths::ConfigDir() 落在隔离目录"));
+    isoCheck(QDir(AppPaths::DataDir()).absolutePath() == QDir(isoData).absolutePath(),
+             QStringLiteral("AppPaths::DataDir() 落在隔离目录"));
+    isoCheck(QDir(QFileInfo(AppPaths::ConfigFile(QStringLiteral("ui.ini"))).absolutePath())
+                     .absolutePath()
+                 == QDir(isoCfg).absolutePath(),
+             QStringLiteral("ui.ini 落在隔离目录"));
+    isoCheck(QDir(QFileInfo(AppPaths::ConfigFile(QStringLiteral("session.ini"))).absolutePath())
+                     .absolutePath()
+                 == QDir(isoCfg).absolutePath(),
+             QStringLiteral("session.ini 落在隔离目录"));
+    std::printf("[iso] configDir=%s\ndataDir=%s\n", qPrintable(AppPaths::ConfigDir()),
+                qPrintable(AppPaths::DataDir()));
+    if (isoFails > 0) {
+        std::printf("\n[FAIL] 配置隔离自检失败（%d 项）\n", isoFails);
+        return 1;
+    }
+
+    if (argc <= 1) {
+        std::printf("[FAIL] 缺少参数（不会发真网请求）\n\n");
+        PrintUsage();
+        return 2;
+    }
+
+    const QString mode = QString::fromLocal8Bit(argv[1]);
+    int rc = 1;
+    if (mode == QLatin1String("--live")) {
+        if (argc > 3) {
+            PrintUsage();
+            return 2;
+        }
+        const QString keyword = argc == 3 ? QString::fromLocal8Bit(argv[2])
+                                          : QStringLiteral("test");
+        rc = RunLive(app, keyword);
+    } else if (argc > 2) {
+        // 离线模式不接受多余参数：避免把关键字误当模式，也不允许隐式触网。
+        PrintUsage();
+        return 2;
+    } else if (mode == QLatin1String("--parse-all")) {
+        rc = RunAllOffline();
+    } else {
+        bool found = false;
+        for (const OfflineGroup &g : kOfflineGroups) {
+            if (mode == QLatin1String(g.flag)) {
+                rc = RunOfflineGroup(g) == 0 ? 0 : 1;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            std::printf("[FAIL] 未知参数：%s（不会发真网请求）\n\n", qPrintable(mode));
+            PrintUsage();
+            return 2;
+        }
+    }
+
+    // 收尾隔离断言：默认位置的 ui.ini / session.ini 必须与启动前完全一致。
+    const QStringList guardAfter = GuardSnapshot(guards);
+    int guardChanged = 0;
+    for (int i = 0; i < guards.size(); ++i) {
+        const bool same = guardAfter.at(i) == guardBefore.at(i);
+        std::printf("%s 隔离哨兵未读写：%s\n", same ? "[ok]  " : "[FAIL]",
+                    qPrintable(guards.at(i)));
+        if (!same)
+            ++guardChanged;
+    }
+    if (guardChanged > 0) {
+        std::printf("[FAIL] 隔离断言失败：默认位置的 ui.ini / session.ini 被改动\n");
+        rc = 1;
+    }
     return rc;
 }

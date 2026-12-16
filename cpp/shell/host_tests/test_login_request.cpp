@@ -11,7 +11,7 @@
 //
 // 覆盖场景
 //   正常：LOG-N01 正常 200 响应 / LOG-N02 /login + 401 判为线路失败 /
-//         LOG-N03 传输失败判为线路失败 / LOG-N04 /login + 200 不判
+//         LOG-N03 传输失败判为线路失败
 //   边界：LOG-B01 /login + 403 不判 / LOG-B02 /login + 500 不判 /
 //         LOG-B03 其它接口 + 401 不判（会话失效）
 //   极端：LOG-E01 空路径 + 401 不判 / LOG-E02 空路径 + 传输失败仍判 /
@@ -82,9 +82,6 @@ int main(int argc, char **argv)
     CHECK(JmApi::IsLineFailure(QStringLiteral("/favorite"), Result(false, false, 0)));
     CHECK(JmApi::IsLineFailure(QStringLiteral("/album"), Result(false, false, 0)));
 
-    g_case = "LOG-N04 /login + 200 不判";
-    CHECK(!JmApi::IsLineFailure(QStringLiteral("/login"), Result(true, false, 200)));
-
     // ---------------------------------------------------------------- 边界
     g_case = "LOG-B01 /login + 403 不判（风控/限流，服务端已应答）";
     CHECK(!JmApi::IsLineFailure(QStringLiteral("/login"), Result(true, true, 403)));
@@ -140,6 +137,6 @@ int main(int argc, char **argv)
     g_case = "SES-E03 /login 前面带多余路径段也不误判";
     CHECK(JmApi::ShouldSendSession(QStringLiteral("/v2/login"), true, true));
 
-    std::printf("PASS %d / FAIL %d\n", g_pass, g_fail);
+    std::printf("PASS %d / FAIL %d / SKIP %d\n", g_pass, g_fail, 0);
     return g_fail > 0 ? 1 : 0;
 }

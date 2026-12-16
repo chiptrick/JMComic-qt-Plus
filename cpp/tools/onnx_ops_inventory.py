@@ -1,5 +1,8 @@
 """最小 ONNX 解析器（只为清单统计，不依赖 onnx/ort）。
 
+非测试工具（P3-18）：人工诊断脚本，不在任何测试清单/runner 内（0 断言），
+仅供 onnx_dump_model / onnx_ref_numpy / onnx_shape_infer 等手工工具复用。
+
 protobuf wire format：varint(0) / 64bit(1) / len(2) / 32bit(5)。
 只读取需要的字段：
   ModelProto.graph(7) -> GraphProto

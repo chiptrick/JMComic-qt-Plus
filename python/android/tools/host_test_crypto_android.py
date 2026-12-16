@@ -34,6 +34,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 SRC = os.path.join(REPO, "src")
 SHIMS = os.path.join(REPO, "android", "shims")
+SubprocessTimeoutSeconds = 120
+Passed = [0]
+Skipped = [0]
 
 # 与真机 p4a 生成的 android/__init__.py 等价：顶层就 import 一个加载不了的扩展
 FAKE_ANDROID_INIT = '''\
@@ -90,7 +93,12 @@ Check(callable(findLib), "p4a 补丁行 `from android._ctypes_library_finder imp
 Check(not getattr(findLib, "__module__", "").startswith("jnius"), "用的是我们自己的实现")
 
 import ctypes.util
-Check(ctypes.util.find_library is not None, "import ctypes.util 成功")
+Check(callable(getattr(ctypes.util, "find_library", None)),
+      "import ctypes.util 成功且导出可调用的 find_library")
+finderModule = sys.modules["android._ctypes_library_finder"]
+Check(finderModule.find_library is platform_mobile.FindLibrary,
+      "p4a 补丁行拿到的 find_library 就是我们的 FindLibrary")
+Check(platform_mobile.FindLibrary("") is None, "FindLibrary 空名返回 None")
 
 # p4a 的 android/__init__.py 绝不能被真的执行
 real = sys.modules["android"]
@@ -140,8 +148,14 @@ def RunChild(scriptPath, fakeDir, phase):
     env["JM_SRC"] = SRC
     env["JM_SHIMS"] = SHIMS
     env["PYTHONPATH"] = os.pathsep.join([SRC, SHIMS])
-    proc = subprocess.run([sys.executable, scriptPath, phase], env=env,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        proc = subprocess.run([sys.executable, scriptPath, phase], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=SubprocessTimeoutSeconds)
+    except subprocess.TimeoutExpired as es:
+        out = es.stdout or b""
+        return -1, (out.decode("utf-8", "replace") +
+                    "\n超时: 子进程 {}s 未结束".format(SubprocessTimeoutSeconds))
     return proc.returncode, proc.stdout.decode("utf-8", "replace")
 
 
@@ -158,15 +172,38 @@ def CheckOptimizeLevels():
     failed = 0
     print("\n===== 优化级别与后端选择 =====")
     for flag, expect in (("-OO", "ctypes"), ("-O", "cffi")):
-        proc = subprocess.run([sys.executable, flag, probe],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            proc = subprocess.run([sys.executable, flag, probe],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  timeout=SubprocessTimeoutSeconds)
+        except subprocess.TimeoutExpired:
+            print("FAIL python {} -> 超时({}s 未结束)".format(
+                flag, SubprocessTimeoutSeconds))
+            failed += 1
+            continue
         text = proc.stdout.decode("utf-8", "replace")
+        if proc.returncode != 0:
+            print("FAIL python {} -> 探测进程退出码 {}".format(flag, proc.returncode))
+            failed += 1
+            continue
         line = [ln for ln in text.splitlines() if ln.startswith("pycryptodome backend:")]
         got = line[0].split(":", 1)[1].strip() if line else "(无)"
         ok = (got == expect)
+        if (not ok and flag == "-O" and expect == "cffi"
+                and os.name == "nt" and sys.version_info >= (3, 12)
+                and got == "ctypes"):
+            # pycryptodome 3.x/4.6 在 _raw_api.py 中显式禁用 Windows + Python>=3.12 的
+            # cffi（cffi 旧 API 在 3.12 移除）；这是宿主平台限制，不是回归。
+            # Android 关键机制（-OO 回落 ctypes）仍由上一条断言覆盖，Linux CI 验证两项。
+            print("SKIP python {} -> backend={} (Windows Python>=3.12 上 "
+                  "pycryptodome 主动禁用 cffi；-O->cffi 由 Linux CI 验证)".format(flag, got))
+            Skipped[0] += 1
+            continue
         print("{} python {} -> backend={} (期望 {})".format(
             "ok  " if ok else "FAIL", flag, got, expect))
-        if not ok:
+        if ok:
+            Passed[0] += 1
+        else:
             failed += 1
     return failed
 
@@ -194,9 +231,17 @@ def Main():
             if code != 0:
                 failed += 1
                 print("阶段 {} 失败(退出码 {})".format(phase, code))
+            else:
+                Passed[0] += 1
         failed += CheckOptimizeLevels()
         print("\n结果: {}".format("全部通过" if failed == 0 else "有 {} 项失败".format(failed)))
-        return 1 if failed else 0
+        print("PASS {} / FAIL {} / SKIP {}".format(Passed[0], failed, Skipped[0]))
+        if failed:
+            return 1
+        if Skipped[0]:
+            # 四态语义：存在平台受限未验证项时不报 0（ENV=3）
+            return 3
+        return 0
 
 
 if __name__ == "__main__":

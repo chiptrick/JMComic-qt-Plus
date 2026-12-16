@@ -1,4 +1,6 @@
-﻿
+﻿# ARCHIVED 2026-12-15 (B-09): 本文件已退役归档，仅作历史参考，禁止作为测试资产运行。
+# 退役原因与残留问题见 docs/archive/tools_e2e/README.md。
+
 # Invoke-Case.ps1 - run one ad-hoc E2E case and print its JSON result.
 # Exit code: 0 = PASS, 1 = FAIL.
 param(

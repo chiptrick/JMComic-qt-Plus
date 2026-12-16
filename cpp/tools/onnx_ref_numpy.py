@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """NumPy 参考实现：把超分 ONNX 图按 ONNX 语义跑一遍，逐节点打印统计。
 
+非测试工具（P3-18）：人工数值定位脚本，不在任何测试清单/runner 内（0 断言）。
+
 用途：Vulkan 后端出数值偏差时，用它定位"第一个发散的节点"——
 两个后端打印的行格式一致（tN op dims min/max/mean），可以直接 diff。
 

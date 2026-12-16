@@ -3,7 +3,13 @@
 # 它做三件事：
 #   1. 构建 cpp/shell/host_tests 的 test_sr_vulkan 目标（Ninja + MinGW）；
 #   2. 补齐运行时环境（着色器 qsb / 模型 / onnxruntime.dll 三个目录）；
-#   3. 运行测试并把退出码原样传出来（非 0 = 有 FAIL）。
+#   3. 运行测试并把退出码原样传出来。
+#
+# 退出码（A-04 统一语义，与 run_host_tests.sh 一致）：
+#   0 = PASS（VK-00..VK-E02 全部真实执行并通过）
+#   1 = FAIL（断言失败 / 构建失败）
+#   3 = ENV / SKIP（缺 qmlui 产物目录 / 缺 exe / 缺 ninja / 测试自身 SKIP：
+#       环境不足导致未验证，非通过）
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File tools\run-sr-vulkan-test.ps1
@@ -39,7 +45,12 @@ $modelDir = Join-Path $repo "$AppBuildDir/sr_models"
 $ortDir = Join-Path $repo $AppBuildDir
 
 foreach ($p in @($shaderDir, $modelDir, $ortDir)) {
-    if (-not (Test-Path $p)) { throw "缺少目录：$p（先构建 cpp/shell/qmlui）" }
+    if (-not (Test-Path $p)) {
+        # 测试资产缺失属于环境不足（ENV），不是被测逻辑失败：返回 3，不计通过。
+        Write-Host "[env] 缺少目录：$p（先构建 cpp/shell/qmlui）"
+        Write-Host "[env] SKIP：环境不足，未验证 Vulkan 超分路径"
+        exit 3
+    }
 }
 $env:JM_VK_SHADER_DIR = $shaderDir
 $env:JM_SR_MODEL_DIR = $modelDir
@@ -54,15 +65,33 @@ if ($Backend) { Write-Host "backend    : $Backend (JM_SR_BACKEND)" }
 
 if (-not $NoBuild) {
     Write-Host "`n-- 构建 test_sr_vulkan --"
+    if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+        Write-Host "[env] 找不到 ninja（把 Ninja 加入 PATH，或用 -NoBuild 直接运行已有 exe）"
+        exit 3
+    }
     & ninja -C $BuildDir test_sr_vulkan
-    if ($LASTEXITCODE -ne 0) { throw "构建失败（exit=$LASTEXITCODE）" }
+    if ($LASTEXITCODE -ne 0) {
+        # 编译/链接失败是真实失败，不能归为环境不足。
+        Write-Host "[fail] 构建失败（exit=$LASTEXITCODE）"
+        exit 1
+    }
 }
 
 $exe = Join-Path $repo "$BuildDir/test_sr_vulkan.exe"
-if (-not (Test-Path $exe)) { throw "找不到 $exe" }
+if (-not (Test-Path $exe)) {
+    # 缺 exe 属于环境/构建产物缺失（没构建过），按 ENV 返回，不得当作通过。
+    Write-Host "[env] 找不到 $exe（先构建 test_sr_vulkan，或去掉 -NoBuild）"
+    exit 3
+}
 
 Write-Host "`n-- 运行 --"
 & $exe
 $code = $LASTEXITCODE
-Write-Host "`nexit code = $code"
+$label = switch ($code) {
+    0 { "PASS" }
+    1 { "FAIL" }
+    3 { "ENV/SKIP（环境不足，未验证）" }
+    default { "UNKNOWN" }
+}
+Write-Host "`nexit code = $code ($label)"
 exit $code

@@ -39,6 +39,23 @@ constexpr int kIdleTimeoutMs = 180000;
 // 更新包下载硬上限：2 GiB。便携包远小于此；防止配置错误或恶意服务端把磁盘写满。
 constexpr qint64 kMaxPackageBytes = qint64(2) * 1024 * 1024 * 1024;
 
+// 下载限制默认值，回归/测试可用环境变量收紧（非法值/越界回退默认，不影响正式行为）：
+//   JM_UPDATE_IDLE_TIMEOUT_MS    无数据静默超时（毫秒，>= 100）
+//   JM_UPDATE_MAX_PACKAGE_BYTES  更新包大小上限（字节，> 0）
+int DownloadIdleTimeoutMs()
+{
+    bool ok = false;
+    const int v = qEnvironmentVariable("JM_UPDATE_IDLE_TIMEOUT_MS").trimmed().toInt(&ok);
+    return ok && v >= 100 ? v : kIdleTimeoutMs;
+}
+
+qint64 DownloadMaxPackageBytes()
+{
+    bool ok = false;
+    const qint64 v = qEnvironmentVariable("JM_UPDATE_MAX_PACKAGE_BYTES").trimmed().toLongLong(&ok);
+    return ok && v > 0 ? v : kMaxPackageBytes;
+}
+
 // Python config.AppUrl / AppUrl2 / AppUrl3
 const char *kDefaultBases[] = {
     "https://app.jpacg.cc/JMComic",
@@ -467,6 +484,13 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         setErr(QStringLiteral("更新包地址非法：%1").arg(url));
         return false;
     }
+    // 仅允许 http/https：file:// 等本地协议不能被当作"更新包"下载，
+    // 也避免 Windows 盘符路径被 QUrl 当作 scheme 后继续走网络层。
+    const QString scheme = u.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        setErr(QStringLiteral("更新包地址非法（仅支持 http/https）：%1").arg(url));
+        return false;
+    }
     if (destPath.isEmpty()) {
         setErr(QStringLiteral("落盘路径为空"));
         return false;
@@ -490,6 +514,8 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         return false;
     }
     const QString partPath = destPath + QStringLiteral(".part");
+    const int idleTimeoutMs = DownloadIdleTimeoutMs();
+    const qint64 maxPackageBytes = DownloadMaxPackageBytes();
 
     QNetworkAccessManager nam;
     QNetworkRequest req{u};
@@ -526,19 +552,19 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
     QTimer guard;
     guard.setSingleShot(true);
     QObject::connect(&guard, &QTimer::timeout, &loop, [&] {
-        fail(QStringLiteral("下载超时（%1 秒无数据）").arg(kIdleTimeoutMs / 1000));
+        fail(QStringLiteral("下载超时（%1 秒无数据）").arg(idleTimeoutMs / 1000.0));
         loop.quit();
     });
-    guard.start(kIdleTimeoutMs);
+    guard.start(idleTimeoutMs);
 
     QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [&](qint64, qint64 t) {
         if (t <= 0)
             return;
         total = t;
-        if (total > kMaxPackageBytes) {
+        if (total > maxPackageBytes) {
             fail(QStringLiteral("更新包大小 %1 MiB 超过上限 %2 MiB，已中止")
                      .arg(total / (1024 * 1024))
-                     .arg(kMaxPackageBytes / (1024 * 1024)));
+                     .arg(maxPackageBytes / (1024 * 1024)));
             loop.quit();
         }
     });
@@ -566,11 +592,11 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty())
             return;
-        guard.start(kIdleTimeoutMs);
+        guard.start(idleTimeoutMs);
         const qint64 chunkSize = chunk.size();
-        if (chunkSize > kMaxPackageBytes - received) {
+        if (chunkSize > maxPackageBytes - received) {
             fail(QStringLiteral("更新包超过大小上限（%1 MiB），已中止")
-                     .arg(kMaxPackageBytes / (1024 * 1024)));
+                     .arg(maxPackageBytes / (1024 * 1024)));
             loop.quit();
             return;
         }
@@ -596,9 +622,9 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         const QByteArray tail = reply->readAll();
         if (!tail.isEmpty()) {
             const qint64 tailSize = tail.size();
-            if (tailSize > kMaxPackageBytes - received) {
+            if (tailSize > maxPackageBytes - received) {
                 fail(QStringLiteral("更新包超过大小上限（%1 MiB），已中止")
-                         .arg(kMaxPackageBytes / (1024 * 1024)));
+                         .arg(maxPackageBytes / (1024 * 1024)));
             } else if (part.write(tail) != tailSize) {
                 fail(QStringLiteral("写入磁盘失败（空间不足？）"));
             } else {
@@ -639,11 +665,11 @@ bool UpdateChecker::DownloadPackage(const QString &url, const QString &destPath,
         return false;
     }
     // Content-Length 也是服务端下发的大小；超限或与落盘不一致都不能放行。
-    if (contentLength > kMaxPackageBytes) {
+    if (contentLength > maxPackageBytes) {
         QFile::remove(partPath);
         setErr(QStringLiteral("更新包大小 %1 MiB 超过上限 %2 MiB，已拒绝")
                    .arg(contentLength / (1024 * 1024))
-                   .arg(kMaxPackageBytes / (1024 * 1024)));
+                   .arg(maxPackageBytes / (1024 * 1024)));
         return false;
     }
     // 服务端把错误页当 200 返回时，别把它当安装包存下来。

@@ -5,6 +5,14 @@
 Only adb-observed state is used; this test never guesses UI coordinates.
 The launchable activity is resolved at runtime. Exit codes: 0 pass, 1 test
 failure/timeout, 2 environment/preflight problem.
+
+隔离基线（C-02）：所有 am start 都通过 intent extra `jm.args` 传入
+`--regress --page home`——`--regress` 触发应用内建隔离（Regression::UseIsolatedConfig
+把 JM_UI_CONFIG/JM_DATA_DIR 指到应用私有 jmcomic-qml-regress 根并置离线开关），
+`--page home` 走正常页面入口（不启动 Regression.qml 驱动，进程保持前台运行）；
+隔离生效以 logcat 里的"隔离配置目录/隔离数据目录"记录断言，并尽力清理设备侧产物。
+注意：`--regress` 会启动 Regression::Attach 里的 600s 看门狗，`--timeout` 应小于
+600 秒（默认 180），否则进程会在看门狗触发时自行退出。
 """
 
 from __future__ import annotations
@@ -25,10 +33,21 @@ DEFAULT_CYCLES = 10
 DEFAULT_TIMEOUT = 180.0
 PSS_LIMIT_MB = 2048.0
 PSS_LIMIT_KB = int(PSS_LIMIT_MB * 1024)
+# PSS 首末增量上限（防泄漏；不是性能指标）：冷启动样本 -> 最后一轮循环样本
+PSS_GROWTH_LIMIT_MB = 128.0
+PSS_GROWTH_LIMIT_KB = int(PSS_GROWTH_LIMIT_MB * 1024)
 FD_LIMIT = 4096
 POLL_SECONDS = 0.25
 RESUME_WAIT_SECONDS = 12.0
 START_WAIT_TIMEOUT = 45.0
+ROTATION_WAIT_SECONDS = 8.0
+
+# 所有 case 统一走 jm.args 传入内建隔离（--regress）+ 正常首页入口（--page home）。
+ISOLATED_LAUNCH_ARGS = "--regress --page home"
+ISOLATED_ROOT_SUFFIX = "jmcomic-qml-regress"
+# Android 应用外部私有目录：Regression::Out 会写 regress-result.log 产物，可被 adb 清理/比对。
+DEVICE_EXTERNAL_FILES_DIR = "/sdcard/Android/data/org.jmcomic.ui/files"
+DEVICE_RESULT_LOG = DEVICE_EXTERNAL_FILES_DIR + "/regress-result.log"
 
 
 class EnvironmentProblem(Exception):
@@ -127,13 +146,17 @@ class Budget:
         time.sleep(min(float(seconds), remaining))
 
 
+# 由 preflight 解析为实际 adb 可执行文件路径（PATH 或 SDK platform-tools）。
+ADB_EXE = "adb"
+
+
 class AdbRunner:
     def __init__(self, budget: Budget, serial: Optional[str]) -> None:
         self.budget = budget
         self.serial = serial
 
     def command(self, args: Sequence[str]) -> List[str]:
-        cmd = ["adb"]
+        cmd = [ADB_EXE]
         if self.serial:
             cmd.extend(["-s", self.serial])
         cmd.extend(list(args))
@@ -197,12 +220,35 @@ def parse_device_serials(output: str) -> List[str]:
     return serials
 
 
+def find_adb_executable() -> Optional[str]:
+    """PATH 优先，其次 ANDROID_HOME / ANDROID_SDK_ROOT / LOCALAPPDATA SDK（与 regress/grid 一致）。"""
+    found = shutil.which("adb")
+    if found:
+        return found
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    roots: List[str] = []
+    for env_name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        value = os.environ.get(env_name)
+        if value:
+            roots.append(value)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        roots.append(str(Path(local) / "Android" / "Sdk"))
+    for root in roots:
+        candidate = Path(root) / "platform-tools" / exe
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def preflight(
     args: argparse.Namespace, budget: Budget
 ) -> Tuple[AdbRunner, str, Optional[Path]]:
-    adb_exe = shutil.which("adb")
+    global ADB_EXE
+    adb_exe = find_adb_executable()
     if not adb_exe:
-        raise EnvironmentProblem("PATH 中找不到 adb")
+        raise EnvironmentProblem("找不到 adb（PATH / ANDROID_HOME / ANDROID_SDK_ROOT / SDK）")
+    ADB_EXE = adb_exe
 
     bootstrap = AdbRunner(budget, args.serial)
     rc, out = run_environment_command(bootstrap, ["version"], timeout=10.0)
@@ -253,6 +299,18 @@ def preflight(
                 f"APK 安装失败（adb install -r -t）: rc={rc}, {one_line(out, 1000)}"
             )
         print(f"PASS | 环境 | APK 安装成功 | {apk_path}", flush=True)
+
+    # P2-31：包未安装属于环境/前置条件（exit 2），不能拖到 resolve_launcher 失败后
+    # 被记成测试中止（exit 1）。
+    rc, out = run_environment_command(
+        runner, ["shell", "pm", "path", PACKAGE], timeout=12.0
+    )
+    package_paths = [line.strip() for line in out.splitlines() if line.strip()]
+    if rc != 0 or not any(line.startswith("package:") for line in package_paths):
+        raise EnvironmentProblem(
+            f"目标包 {PACKAGE} 未安装（请先安装 APK 或传 --apk）: "
+            f"rc={rc}, {one_line(out)}"
+        )
 
     print(
         f"INFO | 环境 | adb={adb_exe} serial={serial} "
@@ -396,7 +454,13 @@ def start_activity(
     args = ["shell", "am", "start"]
     if wait:
         args.append("-W")
-    args.extend(["-n", component])
+    # C-02：所有 case 都通过 jm.args 传入隔离模式（--regress，应用内建隔离并离线），
+    # 加上 --page home 让进程走正常页面入口持续运行而不是启动回归驱动后自行退出。
+    # adb shell 会把后续参数用空格拼接后交给设备 shell，含空格的值必须带单引号，
+    # 否则 am 只收到 "--regress" 并把 --page/home 当成多余参数。
+    args.extend(
+        ["-n", component, "--es", "jm.args", "'" + ISOLATED_LAUNCH_ARGS + "'"]
+    )
     rc, out = runner.run(args, timeout=START_WAIT_TIMEOUT if wait else 15.0)
     ok = True
     if wait:
@@ -650,6 +714,10 @@ def assert_resource_bounds(reporter: Reporter, samples: List[Dict[str, object]])
     if pss_values:
         min_mb = min(value for _, value in pss_values) / 1024.0
         max_mb = max(value for _, value in pss_values) / 1024.0
+        series = ", ".join(
+            f"{label}={value / 1024.0:.2f}MB" for label, value in pss_values
+        )
+        reporter.info("资源边界: PSS 采样序列（首末增量用）", series)
         reporter.check(
             "资源边界: PSS > 0（防泄漏/失控上限，非性能指标）",
             all(value > 0 for _, value in pss_values),
@@ -660,6 +728,18 @@ def assert_resource_bounds(reporter: Reporter, samples: List[Dict[str, object]])
             all(value <= PSS_LIMIT_KB for _, value in pss_values),
             f"samples={len(pss_values)}, min={min_mb:.2f}MB, max={max_mb:.2f}MB",
         )
+        # P1-33：不能只判 >0 与 <=上限；采样序列首末增量必须在上限内（防持续增长泄漏）。
+        first_label, first_kb = pss_values[0]
+        last_label, last_kb = pss_values[-1]
+        delta_kb = last_kb - first_kb
+        reporter.check(
+            f"资源边界: PSS 首末增量 <= {PSS_GROWTH_LIMIT_MB:.0f} MB"
+            f"（首={first_label}, 末={last_label}）",
+            delta_kb <= PSS_GROWTH_LIMIT_KB,
+            f"first={first_kb / 1024.0:.2f}MB, last={last_kb / 1024.0:.2f}MB, "
+            f"delta={delta_kb / 1024.0:+.2f}MB, limit={PSS_GROWTH_LIMIT_MB:.0f}MB, "
+            f"series=[{series}]",
+        )
     else:
         reporter.check(
             "资源边界: PSS > 0（防泄漏/失控上限，非性能指标）",
@@ -668,6 +748,11 @@ def assert_resource_bounds(reporter: Reporter, samples: List[Dict[str, object]])
         )
         reporter.check(
             "资源边界: PSS <= 2048 MB（防泄漏/失控上限，非性能指标）",
+            False,
+            "没有可解析样本",
+        )
+        reporter.check(
+            f"资源边界: PSS 首末增量 <= {PSS_GROWTH_LIMIT_MB:.0f} MB",
             False,
             "没有可解析样本",
         )
@@ -788,6 +873,256 @@ class RotationGuard:
                     False,
                     f"恢复失败: {exc}",
                 )
+def read_logcat_text(runner: AdbRunner, timeout: float = 18.0) -> Optional[str]:
+    """读取当前 logcat 文本；两种 buffer 参数都失败时返回 None。"""
+    attempts = (
+        ["logcat", "-d", "-b", "all", "-v", "threadtime"],
+        ["logcat", "-d", "-v", "threadtime"],
+    )
+    for attempt in attempts:
+        try:
+            rc, out = runner.run(attempt, timeout=timeout)
+        except BudgetExpired:
+            raise
+        except Exception:
+            continue
+        if rc == 0:
+            return out
+    return None
+
+
+# 屏幕方向读取（dumpsys 各版本输出差异较大，按优先级尝试多组模式）。
+ROTATION_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bmCurrentRotation=ROTATION_(\d+)\b"),
+    re.compile(r"\bmRotation=ROTATION_(\d+)\b"),
+    re.compile(r"\bmCurrentRotation=(\d{1,3})\b"),
+    re.compile(r"\bmRotation=(\d{1,3})\b"),
+    re.compile(r"\brotation[=:\s]+(\d{1,3})\b"),
+)
+
+
+def parse_display_rotation(text: str) -> Tuple[Optional[int], str]:
+    """从 dumpsys window displays / display 输出解析实际屏幕方向（0/90/180/270 度）。"""
+    for pattern in ROTATION_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        raw = int(match.group(1))
+        degrees = raw * 90 if raw in (0, 1, 2, 3) else raw
+        if degrees in (0, 90, 180, 270):
+            start = text.rfind("\n", 0, match.start()) + 1
+            end = text.find("\n", match.end())
+            line = text[start:end if end >= 0 else len(text)].strip()
+            return degrees, one_line(line, 240)
+    return None, ""
+
+
+def read_display_rotation(runner: AdbRunner) -> Tuple[Optional[int], str]:
+    last = "dumpsys 未返回方向信息"
+    for command in (
+        ["shell", "dumpsys", "window", "displays"],
+        ["shell", "dumpsys", "display"],
+    ):
+        try:
+            rc, out = runner.run(command, timeout=12.0)
+        except BudgetExpired:
+            raise
+        except Exception as exc:
+            last = f"{format_command(runner.command(command))} 异常: {exc}"
+            continue
+        if rc != 0:
+            last = f"rc={rc}, {one_line(out)}"
+            continue
+        degrees, evidence = parse_display_rotation(out)
+        if degrees is not None:
+            return degrees, evidence
+        last = f"未解析到方向字段（{len(out)} bytes）"
+    return None, last
+
+
+def wait_for_display_rotation(
+    runner: AdbRunner,
+    expected_degrees: int,
+    timeout: float = ROTATION_WAIT_SECONDS,
+) -> Tuple[Optional[int], str, bool]:
+    """轮询等待实际屏幕方向变为期望值（带超时，替代固定 sleep）。"""
+    deadline = time.monotonic() + timeout
+    last_degrees: Optional[int] = None
+    last_evidence = ""
+    while True:
+        last_degrees, last_evidence = read_display_rotation(runner)
+        if last_degrees == expected_degrees:
+            return last_degrees, last_evidence, True
+        if time.monotonic() >= deadline:
+            return last_degrees, last_evidence, False
+        runner.budget.sleep(
+            min(0.3, max(0.0, deadline - time.monotonic()))
+        )
+
+
+# 隔离目录解析：Regression::Attach 在 Android logcat 打印两行 note。
+ISOLATION_CONFIG_RE = re.compile(r"隔离配置目录[：:]\s*(\S+)")
+ISOLATION_DATA_RE = re.compile(r"隔离数据目录[：:]\s*(\S+)")
+
+
+def parse_isolation_dirs(log_text: str) -> Tuple[str, str]:
+    config_match = ISOLATION_CONFIG_RE.search(log_text or "")
+    data_match = ISOLATION_DATA_RE.search(log_text or "")
+    return (
+        config_match.group(1).strip() if config_match else "",
+        data_match.group(1).strip() if data_match else "",
+    )
+
+
+def list_device_dir(runner: AdbRunner, path: str) -> Optional[List[str]]:
+    """列出设备目录；不可访问时返回 None（不当作失败，交由调用方记录）。"""
+    try:
+        rc, out = runner.run(["shell", "ls", "-1", path], timeout=8.0)
+    except BudgetExpired:
+        raise
+    except Exception:
+        return None
+    if rc != 0:
+        return None
+    return sorted(line.strip() for line in out.splitlines() if line.strip())
+
+
+def verify_isolation(
+    runner: AdbRunner,
+    reporter: Reporter,
+    state: Dict[str, object],
+    log_text: str,
+) -> None:
+    """断言 --regress 内建隔离生效：配置/数据目录指向 jmcomic-qml-regress 根。"""
+    config_dir, data_dir = parse_isolation_dirs(log_text)
+    if not config_dir or not data_dir:
+        refreshed = read_logcat_text(runner)
+        if refreshed:
+            config_dir, data_dir = parse_isolation_dirs(refreshed)
+    reporter.check(
+        "隔离: logcat 记录到隔离配置/数据目录（--regress 内建隔离）",
+        bool(config_dir) and bool(data_dir),
+        f"jm.args={ISOLATED_LAUNCH_ARGS!r}, "
+        f"configDir={config_dir or '(未记录)'}, dataDir={data_dir or '(未记录)'}",
+    )
+    config_trim = config_dir.rstrip("/")
+    data_trim = data_dir.rstrip("/")
+    config_ok = (
+        bool(config_trim)
+        and config_trim.endswith("/" + ISOLATED_ROOT_SUFFIX)
+        and not config_trim.endswith("/settings")
+        and not config_trim.startswith("/sdcard/Android/data/")
+        and config_trim.startswith("/")
+    )
+    reporter.check(
+        "隔离: 配置目录指向应用内建隔离根（非真实配置目录）",
+        config_ok,
+        f"configDir={config_dir or '(logcat 未记录隔离配置目录)'}",
+    )
+    expected_data = (config_trim + "/data") if config_trim else ""
+    data_ok = bool(data_trim) and bool(expected_data) and data_trim == expected_data
+    reporter.check(
+        "隔离: 数据/缓存目录位于隔离根下（非真实数据目录）",
+        data_ok,
+        f"dataDir={data_dir or '(logcat 未记录隔离数据目录)'}, expected={expected_data or '-'}",
+    )
+    if config_trim:
+        state["isolated_root"] = config_trim
+        # 隔离根在应用内部私有目录：非 debuggable 包 adb shell 不可读，
+        # 可读时进一步断言目录真实存在；不可读时以 logcat 记录为准（记录 INFO）。
+        try:
+            rc, out = runner.run(["shell", "ls", "-d", config_trim], timeout=8.0)
+        except BudgetExpired:
+            raise
+        except Exception as exc:
+            rc, out = 1, str(exc)
+        if rc == 0 and config_trim in out:
+            reporter.check(
+                "隔离: 设备侧隔离目录真实存在", True, f"{config_trim}: {one_line(out)}"
+            )
+        else:
+            reporter.info(
+                "隔离: 设备侧隔离目录存在性",
+                f"adb shell 不可读应用私有路径（非 debuggable 构建），"
+                f"以 logcat 隔离目录记录为准：rc={rc}, {one_line(out)}",
+            )
+
+
+def check_external_not_polluted(
+    runner: AdbRunner, reporter: Reporter, state: Dict[str, object]
+) -> None:
+    """真实外部数据目录（DataDir 默认位置）在隔离模式下不应出现新的 state 文件。"""
+    before = state.get("external_files_before")
+    if before is None:
+        reporter.info(
+            "隔离: 真实外部数据目录未污染检查",
+            "adb shell 无法列出真实外部数据目录，跳过比对（隔离以 logcat 隔离目录记录为准）",
+        )
+        return
+    after = list_device_dir(runner, DEVICE_EXTERNAL_FILES_DIR)
+    if after is None:
+        reporter.info(
+            "隔离: 真实外部数据目录未污染检查", "无法再次列出真实外部数据目录，跳过比对"
+        )
+        return
+    allowed_artifacts = {"regress-result.log"}
+    new_entries = sorted(set(after) - set(before) - allowed_artifacts)
+    reporter.check(
+        "隔离: 真实外部数据目录未被污染（无新增 state 文件）",
+        not new_entries,
+        f"before={before}, after={after}, new={new_entries}",
+    )
+
+
+def cleanup_device_isolation(
+    runner: AdbRunner,
+    reporter: Reporter,
+    state: Dict[str, object],
+    log_text: str,
+) -> None:
+    """finally 清理设备端产物：外部 regress-result.log + 尽力删除隔离临时目录。"""
+    config_dir, _data_dir = parse_isolation_dirs(log_text)
+    iso_root = str(state.get("isolated_root") or config_dir or "").rstrip("/")
+    try:
+        rc, out = runner.run(
+            ["shell", "rm", "-f", DEVICE_RESULT_LOG], timeout=8.0, cleanup=True
+        )
+        # 路径不存在 / 设备禁止 adb shell 访问外部私有目录时不算失败，只记录实际情况。
+        inaccessible = (
+            "Permission denied" in out
+            or "No such file" in out
+            or "not found" in out.lower()
+        )
+        reporter.check(
+            "清理: 删除设备侧 regress-result.log 产物",
+            rc == 0 or inaccessible,
+            f"rc={rc}, {one_line(out)}",
+        )
+    except Exception as exc:
+        reporter.info("清理: 删除设备侧 regress-result.log 产物", f"失败：{exc}")
+    if not iso_root:
+        reporter.info("清理: 设备侧隔离临时目录", "未解析到隔离目录路径，跳过")
+        return
+    # 隔离根位于应用私有 /data/user/0/<pkg>/files：只有 debuggable 包可 run-as 删除；
+    # 非 debuggable 时保留并由下次 --regress 启动的 UseIsolatedConfig 重建/清空。
+    try:
+        rc, out = runner.run(
+            ["shell", "run-as", PACKAGE, "rm", "-rf", iso_root],
+            timeout=10.0,
+            cleanup=True,
+        )
+    except Exception as exc:
+        rc, out = 1, str(exc)
+    if rc == 0:
+        reporter.check("清理: 已删除设备侧隔离临时目录", True, iso_root)
+    else:
+        reporter.info(
+            "清理: 设备侧隔离临时目录",
+            f"run-as 不可用（非 debuggable 包），保留 {iso_root}；"
+            f"下次 --regress 启动由 UseIsolatedConfig 重建。rc={rc}, {one_line(out)}",
+        )
+
+
 def clear_logcat(runner: AdbRunner, reporter: Reporter) -> bool:
     attempts = [
         ["logcat", "-c", "-b", "all"],
@@ -829,6 +1164,8 @@ def run_lifecycle(
     if not clear_logcat(runner, reporter):
         raise TestAbort("无法建立本次 logcat 基线")
     state["logcat_cleared"] = True
+    # 记录真实外部数据目录快照，结束后比对未被污染（隔离根在内部，外部不应出现新 state 文件）。
+    state["external_files_before"] = list_device_dir(runner, DEVICE_EXTERNAL_FILES_DIR)
 
     # Case 1: forced cold start.
     force_stop(runner, reporter, "冷启动")
@@ -838,6 +1175,9 @@ def run_lifecycle(
     )
     start_activity(runner, reporter, component, "冷启动", wait=True)
     cold_pid = assert_alive_resumed(runner, reporter, "冷启动")
+    # C-02：冷启动日志里的隔离目录记录必须证明本次运行走的是应用内建隔离（--regress）。
+    cold_log = read_logcat_text(runner)
+    verify_isolation(runner, reporter, state, cold_log or "")
     loop_samples: List[Dict[str, object]] = []
     loop_samples.append(sample_resources(runner, reporter, "cold-start", cold_pid))
 
@@ -910,22 +1250,73 @@ def run_lifecycle(
 
     # Case 6: rotation via real system settings.
     assert_alive_resumed(runner, reporter, "旋转前")
+    rotation_log_before = read_logcat_text(runner)
     rotation.save(runner, reporter)
     rotation.put(runner, reporter, "accelerometer_rotation", 0)
-    runner.budget.sleep(1.0)
+    initial_degrees, initial_evidence = read_display_rotation(runner)
+    reporter.info(
+        "旋转: accelerometer_rotation=0 后当前方向",
+        f"degrees={initial_degrees}, evidence={initial_evidence}",
+    )
     assert_alive_resumed(runner, reporter, "旋转 accelerometer_rotation=0")
     for value in (0, 1, 0):
         rotation.put(runner, reporter, "user_rotation", value)
-        runner.budget.sleep(1.0)
+        expected_degrees = value * 90
+        degrees, evidence, matched = wait_for_display_rotation(
+            runner, expected_degrees
+        )
+        # 不只 settings 回读：必须断言实际屏幕方向值随 user_rotation 变化。
+        reporter.check(
+            f"旋转: user_rotation={value} 后实际屏幕方向为 {expected_degrees}°",
+            matched,
+            f"expected={expected_degrees}°, actual={degrees}, evidence={evidence}",
+        )
         assert_alive_resumed(runner, reporter, f"旋转 user_rotation={value}")
+    # 旋转窗口内 QML 警告只统计快照之后新增的 logcat 行。
+    rotation_log_after = read_logcat_text(runner)
+    if rotation_log_before is None or rotation_log_after is None:
+        reporter.check(
+            "旋转: 旋转期间无 QML 警告（logcat 可读）",
+            False,
+            "logcat 读取失败: before="
+            f"{'ok' if rotation_log_before is not None else 'fail'}, after="
+            f"{'ok' if rotation_log_after is not None else 'fail'}",
+        )
+    else:
+        if rotation_log_after.startswith(rotation_log_before):
+            delta_text = rotation_log_after[len(rotation_log_before):]
+        else:
+            delta_text = rotation_log_after
+        qml_hits = find_qml_warning_lines(delta_text)
+        reporter.check(
+            "旋转: 旋转期间无 QML 警告（logcat 增量）",
+            not qml_hits,
+            f"hits={len(qml_hits)}, "
+            f"first={one_line(qml_hits[0], 300) if qml_hits else '无'}",
+        )
+
+
 CRASH_PATTERNS = [
     ("FATAL EXCEPTION", re.compile(r"FATAL EXCEPTION")),
-    ("ANR in org.jmcomic.ui", re.compile(r"ANR in\s+org\.jmcomic\.ui\b")),
+    # native crash（tombstone）：Fatal signal 11 (SIGSEGV), code 1, fault addr ...
+    ("native Fatal signal", re.compile(r"Fatal signal")),
+    ("ANR in org.jmcomic.ui", re.compile(r"\bANR in\s+org\.jmcomic\.ui\b")),
+    ("Application Not Responding", re.compile(r"Application Not Responding")),
     (
         "Process org.jmcomic.ui ... has died",
         re.compile(r"Process\s+org\.jmcomic\.ui\b.*?has died"),
     ),
 ]
+# QML 警告常见形态（Qt 引擎 warning 经 qWarning 进 logcat）：
+#   TypeError/ReferenceError/...、Binding loop detected、QML <Type>: ...
+QML_WARNING_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "TypeError/ReferenceError/SyntaxError/RangeError",
+        re.compile(r"\b(?:TypeError|ReferenceError|SyntaxError|RangeError)\b"),
+    ),
+    ("Binding loop detected", re.compile(r"Binding loop detected")),
+    ("QML 组件警告（QML <Type>: ...）", re.compile(r"\bQML\s+[A-Za-z_][\w.]*\s*:")),
+)
 
 
 def scan_crashes(log_text: str, reporter: Reporter) -> None:
@@ -933,6 +1324,29 @@ def scan_crashes(log_text: str, reporter: Reporter) -> None:
         matches = list(pattern.finditer(log_text))
         reporter.check(
             f"崩溃扫描: 无 {label}",
+            len(matches) == 0,
+            f"hits={len(matches)}, first={first_match_line(log_text, pattern)}",
+        )
+
+
+def find_qml_warning_lines(log_text: str) -> List[str]:
+    hits: List[str] = []
+    seen = set()
+    for _label, pattern in QML_WARNING_PATTERNS:
+        for line in log_text.splitlines():
+            if pattern.search(line):
+                stripped = line.strip()
+                if stripped not in seen:
+                    seen.add(stripped)
+                    hits.append(stripped)
+    return hits
+
+
+def scan_qml_warnings(log_text: str, reporter: Reporter) -> None:
+    for label, pattern in QML_WARNING_PATTERNS:
+        matches = list(pattern.finditer(log_text))
+        reporter.check(
+            f"QML 警告扫描: 无 {label}",
             len(matches) == 0,
             f"hits={len(matches)}, first={first_match_line(log_text, pattern)}",
         )
@@ -1061,6 +1475,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     state: Dict[str, object] = {"logcat_cleared": False}
     aborted: Optional[str] = None
 
+    # P2-31：入口 activity 解析失败（包未安装/无 launcher）属于环境/前置条件，
+    # 必须在测试流程之前归类为 ENV exit 2，不能记成测试中止 exit 1。
+    try:
+        component = resolve_launcher(runner, reporter)
+    except TestAbort as exc:
+        print(
+            f"ENV FAIL | 无法解析 launchable activity，exit 2 | {one_line(exc)}",
+            flush=True,
+        )
+        return 2
+
     unique_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     artifact_dir = Path(__file__).resolve().parent / "_artifacts" / unique_id
     log_path = artifact_dir / "lifecycle-logcat.txt"
@@ -1092,9 +1517,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ),
         flush=True,
     )
+    print(f"INFO | 隔离模式 | jm.args={ISOLATED_LAUNCH_ARGS!r}", flush=True)
 
     try:
-        component = resolve_launcher(runner, reporter)
         run_lifecycle(runner, reporter, component, args, state, rotation)
     except TestAbort as exc:
         aborted = str(exc)
@@ -1115,6 +1540,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     log_text, log_ok = capture_logcat(runner, reporter, log_path)
     if bool(state.get("logcat_cleared")) and log_ok:
         scan_crashes(log_text, reporter)
+        scan_qml_warnings(log_text, reporter)
+        check_external_not_polluted(runner, reporter, state)
     else:
         reporter.check(
             "崩溃扫描: 本次 logcat 窗口有效",
@@ -1123,6 +1550,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
 
     cleanup_app(runner, reporter)
+    # C-02：finally 清理设备侧产物（外部 regress-result.log，尽力删除隔离目录）
+    cleanup_device_isolation(runner, reporter, state, log_text)
 
     elapsed = time.monotonic() - budget.started
     reporter.info(

@@ -15,6 +15,7 @@
 6. 自定义缓存目录搬迁：整搬 / 合并且不覆盖
 """
 import os
+import posixpath
 import sys
 import tempfile
 
@@ -24,6 +25,13 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 os.environ.setdefault("JMCOMIC_ANDROID", "1")   # 让 platform_mobile 走 Android 语义
 
 from tools import platform_mobile  # noqa: E402
+
+Passed = [0]
+
+
+def Ok(text):
+    Passed[0] += 1
+    print(text)
 
 
 def FreshDir():
@@ -67,7 +75,7 @@ def TestPackage():
             os.environ[env] = old
         else:
             os.environ.pop(env, None)
-    print("[ok] _PkgFromPrivate 包名推导(含非法形状)")
+    Ok("[ok] _PkgFromPrivate 包名推导(含非法形状)")
 
 
 def TestCacheMigrateWhole():
@@ -79,7 +87,7 @@ def TestCacheMigrateWhole():
     assert Read(os.path.join(newBase, "book", "123", "0001.jpg")) == "old-page"
     assert Read(os.path.join(newBase, "waifu2x", "book", "123")) == "old-waifu"
     assert not os.path.exists(oldBase), "旧目录应该被搬空删掉"
-    print("[ok] 旧缓存整体搬到外部缓存目录")
+    Ok("[ok] 旧缓存整体搬到外部缓存目录")
 
 
 def TestCacheMigrateMerge():
@@ -96,7 +104,7 @@ def TestCacheMigrateMerge():
     assert Read(os.path.join(newBase, "waifu2x", "book", "123")) == "old-waifu"
     assert Read(os.path.join(newBase, "book", "123", "cover")) == "old-cover"
     assert not os.path.exists(oldBase), "搬完旧目录要删掉"
-    print("[ok] 新目录非空时逐项合并且不覆盖已有文件")
+    Ok("[ok] 新目录非空时逐项合并且不覆盖已有文件")
 
 
 def TestCacheMigrateSameDir():
@@ -107,7 +115,7 @@ def TestCacheMigrateSameDir():
     assert platform_mobile.WaitCacheMigrate()
     assert Read(os.path.join(oldBase, "book", "123", "0001.jpg")) == "old-page", \
         "新旧同一个目录时不能被搬走"
-    print("[ok] 新旧是同一个目录时原地不动")
+    Ok("[ok] 新旧是同一个目录时原地不动")
 
 
 def TestCacheMigrateNothing():
@@ -115,19 +123,51 @@ def TestCacheMigrateNothing():
     platform_mobile._MigrateCacheToExternal(root, cacheBase)
     assert platform_mobile.WaitCacheMigrate()
     assert not os.path.exists(os.path.join(cacheBase, "jmcomic-qt"))
-    print("[ok] 没有旧缓存时不创建新目录")
+    Ok("[ok] 没有旧缓存时不创建新目录")
+
+
+def _WithPosixPath(func):
+    """ 在 POSIX 路径语义下运行 func()(模拟 Android/Linux 宿主)
+
+    NormalizeLocalPath / IsInternalDataPath 按 Android 的绝对路径语义编写：
+    Windows 宿主上 os.path.isabs("/data/...") 为 False、normpath 还会把 / 换成 \，
+    直接拿 POSIX 路径断言会假红。这里只在调用期间把 platform_mobile 用到的
+    os.path 换成 posixpath，验证的仍是产品代码本身。
+    """
+    class _PosixOs(object):
+        path = posixpath
+
+    realOs = platform_mobile.os
+    platform_mobile.os = _PosixOs
+    try:
+        return func()
+    finally:
+        platform_mobile.os = realOs
 
 
 def TestPathHelpers():
-    assert platform_mobile.NormalizeLocalPath("  /tmp/x/../y  ") == os.path.normpath("/tmp/y")
+    # 本机语义：用当前平台真实绝对路径做期望(Win/Linux 都成立)，不写死 /tmp/...
+    base = FreshDir()
+    messy = "  " + os.path.join(base, "x", "..", "y") + "  "
+    expected = os.path.normpath(os.path.join(base, "y"))
+    assert platform_mobile.NormalizeLocalPath(messy) == expected, \
+        (platform_mobile.NormalizeLocalPath(messy), expected)
     assert platform_mobile.NormalizeLocalPath("relative/path") == "", "相对路径必须拒绝"
     assert platform_mobile.NormalizeLocalPath("") == ""
     assert platform_mobile.NormalizeLocalPath("saf://t1/a/b") == "saf://t1/a/b"
 
-    assert platform_mobile.IsInternalDataPath("/data/user/0/org.jmcomic.qt/files/JMComic")
-    assert platform_mobile.IsInternalDataPath("/data/data/org.jmcomic.qt/files")
-    assert not platform_mobile.IsInternalDataPath("/storage/emulated/0/Android/data/org.jmcomic.qt/files")
-    assert not platform_mobile.IsInternalDataPath("")
+    # Android 内部私有目录识别按 POSIX 语义：Windows 上用 posixpath 模拟宿主
+    def PosixChecks():
+        posixBase = "/" + FreshDir().replace("\\", "/").lstrip("/")
+        assert platform_mobile.NormalizeLocalPath("  " + posixBase + "/x/../y  ") == \
+            posixpath.normpath(posixBase + "/y")
+        assert platform_mobile.IsInternalDataPath("/data/user/0/org.jmcomic.qt/files/JMComic")
+        assert platform_mobile.IsInternalDataPath("/data/data/org.jmcomic.qt/files")
+        assert not platform_mobile.IsInternalDataPath(
+            "/storage/emulated/0/Android/data/org.jmcomic.qt/files")
+        assert not platform_mobile.IsInternalDataPath("")
+
+    _WithPosixPath(PosixChecks)
 
     root = FreshDir()
     deep = os.path.join(root, "a", "b")
@@ -143,7 +183,7 @@ def TestPathHelpers():
         f.write("x")
     ok, _ = platform_mobile.EnsureWritableDir(blocked)
     assert not ok, "同名文件占位时不能算可写目录"
-    print("[ok] 路径规范化 / 内部目录识别 / 真实可写校验")
+    Ok("[ok] 路径规范化 / 内部目录识别 / 真实可写校验")
 
 
 def TestSavePathNormalize():
@@ -160,7 +200,7 @@ def TestSavePathNormalize():
 
     got, changed = platform_mobile.NormalizeAndroidSavePath("relative", external=ext)
     assert got == os.path.normpath(ext) and changed
-    print("[ok] 下载目录默认值/历史内部路径 -> 外部存储")
+    Ok("[ok] 下载目录默认值/历史内部路径 -> 外部存储")
 
 
 def TestCacheSetting():
@@ -168,21 +208,29 @@ def TestCacheSetting():
     from tools import cache_path
 
     oldXDG = os.environ.get("XDG_CACHE_HOME", "")
+    oldSavePath = Setting.SavePath._value
     cacheBase = FreshDir()
     os.environ["XDG_CACHE_HOME"] = cacheBase
+    if sys.platform == "win32":
+        # Windows 桌面默认缓存是 <SavePath>/cache(不读 XDG_CACHE_HOME)：
+        # 把 SavePath 指到临时绝对目录，期望值按平台算
+        Setting.SavePath._value = cacheBase
+        expectedDefault = os.path.join(cacheBase, "cache")
+    else:
+        expectedDefault = os.path.join(cacheBase, "jmcomic-qt")
     Setting.CachePathTree._value = ""
     Setting.CachePathTree.setV = ""
     Setting.CachePath._value = ""
     Setting.CachePath.setV = ""
     Setting._cachePathResolved = ""
-    default = Setting.GetCachePath()
-    assert default == os.path.join(cacheBase, "jmcomic-qt"), default
-    assert not Setting.IsCustomCachePath()
 
     # 不能把配置写进真实 config.ini
     oldSave = Setting.SaveSettingV
     Setting.SaveSettingV = staticmethod(lambda item: None)
     try:
+        default = Setting.GetCachePath()
+        assert default == expectedDefault, default
+        assert not Setting.IsCustomCachePath()
         customBase = FreshDir()
         ok, reason, oldPath, newPath, moving = cache_path.SetBase(customBase)
         assert ok, reason
@@ -190,27 +238,28 @@ def TestCacheSetting():
         assert Setting.CachePath.value == newPath
         assert Setting.GetCachePath() == newPath
         assert Setting.IsCustomCachePath()
-        print("[ok] 自定义缓存目录生效(直接写新目录): {}".format(newPath))
+        Ok("[ok] 自定义缓存目录生效(直接写新目录): {}".format(newPath))
 
         # 选回默认目录 = 恢复默认值，配置里不留死路径
         ok, reason, _, newPath, _ = cache_path.SetBase(cacheBase)
         assert ok, reason
         assert Setting.CachePath.value == "", "选回默认目录时配置要清空"
         assert newPath == default
-        print("[ok] 选回默认目录 -> 配置清空、回到默认值")
+        Ok("[ok] 选回默认目录 -> 配置清空、回到默认值")
 
         # 非法路径不改变配置
         Setting.CachePath.SetValue("")
         ok, reason, _, _, _ = cache_path.SetBase("relative/cache")
         assert not ok and reason
         assert Setting.GetCachePath() == default, "非法路径不能生效"
-        print("[ok] 非法缓存路径被拒绝，配置不变")
+        Ok("[ok] 非法缓存路径被拒绝，配置不变")
     finally:
         # 先清配置再恢复写入函数，避免把测试值写进真实 config.ini
         Setting.CachePath.SetValue("")
         Setting._cachePathResolved = ""
         Setting._cachePathRejected = ""
         Setting.SaveSettingV = oldSave
+        Setting.SavePath._value = oldSavePath
         cache_path.WaitMigrate()
         if oldXDG:
             os.environ["XDG_CACHE_HOME"] = oldXDG
@@ -227,6 +276,10 @@ def TestCacheSaf():
              "UriDisplayName", "IoExists")
     old = {name: getattr(saf_bridge, name) for name in names}
     oldSave = Setting.SaveSettingV
+    oldSavePath = Setting.SavePath._value
+    if sys.platform == "win32":
+        # Windows 默认缓存依赖绝对 SavePath，否则 Reset 拿不到可用默认目录
+        Setting.SavePath._value = FreshDir()
     saf_bridge.IsSupported = lambda: True
     saf_bridge.IoMakedirs = lambda uri, rel: True
     saf_bridge.IoWrite = lambda uri, rel, data: True
@@ -249,18 +302,19 @@ def TestCacheSaf():
         assert Setting.CacheTreeKey() == "t9"
         assert Setting.GetCachePath() == newPath
         assert Setting.GetCacheDisplayPath().endswith("jmcomic-qt")
-        print("[ok] SAF 缓存目录直接写 saf://<key>/jmcomic-qt")
+        Ok("[ok] SAF 缓存目录直接写 saf://<key>/jmcomic-qt")
 
         ok, reason, _, back, _ = cache_path.Reset()
         assert ok, reason
         assert not Setting.CachePathTree.value, "恢复默认要清掉 SAF 授权配置"
         assert back == Setting.GetDefaultCachePath()
-        print("[ok] 恢复默认缓存目录清空 SAF 配置")
+        Ok("[ok] 恢复默认缓存目录清空 SAF 配置")
     finally:
         Setting.CachePathTree.SetValue("")
         Setting.CachePathTreeName.SetValue("")
         Setting.CachePath.SetValue("")
         Setting.SaveSettingV = oldSave
+        Setting.SavePath._value = oldSavePath
         for name, value in old.items():
             setattr(saf_bridge, name, value)
         cache_path.WaitMigrate()
@@ -288,21 +342,28 @@ def TestCacheCustomMigrate():
     assert cache_path.WaitMigrate()
     assert Read(os.path.join(newBase, "book", "2")) == "page2"
     assert not os.path.exists(oldBase)
-    print("[ok] 换自定义缓存目录时整搬/合并且不覆盖")
+    Ok("[ok] 换自定义缓存目录时整搬/合并且不覆盖")
 
 
 def main():
-    TestPackage()
-    TestCacheMigrateWhole()
-    TestCacheMigrateMerge()
-    TestCacheMigrateSameDir()
-    TestCacheMigrateNothing()
-    TestPathHelpers()
-    TestSavePathNormalize()
-    TestCacheSetting()
-    TestCacheSaf()
-    TestCacheCustomMigrate()
+    Passed[0] = 0
+    try:
+        TestPackage()
+        TestCacheMigrateWhole()
+        TestCacheMigrateMerge()
+        TestCacheMigrateSameDir()
+        TestCacheMigrateNothing()
+        TestPathHelpers()
+        TestSavePathNormalize()
+        TestCacheSetting()
+        TestCacheSaf()
+        TestCacheCustomMigrate()
+    except AssertionError as es:
+        print("FAIL: {}".format(es))
+        print("PASS {} / FAIL 1 / SKIP 0".format(Passed[0]))
+        return 1
     print("下载/缓存目录回归: PASS")
+    print("PASS {} / FAIL 0 / SKIP 0".format(Passed[0]))
     return 0
 
 

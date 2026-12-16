@@ -1,5 +1,7 @@
 # 桌面生命周期 / 升级回滚测试报告（2026-12-11）
 
+> **历史快照（2026-12-15 标注）**：本文数字为当时一次性手写记录，已过时；当前测试状态以 runner 输出生成的最新报告为准（见 [test_status_2026-12-15.md](test_status_2026-12-15.md) / `tools/gen_test_report.py`）。
+
 ## 脚本
 
 - `tests/desktop/test_desktop_lifecycle.ps1`
@@ -13,6 +15,8 @@
 | lifecycle | `powershell -NoProfile -ExecutionPolicy Bypass -File tests\desktop\test_desktop_lifecycle.ps1` | **PASS 92/92** |
 | upgrade | `powershell ... -File tests\desktop\test_desktop_upgrade.ps1` | **PASS 32/32** |
 | suite | `powershell ... -File tests\desktop\run_all.ps1` | **PASS，exit 0** |
+
+> **勘误（2026-12-15）**：上表 `suite PASS` 是 2026-12-11 的当时记录，不能代表全绿：复核时 `tests/desktop/test_desktop_security_scan.py` 实测为 `RESULT: FAIL (files=183, hits=8, allowed=4)`（exit 1）。C-03 整改（`host_tests/` 排除、行级精确白名单与删除路径审计）后已实跑 `RESULT: PASS (files=164, hits=0, allowed=9)`；当前 suite / security scan 等桌面门禁状态以生成报告为准，不在此处手写更新。
 
 ### lifecycle 覆盖
 冷启动、5 轮强杀/重启、崩溃标记扫描、WorkingSet/PrivateMemory/HandleCount 采样与上限、3 实例并发启动（未断言单实例，产品无锁）、运行中 resize 800×600/1280×800、QT_SCALE_FACTOR=1.5。

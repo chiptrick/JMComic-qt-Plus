@@ -45,6 +45,7 @@ public:
     QString CurrentBase() const { return bases_.value(baseIndex_); }
 
     // 纯函数：从 HTML 里抽 toastr 文案。返回 (是否有 success 提示, 文案)。
+    // 参数里的 JS 转义（如 \" \\ \n）会还原成字面字符；
     // 多条 error 用换行拼接（与 Python 的 "\n".join 一致）。
     static QPair<bool, QString> ParseToastr(const QByteArray &html);
 

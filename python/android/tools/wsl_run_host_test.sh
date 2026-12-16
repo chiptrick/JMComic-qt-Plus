@@ -19,4 +19,6 @@ export PYTHONPATH="$SRC/android:$SRC/src"
 echo "lib:  $JM_SR_QNN_LIB"
 echo "ORT:  $ORT"
 "$VPY" "$JM_REPO/android/tools/host_test_sr_qnn.py"
-echo "host_test exit=$?"
+rc=$?
+echo "host_test exit=$rc"
+exit $rc

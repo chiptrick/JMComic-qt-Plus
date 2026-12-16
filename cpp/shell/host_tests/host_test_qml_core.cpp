@@ -1,7 +1,8 @@
 // 纯逻辑宿主测试：SearchHistory / HistoryStore / UiPrefs。
 // 配置目录用 JM_UI_CONFIG 隔离到 QTemporaryDir；数据目录用 Qt 的
 // QStandardPaths test mode 隔离（D8：AppPaths::DataDir 不读 JM_UI_CONFIG），
-// 全程不触网，也不会读写用户真实的 ui.ini / history.json。
+// 并显式设置 JM_DATA_DIR。临时目录统一建在系统临时目录（QDir::tempPath()），
+// 不落在仓库/build 目录内；全程不触网，也不会读写用户真实的 ui.ini / history.json。
 // 跑法：cpp\shell\host_tests\build-win\host_test_qml_core.exe   退出码 0 = 全 PASS
 #include <QCoreApplication>
 #include <QDir>
@@ -18,12 +19,15 @@
 #include "../ui/search_history.h"
 #include "../ui/ui_prefs.h"
 
+static int g_pass = 0;
 static int g_fail = 0;
 #define CHECK(cond)                                                              \
     do {                                                                         \
         if (!(cond)) {                                                           \
             std::fprintf(stderr, "FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); \
             ++g_fail;                                                            \
+        } else {                                                                 \
+            ++g_pass;                                                            \
         }                                                                        \
     } while (0)
 
@@ -50,12 +54,12 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("JMComicTest"));
     QCoreApplication app(argc, argv);
 
-    QTemporaryDir tmp(QDir(QCoreApplication::applicationDirPath())
+    QTemporaryDir tmp(QDir(QDir::tempPath())
                           .filePath(QStringLiteral("tmp-core-XXXXXX")));
     if (!tmp.isValid()) { std::fprintf(stderr, "FAIL cannot create temp dir\n"); return 2; }
     qputenv("JM_UI_CONFIG", QDir(tmp.path()).filePath(QStringLiteral("cfg")).toUtf8());
     // 显式数据目录覆盖：验证 D8 的修复入口本身。
-    QTemporaryDir dataTmp(QDir(QCoreApplication::applicationDirPath())
+    QTemporaryDir dataTmp(QDir(QDir::tempPath())
                               .filePath(QStringLiteral("tmp-data-XXXXXX")));
     if (!dataTmp.isValid()) { std::fprintf(stderr, "FAIL cannot create data dir\n"); return 2; }
     qputenv("JM_DATA_DIR", dataTmp.path().toUtf8());
@@ -65,16 +69,29 @@ int main(int argc, char **argv)
     const QString ini = AppPaths::ConfigFile(QStringLiteral("ui.ini"));
     CHECK(!ini.isEmpty());
 
-    // 数据目录必须严格等于 JM_DATA_DIR；否则 --regress / 宿主测试会写真实数据。
+    // 配置/数据目录必须严格落在隔离的临时目录内；否则 --regress / 宿主测试会写真实数据。
     const QString dataDir = AppPaths::DataDir();
+    const QString cfgDir = AppPaths::ConfigDir();
+    const QString tmpBase = QDir(QDir::tempPath()).absolutePath();
     const bool dataIsolated = QDir(dataDir).absolutePath()
-        == QDir(dataTmp.path()).absolutePath();
-    std::printf("configDir=%s\ndataDir=%s (isolated=%s)\n",
-                qPrintable(AppPaths::ConfigDir()), qPrintable(dataDir),
-                dataIsolated ? "yes" : "no");
+            == QDir(dataTmp.path()).absolutePath()
+        && QDir(dataDir).absolutePath().startsWith(tmpBase, Qt::CaseInsensitive);
+    const bool cfgIsolated = !cfgDir.isEmpty()
+        && QDir(cfgDir).absolutePath()
+               == QDir(QDir(tmp.path()).filePath(QStringLiteral("cfg"))).absolutePath()
+        && QDir(cfgDir).absolutePath().startsWith(tmpBase, Qt::CaseInsensitive);
+    std::printf("configDir=%s (isolated=%s)\ndataDir=%s (isolated=%s)\n",
+                qPrintable(cfgDir), cfgIsolated ? "yes" : "no",
+                qPrintable(dataDir), dataIsolated ? "yes" : "no");
+    CHECK(cfgIsolated);
     CHECK(dataIsolated);
     if (dataIsolated)
         QDir(dataDir).remove(QStringLiteral("history.json"));
+    if (!cfgIsolated || !dataIsolated) {
+        std::printf("\nhost_test_qml_core: ISOLATION FAILURE\n");
+        std::printf("PASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
+        return 2;
+    }
 
     // ---------------- SearchHistory：MRU / 去重 / 容量 / 落盘 ----------------
     std::printf("== SearchHistory ==\n");
@@ -196,5 +213,6 @@ int main(int argc, char **argv)
 
     std::printf(g_fail == 0 ? "\nhost_test_qml_core: ALL PASS\n"
                             : "\nhost_test_qml_core: %d FAILURE(S)\n", g_fail);
+    std::printf("PASS %d / FAIL %d / SKIP 0\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

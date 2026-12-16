@@ -2395,7 +2395,11 @@ bool EnsureModel(const QString &want)
 #else
     const bool allowOrtQnn = true;
 #endif
-    if (!wantOv && allowOrtQnn && QnnUsable()) {
+    // 显式 vulkan 偏好不试 QNN，也不该让 QnnUsable() 的探测结果覆盖已写好的
+    // Vulkan 回退原因（否则 note 会变成"onnxruntime 未包含 QNN EP"）。
+    const bool probeQnn = pref == QLatin1String("auto") || pref == QLatin1String("qnn")
+                          || pref == QLatin1String("cpu");
+    if (!wantOv && allowOrtQnn && probeQnn && QnnUsable()) {
         for (int tier = 3; tier >= 0 && !madeIt; --tier) {
             QString why;
             if (createSession(true, tier, &why)) {

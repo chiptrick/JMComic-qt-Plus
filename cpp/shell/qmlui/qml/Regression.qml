@@ -42,8 +42,9 @@ Item {
     property var searchField: null
     property string longPayload: ""
     property string blankQueryBefore: ""
-
-    property int confirmedCount: 0
+    property bool blankIdleBefore: false
+    property var pageConfirm: null
+    property var searchPageItem: null
     property int baselineTasks: 0
     property int resumedState: -1
     property string dlDir: ""
@@ -58,23 +59,41 @@ Item {
     property bool appBusyAfterLogin: false
     property var toastId1: 0
     property var toastId2: 0
-    property int proxyToastCount: 0
     property string proxySelectedBefore: ""
     property int categoryTotalBefore: -1
+    // E-04：AppBusy 淡入/淡出中间态由 opacityChanged 事件记录，不再按固定毫秒采样
+    property bool busySawRise: false
+    property bool busySawFade: false
+    // D-09：各业务场景快照（对象字段在步骤 run/verify 间传递）
+    property var d09: ({})
 
     readonly property string fakeAlbum: "regress-album"
     readonly property string fakeChapter: "regress-chapter"
     readonly property string fakeKey: fakeAlbum + "/" + fakeChapter
     readonly property string deadHost: "127.0.0.1:1"
+    // D-09 详情夹具（真实 /album 明文 JSON，经 ParseAlbumPayload → AlbumReady）
+    readonly property string d09AlbumJson: '{"id":"d09-album","name":"D-09 业务回归作品","author":"回归作者","description":"D-09 测试夹具","tags":["回归","业务"],"series":[{"id":"d09-ch1","name":"","sort":"1"},{"id":"d09-ch2","name":"","sort":"2"}],"total_photos":4,"likes":3,"total_views":88,"comment_total":1,"price":20,"purchased":false,"liked":false,"series_id":"0"}'
+    readonly property string d09OldAlbumJson: '{"id":"d09-old-album","name":"旧详情作品","author":"旧作者","description":"旧作品简介","tags":["旧"],"series":[{"id":"d09-old-ch1","name":"","sort":"1"}],"total_photos":1,"likes":42,"total_views":10,"comment_total":0,"price":0,"purchased":false,"liked":true,"series_id":"999"}'
+    readonly property string d09NewAlbumJson: '{"id":"d09-new-album","name":"新详情作品","author":"新作者","description":"新作品简介","tags":["新"],"series":[{"id":"d09-new-ch1","name":"","sort":"1"}],"total_photos":2,"likes":7,"total_views":20,"comment_total":0,"price":0,"purchased":false,"liked":false,"series_id":"0"}'
 
-    // 危险操作确认框：与页面里用的是同一个组件，danger=true 时默认聚焦「取消」。
-    // 隐藏探针：只用于验证加载指示器的淡出时序，不参与页面布局。
+    // 隐藏探针：只用于验证加载指示器的淡入/淡出时序，不参与页面布局。
     AppBusy {
         id: busyProbe
         x: -1000
         y: -1000
         size: 16
         running: false
+    }
+
+    // E-04：监听真实 opacityChanged 信号记录中间态（替代 durationFast*0.4 定时采样）。
+    Connections {
+        target: busyProbe
+        function onOpacityChanged() {
+            if (busyProbe.running && busyProbe.opacity > 0 && busyProbe.opacity < 1)
+                root.busySawRise = true
+            if (!busyProbe.running && busyProbe.opacity > 0 && busyProbe.opacity < 1)
+                root.busySawFade = true
+        }
     }
 
     RegressionGrid {
@@ -100,20 +119,6 @@ Item {
     TestBackKey { id: suiteBackKey }
     TestApiParityUi { id: suiteApiParityUi }
     TestStartupHome { id: suiteStartupHome }
-
-    Connections {
-        target: Proxy
-        function onToast(text, tone) { root.proxyToastCount += 1 }
-    }
-
-    ConfirmDialog {
-        id: dangerConfirm
-        title: qsTr("删除下载任务")
-        message: qsTr("回归用确认框：只打开与关闭，不会真的删任何东西。")
-        confirmText: qsTr("删除")
-        danger: true
-        onConfirmed: root.confirmedCount += 1
-    }
 
     Timer {
         id: tick
@@ -317,6 +322,121 @@ Item {
         return all.length > 0 ? all[0] : null
     }
 
+    // ---------------------------------------------------------------- D-09 通用断言辅助
+    function toastLogHas(log, source, tone, textPart) {
+        if (!log)
+            return false
+        for (var i = 0; i < log.length; ++i) {
+            var parts = String(log[i]).split("|")
+            if (parts.length < 3)
+                continue
+            if (parts[0] !== source || parts[1] !== tone)
+                continue
+            var body = parts.slice(2).join("|")
+            if (textPart === undefined || textPart === "" || body.indexOf(textPart) >= 0)
+                return true
+        }
+        return false
+    }
+
+    function countToastLog(log, source, tone) {
+        var n = 0
+        if (!log)
+            return 0
+        for (var i = 0; i < log.length; ++i) {
+            var parts = String(log[i]).split("|")
+            if (parts.length >= 3 && parts[0] === source && parts[1] === tone)
+                n += 1
+        }
+        return n
+    }
+
+    function toastModelHas(tone, textPart) {
+        for (var i = 0; i < Toasts.model.count; ++i) {
+            var t = Toasts.model.get(i)
+            if (tone !== "" && tone !== undefined && t.tone !== tone)
+                continue
+            if (textPart !== undefined && textPart !== ""
+                    && String(t.text).indexOf(textPart) < 0)
+                continue
+            return true
+        }
+        return false
+    }
+
+    function toastModelSummary() {
+        var out = []
+        for (var i = 0; i < Toasts.model.count; ++i) {
+            var t = Toasts.model.get(i)
+            out.push(t.tone + ":" + t.text)
+        }
+        return "[" + out.join(" ; ") + "]"
+    }
+
+    // 递归扫描页面项树（children），按谓词收集对象（EmptyState / 按钮 / 文本等）。
+    function scanItems(obj, predicate, depth, out) {
+        var d = depth || 0
+        var acc = out || []
+        if (!obj || d > 24)
+            return acc
+        try {
+            if (predicate(obj))
+                acc.push(obj)
+        } catch (e) {
+            // 内部对象属性访问可能抛错：跳过即可
+        }
+        var kids = obj.children
+        if (!kids)
+            return acc
+        for (var i = 0; i < kids.length; ++i) {
+            var c = kids[i]
+            if (!c || c === obj)
+                continue
+            root.scanItems(c, predicate, d + 1, acc)
+        }
+        return acc
+    }
+
+    function isEmptyStateItem(o) {
+        return o !== null && o !== undefined
+            && o.title !== undefined && o.description !== undefined
+            && o.actionText !== undefined && o.iconName !== undefined
+            && o.tone !== undefined && o.opacity !== undefined
+            && o.visible !== undefined
+    }
+
+    // 查找「已完全淡入可见」的空态组件；title 传 undefined 表示任意可见空态。
+    function findEmptyState(page, title) {
+        if (!page)
+            return null
+        var all = root.scanItems(page, root.isEmptyStateItem, 0, [])
+        for (var i = 0; i < all.length; ++i) {
+            var e = all[i]
+            if (e.visible !== true || e.opacity < 0.9)
+                continue
+            if (title === undefined || e.title === title)
+                return e
+        }
+        return null
+    }
+
+    function hasVisibleEmptyState(page, title) {
+        return root.findEmptyState(page, title) !== null
+    }
+
+    function emptyStateSummary(page) {
+        if (!page)
+            return "(page=null)"
+        var all = root.scanItems(page, root.isEmptyStateItem, 0, [])
+        var out = []
+        for (var i = 0; i < all.length; ++i) {
+            var e = all[i]
+            if (e.visible === true && e.opacity > 0.01)
+                out.push("'" + e.title + "(" + e.opacity.toFixed(2) + ")'")
+        }
+        return "[" + out.join(",") + "]"
+    }
+
     function buildSuite(id) {
         if (id === "reader-autoscroll")
             suiteAutoScroll.build(root)
@@ -367,6 +487,11 @@ Item {
                 return true
             p = p.parent
         }
+        // 无人值守回归时 OS 可能瞬时抢走窗口激活：此时 Window.activeFocusItem
+        // 会变空/失效，但页面仍持有 restoreFocus 设置上的逻辑焦点（item.focus）。
+        // 仅在窗口确实未激活时回退到逻辑焦点判定；页面未设焦点仍会 FAIL。
+        if (host.active === false && item.focus === true)
+            return true
         return false
     }
 
@@ -381,7 +506,9 @@ Item {
     function pageStep(id) {
         return {
             name: "页面 " + id,
-            wait: 260,
+            // 450ms：覆盖 StackView 转场（最长 240ms）与冷启动首轮的布局/焦点落定余量
+            // （原 260ms 在多视口矩阵首个冷进程、360x640 的 proxy 页曾偶发焦点未落定）。
+            wait: 450,
             run: function() {
                 Regress.blockNetwork()
                 host.openPage(id)
@@ -437,14 +564,28 @@ Item {
                               "主题 " + key + " 写回",
                               mode + "+" + accent,
                               Theme.mode + "+" + Theme.accentName)
-                // system 模式的深浅跟随系统，这里只要求它自洽且令牌齐全。
-                var expectDark = mode === "dark" ? true : (mode === "light" ? false : Theme.dark)
-                var expectName = (expectDark ? "dark_" : "light_") + accent
-                Regress.check(Theme.dark === expectDark && Theme.themeName === expectName
-                              && Theme.bg.toString() !== "" && Theme.accent.toString() !== ""
+                // system 模式的深浅跟随系统：不断言系统当前该深还是浅，只要求
+                // themeName 与实际选择的深浅令牌一致（dark_/light_ + accent）且令牌非空；
+                // dark/light 模式保持明确期望（不再写 Theme.dark === Theme.dark 式自证）。
+                var expectName = ""
+                var nameOk = false
+                if (mode === "dark") {
+                    expectName = "dark_" + accent
+                    nameOk = Theme.dark === true && Theme.themeName === expectName
+                } else if (mode === "light") {
+                    expectName = "light_" + accent
+                    nameOk = Theme.dark === false && Theme.themeName === expectName
+                } else {
+                    expectName = (Theme.dark ? "dark_" : "light_") + accent
+                    nameOk = Theme.themeName === expectName
+                }
+                Regress.check(nameOk && Theme.bg.toString() !== ""
+                              && Theme.accent.toString() !== ""
                               && Theme.text.toString() !== "",
                               "主题 " + key + " 令牌随之变化",
-                              expectName, Theme.themeName)
+                              mode === "system" ? ("themeName 与实际深浅一致且令牌非空")
+                                                : expectName,
+                              Theme.themeName + " dark=" + Theme.dark)
                 Regress.check(warn === "",
                               "主题 " + key + " 切换无 QML 错误",
                               "无 QML 错误", warn)
@@ -457,10 +598,17 @@ Item {
         }
     }
 
+    // E-05：只断言布局不变量，不复制 ComicGrid 的列数公式 / 600dp 断点阈值。
+    // 产品调整断点或换公式时本用例不假失败；若声明列数与实际排布不符、delegate
+    // 重叠/不等宽、行未铺满（空出一整格）或横向溢出，则仍会失败。
     function gridWidthStep(w) {
         return {
             name: "作品网格 " + w + "dp",
-            wait: 220,
+            wait: 1500,
+            until: function() {
+                var r = gridProbe.report()
+                return r.ok && r.width === w && r.firstRow >= 1
+            },
             run: function() {
                 Regress.blockNetwork()
                 gridProbe.seed(48)
@@ -472,27 +620,44 @@ Item {
                               "GridView + 第一行 delegate", r.ok ? "ok" : r.reason)
                 if (!r.ok)
                     return
-                // 窄屏（<600dp）单列；其余宽度至少两列
-                var expected = w < 600
-                               ? 1
-                               : Math.max(2, Math.floor(w / (r.minCellWidth + r.spacing)))
-                Regress.check(r.columns === expected,
-                              "[GRID] " + w + "dp 计算列数",
-                              String(expected), String(r.columns))
-                Regress.check(r.capacity === r.columns,
-                              "[GRID] " + w + "dp GridView 实际容量",
-                              String(r.columns), "capacity=" + r.capacity
-                              + " cellWidth=" + r.cellWidth)
-                Regress.check(r.firstRow === r.columns,
-                              "[GRID] " + w + "dp 第一行实际 delegate 数",
-                              String(r.columns), "firstRow=" + r.firstRow
-                              + " children=" + r.contentChildren + "/" + r.viewCount
-                              + " minY=" + r.minY + " x=[" + r.firstXs + "]")
+                Regress.check(r.columns >= 1 && r.capacity === r.columns
+                              && r.firstRow === r.columns,
+                              "[GRID] " + w + "dp 首行 delegate 数 == 实际 capacity == 声明 columns",
+                              "columns == capacity == firstRow",
+                              "columns=" + r.columns + " capacity=" + r.capacity
+                              + " firstRow=" + r.firstRow
+                              + " cellWidth=" + r.cellWidth
+                              + " viewCellWidth=" + r.viewCellWidth)
+                Regress.check(r.cellWidth > 0 && r.cellWidth <= r.width
+                              && r.viewCellWidth >= r.cellWidth,
+                              "[GRID] " + w + "dp cellWidth 合法且 ≤ 探测宽度",
+                              "0 < cellWidth <= width 且 viewCellWidth >= cellWidth",
+                              "cellWidth=" + r.cellWidth + " viewCellWidth="
+                              + r.viewCellWidth + " width=" + r.width)
+                Regress.check(r.widthsOk,
+                              "[GRID] " + w + "dp 首行 delegate 等宽且等于 cellWidth",
+                              "delegate 宽度一致（±1）== cellWidth",
+                              "widths=[" + r.widths + "] cellWidth=" + r.cellWidth)
+                Regress.check(r.overlaps === 0,
+                              "[GRID] " + w + "dp 首行 delegate 无重叠",
+                              "overlaps=0",
+                              "overlaps=" + r.overlaps + " minGap="
+                              + r.minGap.toFixed(1) + " xs=[" + r.firstXs + "]")
+                // 铺满不变量：右侧余量非负、不超过间距 + 列数量化误差，且小于一整格
+                //（小于一格 = 没有空出一整列；不依赖产品怎么算 columns）。
                 var gap = r.width - r.rightEdge
-                var limit = r.spacing + r.columns + 2
-                Regress.check(gap >= 0 && gap <= limit,
-                              "[GRID] " + w + "dp 右侧余量",
-                              "0.." + limit, "gap=" + gap.toFixed(1))
+                var roundLimit = r.spacing + r.columns + 2
+                Regress.check(gap >= -1 && gap <= roundLimit && gap < r.viewCellWidth + 1,
+                              "[GRID] " + w + "dp 每行铺满且右侧余量合理（未空出一整格）",
+                              "-1 <= gap <= " + roundLimit + " 且 gap < viewCellWidth+1",
+                              "gap=" + gap.toFixed(1) + " spacing=" + r.spacing
+                              + " viewCellWidth=" + r.viewCellWidth)
+                var b = Regress.boundsViolations(gridProbe, 24)
+                Regress.check(b.left.length === 0 && b.right.length === 0,
+                              "[GRID] " + w + "dp 无横向溢出",
+                              "left/right 均为空",
+                              "left=" + b.left.join(";") + " right="
+                              + b.right.join(";"))
             }
         }
     }
@@ -508,8 +673,18 @@ Item {
         steps = []
 
         if (gridOnly) {
-            Regress.note("== [GRID] 作品网格列数（计算 vs 实际排布）")
-            addStep("阻断网络", function() { Regress.blockNetwork() }, null, 0)
+            Regress.note("== [GRID] 作品网格布局不变量（声明列数 vs 实际排布）")
+            addStep("阻断网络", function() { Regress.blockNetwork() }, function() {
+                Regress.check(Regress.apiDomain() === root.deadHost,
+                              "gridcheck 运行前网络已阻断（全程不触网）",
+                              root.deadHost, Regress.apiDomain())
+                Regress.check(Regress.configIsIsolated(),
+                              "配置目录已隔离（不读写真实 ui.ini / session.ini）",
+                              "隔离目录", Regress.configDir())
+                Regress.check(Regress.dataIsIsolated(),
+                              "数据目录已隔离（不读写真实 history.json / 下载队列）",
+                              "隔离目录", Regress.dataDir())
+            }, 0)
             addGridProbeSteps()
             return
         }
@@ -520,6 +695,12 @@ Item {
                 Regress.check(Regress.apiDomain() === root.deadHost,
                               "单套件运行前网络已阻断（全程不触网）",
                               root.deadHost, Regress.apiDomain())
+                Regress.check(Regress.configIsIsolated(),
+                              "单套件配置目录已隔离（不读写真实 ui.ini / session.ini）",
+                              "隔离目录", Regress.configDir())
+                Regress.check(Regress.dataIsIsolated(),
+                              "单套件数据目录已隔离（不读写真实 history.json / 下载队列）",
+                              "隔离目录", Regress.dataDir())
             }, 0)
             buildSuite(suite)
             return
@@ -593,55 +774,84 @@ Item {
         }, 40)
 
         Regress.note("== 0.6 P1 交互 / 异常 / 可访问性")
+        // E-04：加载指示器时序改为事件/条件驱动（opacityChanged + until 轮询），
+        // 不再使用 durationFast*0.4 固定采样点（低性能档 60ms 动画只剩 24ms 余量）。
         addStep("加载指示器出现", function() {
+            root.busySawRise = false
             busyProbe.running = true
         }, function() {
-            Regress.check(busyProbe.opacity > 0,
-                          "AppBusy 出现时 opacity 大于 0",
-                          ">0", String(busyProbe.opacity))
-        }, 30)
+            Regress.check(busyProbe.visible && busyProbe.opacity > 0.99,
+                          "AppBusy 出现后淡入到完全可见",
+                          "visible=true opacity>0.99",
+                          "visible=" + busyProbe.visible + " opacity=" + busyProbe.opacity
+                          + " sawRise=" + root.busySawRise)
+        }, 2000, function() { return busyProbe.opacity > 0.99 })
 
         addStep("加载指示器停止先淡出", function() {
+            root.busySawFade = false
             busyProbe.running = false
+            // 事件时点同步快照：开动效时 Behavior 接管，不会在 running 翻转的同一
+            // 调用栈里瞬间变 0（硬切）；关闭动效时绑定立即落 0。
+            root.d09.busyStopOpacity = busyProbe.opacity
+            root.d09.busyStopVisible = busyProbe.visible
         }, function() {
             if (Theme.motionEnabled) {
-                Regress.check(busyProbe.opacity > 0 && busyProbe.opacity < 1,
-                              "停止瞬间仍在淡出，不硬切隐藏",
-                              "0 < opacity < 1", String(busyProbe.opacity))
+                Regress.check(root.d09.busyStopOpacity > 0.5 || root.busySawFade,
+                              "停止瞬间不硬切隐藏（Behavior 接管淡出）",
+                              "停止事件时 opacity>0.5 或观测到淡出中间态",
+                              "stopOpacity=" + root.d09.busyStopOpacity
+                              + " sawFade=" + root.busySawFade
+                              + " opacity=" + busyProbe.opacity)
             } else {
-                Regress.check(!busyProbe.visible,
+                Regress.check(!root.d09.busyStopVisible
+                              && root.d09.busyStopOpacity < 0.01,
                               "关闭动效时加载指示器直接隐藏",
-                              "visible=false", "visible=" + busyProbe.visible)
+                              "visible=false opacity<0.01（同步）",
+                              "visible=" + root.d09.busyStopVisible
+                              + " opacity=" + root.d09.busyStopOpacity)
             }
-            // 采样点必须跟着淡出时长走：低性能档 durationFast 只有 60ms，固定等 50ms
-            // 会贴着动画尾部，步骤机晚到一帧就读到 0（软件渲染下必然晚到），断言变假失败。
-        }, Math.max(8, Math.round(Theme.durationFast * 0.4)))
+        }, 2000, function() {
+            return !Theme.motionEnabled ? !busyProbe.visible : !busyProbe.visible
+        })
 
         addStep("加载指示器淡出完成", function() {}, function() {
             Regress.check(!busyProbe.visible && busyProbe.opacity < 0.01,
                           "淡出结束后 visible=false",
                           "visible=false opacity<0.01",
                           "visible=" + busyProbe.visible + " opacity=" + busyProbe.opacity)
-        }, 220)
+        }, 40)
 
+        // E-04：Toast 到期改由 Toasts.has 条件轮询驱动，长旧项/短新项之间留 >1s 间隔，
+        // 不再依赖 T0+720/620 处 30/40ms 余量的固定等待。
         addStep("Toast 队列旧项计时不被重置", function() {
             Toasts.clear()
-            root.toastId1 = Toasts.show("toast-1", { duration: 500 })
+            root.toastId1 = Toasts.show("toast-1", { duration: 2200 })
             root.toastId2 = 0
         }, function() {
             root.toastId2 = Toasts.show("toast-2", { duration: 500 })
-        }, 250)
+        }, 300)
 
-        addStep("Toast 到期独立", function() {}, function() {
-            var onlySecond = !Toasts.has(root.toastId1) && Toasts.has(root.toastId2)
-            Regress.check(onlySecond,
-                          "新增 Toast 不重置旧 Toast：旧项按时消失",
-                          "toastId1 已移除且 toastId2 仍在",
+        addStep("Toast 到期独立（短项先到期，旧项仍存活）", function() {}, function() {
+            Regress.check(Toasts.has(root.toastId1) && !Toasts.has(root.toastId2),
+                          "新增 Toast 不重置旧 Toast：短项先消失，旧项仍存活",
+                          "toastId2 已移除且 toastId1 仍在",
                           "hasId1=" + Toasts.has(root.toastId1)
                           + " hasId2=" + Toasts.has(root.toastId2)
                           + " count=" + Toasts.model.count)
+        }, 3000, function() {
+            return !Toasts.has(root.toastId2)
+        })
+
+        addStep("Toast 旧项随后按期消失", function() {}, function() {
+            Regress.check(!Toasts.has(root.toastId1) && !Toasts.has(root.toastId2),
+                          "旧 Toast 也按期移除（队列清空）",
+                          "both removed",
+                          "hasId1=" + Toasts.has(root.toastId1)
+                          + " hasId2=" + Toasts.has(root.toastId2))
             Toasts.clear()
-        }, 470)
+        }, 5000, function() {
+            return !Toasts.has(root.toastId1) && !Toasts.has(root.toastId2)
+        })
 
         addStep("401 复位登录 busy", function() {
             Regress.blockNetwork()
@@ -672,7 +882,7 @@ Item {
         }, 30)
 
         addStep("Detail 迟到响应被丢弃", function() {
-            Detail.open("p1-new-album")
+            Detail.openForFixtureTest("p1-new-album")
             Detail.simulateAlbumReadyForTest("p1-old-album", "旧作品")
         }, function() {
             Regress.check(Detail.title !== "旧作品",
@@ -686,6 +896,17 @@ Item {
                           "当前 albumId 的响应正常应用",
                           "title=新作品 loading=false",
                           "title=" + Detail.title + " loading=" + Detail.loading)
+        }, 30)
+
+        addStep("Detail 当前 albumId 的失败响应进入错误态", function() {
+            Detail.simulateAlbumFailedForTest("p1-new-album", "回归：加载失败")
+        }, function() {
+            Regress.check(Detail.error === "回归：加载失败" && Detail.loading === false
+                          && Detail.title === "新作品",
+                          "失败响应经 HandleAlbumReady 写入 error 且不清空已有内容",
+                          "error=回归：加载失败 loading=false title=新作品",
+                          "error='" + Detail.error + "' loading=" + Detail.loading
+                          + " title=" + Detail.title)
         }, 30)
 
         addStep("Category 迟到响应被丢弃", function() {
@@ -709,41 +930,69 @@ Item {
 
         addStep("取消节点测速丢弃在飞结果", function() {
             root.proxySelectedBefore = Proxy.selectedIp
-            root.proxyToastCount = 0
+            Regress.takeProxyToastCount()
             Proxy.beginNodeTestForTest()
             Proxy.cancel()
+            // 走真实 NodeTester::NodesFinished 信号：取消后晚到的结果必须被
+            // ProxyVm::Wire() 里的产品守卫丢弃，不能选节点也不能弹成功 toast。
             Proxy.simulateNodesFinishedForTest("203.0.113.9")
         }, function() {
+            var toasts = Regress.takeProxyToastCount()
             Regress.check(Proxy.selectedIp === root.proxySelectedBefore
                           && Proxy.testingNodes === false
-                          && root.proxyToastCount === 0,
-                          "取消后不选节点、不弹成功 toast",
+                          && toasts === 0,
+                          "取消后 NodeTester::NodesFinished 晚到：不选节点、不弹成功 toast",
                           "selected 不变 testing=false toastCount=0",
                           "selected=" + Proxy.selectedIp + " testing=" + Proxy.testingNodes
-                          + " toastCount=" + root.proxyToastCount)
+                          + " toastCount=" + toasts)
+        }, 30)
+
+        addStep("未取消时节点测速完成生效（真实信号通路正对照）", function() {
+            root.proxySelectedBefore = Proxy.selectedIp
+            Regress.takeProxyToastCount()
+            Proxy.beginNodeTestForTest()
+            Proxy.simulateNodesFinishedForTest("203.0.113.10")
+        }, function() {
+            var toasts = Regress.takeProxyToastCount()
+            Regress.check(Proxy.selectedIp === "203.0.113.10"
+                          && Proxy.testingNodes === false
+                          && toasts === 1,
+                          "未取消时 NodeTester::NodesFinished 生效：选节点并弹 1 次成功 toast",
+                          "selected=203.0.113.10 testing=false toastCount=1",
+                          "selected=" + Proxy.selectedIp + " testing=" + Proxy.testingNodes
+                          + " toastCount=" + toasts)
+            // 恢复原选中节点与节点列表快照，避免影响后续套件
+            Proxy.selectNode(root.proxySelectedBefore)
+            Proxy.refresh()
         }, 30)
 
         addStep("主题切换有遮罩过渡", function() {
             Regress.blockNetwork()
             root.savedTheme = Theme.mode
             Settings.themeMode = Theme.mode === "dark" ? "light" : "dark"
+            // 切换事件时点同步快照：遮罩 opacity 由 onChanged 立即置 1 再淡出。
+            root.d09.veilOnSwitch = host.themeVeilOpacity()
         }, function() {
             if (Theme.motionEnabled)
-                Regress.check(host.themeVeilOpacity() > 0,
-                              "主题切换瞬间遮罩已盖住整树",
-                              "veilOpacity>0", String(host.themeVeilOpacity()))
+                Regress.check(root.d09.veilOnSwitch > 0,
+                              "主题切换事件时遮罩已盖住整树",
+                              "veilOnSwitch>0", String(root.d09.veilOnSwitch))
             else
-                Regress.check(host.themeVeilOpacity() < 0.01,
+                Regress.check(root.d09.veilOnSwitch < 0.01,
                               "关闭动效时主题直接切换",
-                              "veilOpacity=0", String(host.themeVeilOpacity()))
-        }, 30)
+                              "veilOnSwitch=0", String(root.d09.veilOnSwitch))
+        }, 1500, function() {
+            return !Theme.motionEnabled || host.themeVeilOpacity() < 0.01
+        })
 
         addStep("主题遮罩淡出完成", function() {}, function() {
             Regress.check(host.themeVeilOpacity() < 0.01,
-                          "主题过渡 180ms 内淡出完成",
+                          "主题过渡淡出完成",
                           "veilOpacity<0.01", String(host.themeVeilOpacity()))
             Settings.themeMode = root.savedTheme
-        }, 280)
+        }, 2000, function() {
+            return host.themeVeilOpacity() < 0.01
+        })
 
         addStep("快速连点导航 20 次", function() {
             Regress.blockNetwork()
@@ -790,7 +1039,7 @@ Item {
                           + " right=" + b.right.join(";"))
         }, 450)
 
-        Regress.note("== 1.5 [GRID] 作品网格列数（计算 vs 实际排布）")
+        Regress.note("== 1.5 [GRID] 作品网格布局不变量（声明列数 vs 实际排布）")
         addGridProbeSteps()
 
         Regress.note("== 1. 页面实例化（复用 --smoke 的 pageIds / openPage）")
@@ -1170,61 +1419,969 @@ Item {
                           "count=" + Downloads.totalCount + " state=" + st)
         }, 340)
 
-        Regress.note("== 6. 危险操作确认（确认框能打开，默认焦点在「取消」）")
-        addStep("打开确认框", function() {
+        Regress.note("== 6. 危险操作确认（真实页面确认框 → 业务动作）")
+        addStep("打开真实搜索历史清空确认框", function() {
             Regress.blockNetwork()
-            root.confirmedCount = 0
-            dangerConfirm.open()
+            Search.clearHistory()
+            Search.beginSearchForTest("待清空历史")
+            Nav.go("search", {})
         }, function() {
-            Regress.check(dangerConfirm.visible === true,
-                          "危险操作确认框能打开", "visible=true",
-                          "visible=" + dangerConfirm.visible)
-            var confirmBtn = root.findButton(dangerConfirm, dangerConfirm.confirmText)
-            var cancelBtn = root.findButton(dangerConfirm, dangerConfirm.cancelText)
+            var item = host.currentPageItem()
+            root.searchPageItem = item
+            var dlgs = item ? root.collectDialogs(item, 0) : []
+            root.pageConfirm = dlgs.length > 0 ? dlgs[0] : null
+            Regress.check(item !== null && item.pageId === "search",
+                          "进入搜索页", "page=search",
+                          item === null ? "页面为空" : item.pageId)
+            Regress.check(root.pageConfirm !== null,
+                          "搜索页存在真实 ConfirmDialog", "至少 1 个",
+                          dlgs.length + " 个对话框")
+            if (item && item.confirmClearHistory)
+                item.confirmClearHistory()
+        }, 280)
+
+        addStep("真实确认框：默认焦点在取消，打开不触发动作", function() {}, function() {
+            var d = root.pageConfirm
+            Regress.check(d !== null && d.visible === true,
+                          "真实危险确认框能打开", "visible=true",
+                          d === null ? "未找到" : ("visible=" + d.visible))
+            var confirmBtn = d ? root.findButton(d, d.confirmText) : null
+            var cancelBtn = d ? root.findButton(d, d.cancelText) : null
             Regress.check(confirmBtn !== null && cancelBtn !== null,
                           "确认框有「确认」与「取消」两个按钮",
-                          dangerConfirm.confirmText + " / " + dangerConfirm.cancelText,
+                          d ? (d.confirmText + " / " + d.cancelText) : "-",
                           "confirm=" + (confirmBtn ? confirmBtn.text : "null")
                           + " cancel=" + (cancelBtn ? cancelBtn.text : "null"))
-            // focus 是静态属性（ConfirmDialog 里写死 focus: true），断言它恒真；
-            // 真正有意义的是窗口里的 activeFocus 是否落到「取消」。
             Regress.check(cancelBtn !== null && cancelBtn.activeFocus === true,
-                          "默认焦点落在「取消」（activeFocus）",
+                          "真实危险确认框默认焦点在「取消」（activeFocus）",
                           "cancel.activeFocus=true",
                           cancelBtn ? ("activeFocus=" + cancelBtn.activeFocus)
                                     : "找不到取消按钮")
-            Regress.check(confirmBtn !== null && confirmBtn.activeFocus === false,
-                          "「确认」不抢焦点（activeFocus）",
-                          "confirm.activeFocus=false",
-                          confirmBtn ? ("activeFocus=" + confirmBtn.activeFocus)
-                                     : "找不到确认按钮")
             Regress.check(confirmBtn !== null && confirmBtn.variant === "danger",
                           "危险确认用危险色按钮", "variant=danger",
                           confirmBtn ? confirmBtn.variant : "null")
-            Regress.check(root.confirmedCount === 0,
-                          "只打开不点确认不会触发动作", "confirmed=0",
-                          "confirmed=" + root.confirmedCount)
+            var h = Search.history
+            Regress.check(h.length >= 1 && h[0] === "待清空历史",
+                          "只打开确认框不清空搜索历史", "[待清空历史, ...]",
+                          "[" + h.join(",") + "]")
+            if (cancelBtn)
+                cancelBtn.clicked()
         }, 320)
 
-        addStep("点「确认」才触发", function() {
-            root.confirmedCount = 0
-            dangerConfirm.open()
+        addStep("真实确认框：点取消不触发清空动作", function() {}, function() {
+            var d = root.pageConfirm
+            Regress.check(d !== null && d.visible === false,
+                          "点取消后确认框关闭", "visible=false",
+                          d === null ? "未找到" : ("visible=" + d.visible))
+            var h = Search.history
+            Regress.check(h.length >= 1 && h[0] === "待清空历史",
+                          "点取消不触发业务动作：搜索历史保留", "[待清空历史, ...]",
+                          "[" + h.join(",") + "]")
+        }, 260)
+
+        addStep("真实确认框：点确认触发清空历史", function() {
+            if (root.searchPageItem && root.searchPageItem.confirmClearHistory)
+                root.searchPageItem.confirmClearHistory()
         }, function() {
-            var confirmBtn = root.findButton(dangerConfirm, dangerConfirm.confirmText)
+            var d = root.pageConfirm
+            Regress.check(d !== null && d.visible === true,
+                          "再次通过页面入口打开真实确认框", "visible=true",
+                          d === null ? "未找到" : ("visible=" + d.visible))
+            var confirmBtn = d ? root.findButton(d, d.confirmText) : null
+            Regress.check(confirmBtn !== null, "找到确认按钮", "非空",
+                          confirmBtn ? confirmBtn.text : "null")
             if (confirmBtn)
                 confirmBtn.clicked()
-            Regress.check(root.confirmedCount === 1,
-                          "点「确认」才触发动作", "confirmed=1",
-                          "confirmed=" + root.confirmedCount)
         }, 320)
 
-        addStep("关闭确认框", function() {
-            dangerConfirm.close()
+        addStep("确认框业务动作生效", function() {}, function() {
+            var d = root.pageConfirm
+            var h = Search.history
+            var warn = Regress.takeWarnings()
+            Regress.check(d !== null && d.visible === false,
+                          "点确认后确认框关闭", "visible=false",
+                          d === null ? "未找到" : ("visible=" + d.visible))
+            Regress.check(h.length === 0,
+                          "点确认触发真实业务动作：搜索历史被清空", "history=[]",
+                          "[" + h.join(",") + "]")
+            Regress.check(warn === "", "真实确认框链路无 QML 错误", "无", warn)
+        }, 260)
+
+        // ------------------------------------------------------------ D-09
+        Regress.note("== 8.5 D-09 真实页面业务行为（收藏失败 / 搜索 / 详情 / 防连点 / 空态）")
+
+        addStep("D09 收藏前置：详情页夹具 + 登录态", function() {
+            Regress.blockNetwork()
+            App.logout()
+            Detail.openForFixtureTest("d09-album")
+            Regress.deliverAlbumPayloadForTest(true, "d09-album", root.d09AlbumJson, "")
+            Regress.fakeSession("avs-d09", "D09用户")
+            Nav.go("detail", {})
+            Toasts.clear()
+            Regress.takeToastLog()
+            Regress.takeApiLogs()
         }, function() {
-            Regress.check(dangerConfirm.visible === false,
-                          "确认框可关闭", "visible=false",
-                          "visible=" + dangerConfirm.visible)
-        }, 220)
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.currentPage === "detail" && item !== null && item.pageId === "detail",
+                          "D09 收藏前置：进入详情页", "page=detail",
+                          "page=" + Nav.currentPage)
+            Regress.check(Detail.albumId === "d09-album" && Detail.title === "D-09 业务回归作品"
+                          && Detail.price === 20 && Detail.purchased === false
+                          && Detail.liked === false,
+                          "D09 收藏前置：真实 AlbumReady 写入详情（price=20 liked=false）",
+                          "id=d09-album title=D-09 业务回归作品 price=20 purchased=false liked=false",
+                          "id=" + Detail.albumId + " title=" + Detail.title
+                          + " price=" + Detail.price + " purchased=" + Detail.purchased
+                          + " liked=" + Detail.liked)
+            Regress.check(App.loggedIn === true && Regress.apiLoggedIn() === true,
+                          "D09 收藏前置：已注入登录态",
+                          "loggedIn=true apiLoggedIn=true",
+                          "loggedIn=" + App.loggedIn + " apiLoggedIn=" + Regress.apiLoggedIn())
+            Regress.check(warn === "", "D09 收藏前置：无 QML 错误", "无", warn)
+        }, 320)
+
+        addStep("D09 收藏连点 + 失败响应：同 tick 第二击被拦截，失败弹 danger toast", function() {
+            Toasts.clear()
+            Regress.takeToastLog()
+            ComicActions.resetRequestCountForTest()
+            ComicActions.addFavorite("d09-album")
+            // 防连点：同一事件循环 tick 内第二击必须被 pending 拦截
+            ComicActions.addFavorite("d09-album")
+            root.d09.favAddCount = ComicActions.addRequestCountForTest()
+            // 真实 JmApi::FavoriteAddReady(false) 信号驱动失败提示（不等待离线超时）
+            Regress.deliverFavoriteAddResultForTest(false, "d09-album", "回归：收藏失败")
+        }, function() {
+            var toasts = Regress.takeToastLog()
+            var warn = Regress.takeWarnings()
+            Regress.check(root.d09.favAddCount === 1,
+                          "D09 收藏连点：两次 addFavorite 只调用 1 次 JmApi::FavoriteAdd",
+                          "apiCallCount=1", "apiCallCount=" + root.d09.favAddCount)
+            Regress.check(root.toastLogHas(toasts, "comicActions", "danger", "回归：收藏失败")
+                          && !root.toastLogHas(toasts, "comicActions", "success", ""),
+                          "D09 收藏失败：ComicActions 发出 danger toast 且不误报 success",
+                          "comicActions|danger|回归：收藏失败、无 success",
+                          "toasts=[" + toasts.join(" ; ") + "]")
+            Regress.check(Detail.liked === false,
+                          "D09 收藏失败：详情 liked 保持 false（无乐观错置）",
+                          "liked=false", String(Detail.liked))
+            Regress.skip("D09 收藏失败 toast 页面渲染",
+                         "产品缺口：ComicActions.toast 未接到任何页面 Toasts（PageDetail/PageHome/PageSearch 只接了 loginRequired）；信号层 danger toast 已断言")
+            Regress.check(warn === "", "D09 收藏失败链路无 QML 错误", "无", warn)
+        }, 150)
+
+        addStep("D09 收藏回滚：FavoriteAddReady(false, 已自动回滚) → danger toast 并解除 pending", function() {
+            Toasts.clear()
+            Regress.takeToastLog()
+            ComicActions.resetRequestCountForTest()
+            ComicActions.addFavorite("d09-album")
+            Regress.deliverFavoriteAddResultForTest(false, "d09-album",
+                "收藏状态与预期不一致（期望 add，实际 remove），已自动回滚")
+            root.d09.rollbackToasts = Regress.takeToastLog()
+            // pending 应已释放：立刻再点会重新调用 JmApi::FavoriteAdd
+            ComicActions.addFavorite("d09-album")
+            root.d09.favAddCount2 = ComicActions.addRequestCountForTest()
+        }, function() {
+            var warn = Regress.takeWarnings()
+            Regress.check(root.toastLogHas(root.d09.rollbackToasts, "comicActions",
+                                           "danger", "已自动回滚"),
+                          "D09 收藏回滚：真实 FavoriteAddReady(false) 触发含回滚说明的 danger toast",
+                          "comicActions|danger|...已自动回滚...",
+                          "[" + root.d09.rollbackToasts.join(" ; ") + "]")
+            Regress.check(!root.toastLogHas(root.d09.rollbackToasts, "comicActions", "success", ""),
+                          "D09 收藏回滚：不误报成功 toast",
+                          "无 success", "[" + root.d09.rollbackToasts.join(" ; ") + "]")
+            Regress.check(Detail.liked === false,
+                          "D09 收藏回滚：liked 保持 false",
+                          "liked=false", String(Detail.liked))
+            Regress.skip("D09 收藏回滚 toast 页面渲染",
+                         "产品缺口：ComicActions.toast 未接到任何页面 Toasts；信号层含「已自动回滚」的 danger toast 已断言")
+            Regress.check(root.d09.favAddCount2 === 2,
+                          "D09 收藏回滚：pending 已释放，第二次 addFavorite 重新调用 API（共 2 次）",
+                          "apiCallCount=2", "apiCallCount=" + root.d09.favAddCount2)
+            Regress.check(warn === "", "D09 收藏回滚链路无 QML 错误", "无", warn)
+        }, 150)
+
+        addStep("D09 购买防连点：buying 期间第二次 buy 被忽略，失败弹 danger toast", function() {
+            Toasts.clear()
+            Regress.takeToastLog()
+            Detail.resetBuyRequestCountForTest()
+            Detail.buy()
+            Detail.buy()
+            root.d09.buyingAfter = Detail.buying
+            root.d09.buyCount = Detail.buyRequestCountForTest()
+            Regress.deliverBuyResultForTest(false, "", "回归：购买失败：余额不足")
+        }, function() {
+            var toasts = Regress.takeToastLog()
+            var warn = Regress.takeWarnings()
+            Regress.check(root.d09.buyingAfter === true,
+                          "D09 购买：首次 buy 同步进入 buying 状态",
+                          "buying=true", String(root.d09.buyingAfter))
+            Regress.check(root.d09.buyCount === 1,
+                          "D09 购买连点：两次 buy 只调用 1 次 JmApi::BuyAlbum",
+                          "apiCallCount=1", "apiCallCount=" + root.d09.buyCount)
+            Regress.check(Detail.buying === false && Detail.purchased === false,
+                          "D09 购买失败：buying 复位且未标记已购",
+                          "buying=false purchased=false",
+                          "buying=" + Detail.buying + " purchased=" + Detail.purchased)
+            Regress.check(root.toastLogHas(toasts, "detail", "danger", "回归：购买失败：余额不足"),
+                          "D09 购买失败：DetailVm 发出 danger toast",
+                          "detail|danger|回归：购买失败：余额不足",
+                          "[" + toasts.join(" ; ") + "]")
+            Regress.check(root.toastModelHas("danger", "回归：购买失败"),
+                          "D09 购买失败：页面渲染 danger Toast",
+                          "Toasts.model 含 购买失败", root.toastModelSummary())
+            Regress.check(warn === "", "D09 购买链路无 QML 错误", "无", warn)
+        }, 150)
+
+        addStep("D09 收藏夹写操作防连点：第二次被 busy 拒绝并弹 danger toast", function() {
+            Regress.takeToastLog()
+            Library.resetFolderOpRequestCountForTest()
+            root.d09.folderFirst = Library.createFolder("D09 防连点夹")
+            root.d09.folderSecond = Library.createFolder("D09 防连点夹")
+            root.d09.folderToastsNow = Regress.takeToastLog()
+            root.d09.folderCount = Library.folderOpRequestCountForTest()
+            // 真实 FavoriteFolderOpReady(false) 信号释放 busy（不等待离线超时）
+            Regress.deliverFavoriteFolderOpResultForTest(false, "", "回归：创建收藏夹失败")
+        }, function() {
+            var warn = Regress.takeWarnings()
+            Regress.check(root.d09.folderFirst === true && root.d09.folderSecond === false,
+                          "D09 收藏夹：首次写操作受理、第二次被 busy 拒绝",
+                          "true / false",
+                          String(root.d09.folderFirst) + " / " + String(root.d09.folderSecond))
+            Regress.check(root.d09.folderCount === 1,
+                          "D09 收藏夹连点：只发起 1 次收藏夹写操作",
+                          "requestCount=1", "requestCount=" + root.d09.folderCount)
+            Regress.check(root.toastLogHas(root.d09.folderToastsNow, "library", "danger",
+                                           "上一个操作还没完成"),
+                          "D09 收藏夹连点：被拒时弹出 danger 提示",
+                          "library|danger|上一个操作还没完成",
+                          "[" + root.d09.folderToastsNow.join(" ; ") + "]")
+            Regress.check(Library.folderBusy === false,
+                          "D09 收藏夹：失败响应后 busy 复位",
+                          "folderBusy=false", String(Library.folderBusy))
+            Regress.check(warn === "", "D09 收藏夹链路无 QML 错误", "无", warn)
+        }, 150)
+
+        // ---- 搜索：脏筛选 / 迟到 token / ok=false / 结果保留 / 空态 ----
+        addStep("D09 搜索页：准备搜索框与干净筛选", function() {
+            Regress.blockNetwork()
+            Search.order = "mr"
+            Search.searchType = ""
+            Search.year = ""
+            Search.month = ""
+            Search.clearHistory()
+            Nav.go("search", {})
+        }, function() {
+            var item = host.currentPageItem()
+            root.searchPageItem = item
+            root.searchField = root.findTextField(item, 0)
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.currentPage === "search" && item !== null && item.pageId === "search",
+                          "D09 搜索页：进入 search", "page=search",
+                          "page=" + Nav.currentPage)
+            Regress.check(root.searchField !== null, "D09 搜索页：找到真实搜索框",
+                          "TextField", root.searchField === null ? "null" : "ok")
+            Regress.check(warn === "", "D09 搜索页：进入无 QML 错误", "无", warn)
+        }, 320)
+
+        addStep("D09 搜索脏筛选：o/type/y/m 经页面提交带入真实请求", function() {
+            Regress.takeRequestQueueTrace()
+            Search.order = "tf"
+            Search.searchType = "author"
+            Search.year = "2024"
+            Search.month = "7"
+            root.searchField.text = "D09筛选"
+            root.searchField.accepted()
+            root.d09.searchTokenDirty = Search.tokenForTest()
+            // 真实 JmApi::SearchReady(false) 收口本次搜索（不等待离线超时）
+            Regress.deliverSearchReadyForTest(false, 0, 1, root.d09.searchTokenDirty, 0,
+                                              "回归：搜索离线失败")
+        }, function() {
+            var trace = Regress.takeRequestQueueTrace()
+            var warn = Regress.takeWarnings()
+            var searches = 0
+            for (var i = 0; i < trace.length; ++i) {
+                if (trace[i] === "/search")
+                    searches += 1
+            }
+            Regress.check(Search.lastQueryForTest() === "o=tf;type=author;y=2024;m=7",
+                          "D09 搜索筛选：筛选参数 o=tf;type=author;y=2024;m=7",
+                          "o=tf;type=author;y=2024;m=7", Search.lastQueryForTest())
+            Regress.check(searches === 1,
+                          "D09 搜索筛选：页面提交真实入队 1 次 /search",
+                          "enqueued /search=1",
+                          "enqueued /search=" + searches + " trace=[" + trace.join(",") + "]")
+            Regress.check(Search.query === "D09筛选" && Search.loading === false
+                          && Search.error === "回归：搜索离线失败"
+                          && Search.results.count === 0,
+                          "D09 搜索离线失败：loading 结束、error 非空、结果为空",
+                          "query=D09筛选 loading=false error=回归：搜索离线失败 results=0",
+                          "query=" + Search.query + " loading=" + Search.loading
+                          + " error='" + Search.error + "' results=" + Search.results.count)
+            Regress.check(warn === "", "D09 搜索筛选提交无 QML 错误", "无", warn)
+        }, 150)
+
+        addStep("D09 搜索脏值清洗：非法 type/year/month 归一为空并由 applyFilter 重搜", function() {
+            Regress.takeRequestQueueTrace()
+            Search.order = "mv"
+            Search.year = "20x4"
+            Search.month = "13"
+            Search.searchType = "bogus"
+            root.searchPageItem.applyFilter()
+            root.d09.searchTokenDirty2 = Search.tokenForTest()
+            Regress.deliverSearchReadyForTest(false, 0, 1, root.d09.searchTokenDirty2, 0,
+                                              "回归：搜索脏值重搜失败")
+        }, function() {
+            var trace = Regress.takeRequestQueueTrace()
+            var warn = Regress.takeWarnings()
+            var searches = 0
+            for (var i = 0; i < trace.length; ++i) {
+                if (trace[i] === "/search")
+                    searches += 1
+            }
+            Regress.check(Search.order === "mv" && Search.searchType === ""
+                          && Search.year === "" && Search.month === "",
+                          "D09 搜索脏值：非法 year/month/type 被清洗为空",
+                          "order=mv type='' year='' month=''",
+                          "order=" + Search.order + " type='" + Search.searchType
+                          + "' year='" + Search.year + "' month='" + Search.month + "'")
+            Regress.check(Search.lastQueryForTest() === "o=mv;type=;y=;m=",
+                          "D09 搜索脏值：请求参数不含脏值",
+                          "o=mv;type=;y=;m=", Search.lastQueryForTest())
+            Regress.check(searches === 1 && Search.loading === false
+                          && Search.error === "回归：搜索脏值重搜失败",
+                          "D09 搜索脏值：页面 applyFilter 重新发起 1 次 /search",
+                          "enqueued=1 loading=false",
+                          "enqueued=" + searches + " loading=" + Search.loading
+                          + " error='" + Search.error + "'")
+            Regress.check(warn === "", "D09 搜索脏值重搜无 QML 错误", "无", warn)
+        }, 150)
+
+        addStep("D09 搜索筛选重置：参数干净 + 失败空态渲染", function() {
+            Regress.takeRequestQueueTrace()
+            Search.order = "mr"
+            Search.searchType = ""
+            Search.year = ""
+            Search.month = ""
+            root.searchField.text = "D09重置"
+            root.searchField.accepted()
+            root.d09.searchTokenReset = Search.tokenForTest()
+            Regress.deliverSearchReadyForTest(false, 0, 1, root.d09.searchTokenReset, 0,
+                                              "回归：搜索重置后失败")
+        }, function() {
+            var trace = Regress.takeRequestQueueTrace()
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var searches = 0
+            for (var i = 0; i < trace.length; ++i) {
+                if (trace[i] === "/search")
+                    searches += 1
+            }
+            Regress.check(Search.lastQueryForTest() === "o=mr;type=;y=;m=",
+                          "D09 搜索重置：lastQuery 回到 o=mr;type=;y=;m=",
+                          "o=mr;type=;y=;m=", Search.lastQueryForTest())
+            Regress.check(searches === 1,
+                          "D09 搜索重置：页面提交真实入队 1 次 /search",
+                          "1", String(searches))
+            var es = root.findEmptyState(item, "搜索失败")
+            Regress.check(es !== null && es.description === Search.error
+                          && es.description !== "" && es.tone === "danger",
+                          "D09 搜索失败：页面显示「搜索失败」danger 空态并带 error 文案",
+                          "EmptyState(搜索失败, danger, description=error)",
+                          "empty=" + root.emptyStateSummary(item) + " error='"
+                          + Search.error + "'")
+            Regress.check(warn === "", "D09 搜索失败空态无 QML 错误", "无", warn)
+        }, 2500, function() {
+            return !Search.loading
+                && root.findEmptyState(host.currentPageItem(), "搜索失败") !== null
+        })
+
+        addStep("D09 搜索迟到 token：旧 token 成功被丢弃、loading 不被清", function() {
+            root.d09.tokenA = Search.beginSearchForTest("D09迟到A")
+            root.d09.tokenB = Search.beginSearchForTest("D09迟到B")
+            // 真实 JmApi::SearchReady 信号送一条旧 token 的成功响应
+            Regress.deliverSearchReadyForTest(true, 5, 1, root.d09.tokenA, 3, "")
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(root.d09.tokenB === root.d09.tokenA + 1,
+                          "D09 搜索迟到 token：两次搜索 token 递增",
+                          "tokenB = tokenA + 1",
+                          "A=" + root.d09.tokenA + " B=" + root.d09.tokenB)
+            Regress.check(Search.loading === true && Search.results.count === 0
+                          && Search.total === 0 && Search.error === ""
+                          && Search.query === "D09迟到B",
+                          "D09 搜索迟到 token：旧 token 响应不生效（loading/结果/错误均不变）",
+                          "loading=true results=0 total=0 error='' query=D09迟到B",
+                          "loading=" + Search.loading + " results=" + Search.results.count
+                          + " total=" + Search.total + " error='" + Search.error
+                          + "' query=" + Search.query)
+            Regress.check(root.findEmptyState(item, "搜索失败") === null
+                          && root.findEmptyState(item, "没有找到相关作品") === null,
+                          "D09 搜索迟到 token：加载中不显示空态",
+                          "无可见空态",
+                          root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 搜索迟到 token 无 QML 错误", "无", warn)
+        }, 120)
+
+        addStep("D09 搜索 ok=false：当前 token 失败 → loading 结束、error 非空、空态 danger", function() {
+            Regress.deliverSearchReadyForTest(false, 0, 1, root.d09.tokenB, 0,
+                                              "回归：搜索服务失败")
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(Search.loading === false && Search.error === "回归：搜索服务失败"
+                          && Search.results.count === 0 && Search.total === 0
+                          && Search.hasMore === false,
+                          "D09 搜索 ok=false：loading 结束、error 写入、无结果",
+                          "loading=false error=回归：搜索服务失败 results=0 total=0 hasMore=false",
+                          "loading=" + Search.loading + " error='" + Search.error
+                          + "' results=" + Search.results.count + " total=" + Search.total
+                          + " hasMore=" + Search.hasMore)
+            var es = root.findEmptyState(item, "搜索失败")
+            Regress.check(es !== null && es.description === "回归：搜索服务失败"
+                          && es.tone === "danger",
+                          "D09 搜索 ok=false：页面显示「搜索失败」danger 空态与错误文案",
+                          "EmptyState(搜索失败, danger, 回归：搜索服务失败)",
+                          "empty=" + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 搜索 ok=false 空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            return !Search.loading
+                && root.findEmptyState(host.currentPageItem(), "搜索失败") !== null
+        })
+
+        addStep("D09 搜索成功有结果 → 再失败保留旧结果（不显示失败空态）", function() {
+            root.d09.tokenC = Search.beginSearchForTest("D09有结果")
+            Regress.deliverSearchReadyForTest(true, 10, 1, root.d09.tokenC, 2, "")
+        }, function() {
+            var item = host.currentPageItem()
+            Regress.check(Search.loading === false && Search.error === ""
+                          && Search.total === 10 && Search.page === 1
+                          && Search.hasMore === true && Search.results.count === 2,
+                          "D09 搜索成功：2 条结果写入、total=10、hasMore=true",
+                          "loading=false error='' total=10 page=1 hasMore=true results=2",
+                          "loading=" + Search.loading + " error='" + Search.error
+                          + "' total=" + Search.total + " page=" + Search.page
+                          + " hasMore=" + Search.hasMore + " results=" + Search.results.count)
+            Regress.check(root.findEmptyState(item, "搜索失败") === null
+                          && root.findEmptyState(item, "没有找到相关作品") === null,
+                          "D09 搜索成功：不显示空态",
+                          "无可见空态", root.emptyStateSummary(item))
+        }, 150)
+
+        addStep("D09 搜索失败保留旧结果", function() {
+            root.d09.tokenD = Search.beginSearchForTest("D09失败保留旧结果")
+            Regress.deliverSearchReadyForTest(false, 0, 1, root.d09.tokenD, 0,
+                                              "回归：失败保留旧结果")
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(Search.loading === false && Search.error === "回归：失败保留旧结果"
+                          && Search.results.count === 2 && Search.total === 10
+                          && Search.page === 1,
+                          "D09 搜索失败按实现保留旧结果（results=2 total=10）并记录 error",
+                          "loading=false error=回归：失败保留旧结果 results=2 total=10 page=1",
+                          "loading=" + Search.loading + " error='" + Search.error
+                          + "' results=" + Search.results.count + " total=" + Search.total
+                          + " page=" + Search.page)
+            Regress.check(root.findEmptyState(item, "搜索失败") === null,
+                          "D09 搜索失败保留旧结果时不显示失败空态",
+                          "无搜索失败空态", root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 搜索失败保留旧结果无 QML 错误", "无", warn)
+        }, 150)
+
+        // ---- 详情：open 清空旧态（liked/seriesId）/ 乱序丢弃 / 失败态页面与重试入口 ----
+        addStep("D09 详情旧态：打开旧作品并写入 liked=true / series_id=999", function() {
+            Regress.blockNetwork()
+            Detail.openForFixtureTest("d09-old-album")
+            Regress.deliverAlbumPayloadForTest(true, "d09-old-album", root.d09OldAlbumJson, "")
+        }, function() {
+            var warn = Regress.takeWarnings()
+            Regress.check(Detail.albumId === "d09-old-album" && Detail.title === "旧详情作品"
+                          && Detail.liked === true && Detail.seriesId === "999"
+                          && Detail.likes === 42,
+                          "D09 详情：旧作品字段经真实 AlbumReady 写入（liked/seriesId）",
+                          "id=d09-old-album liked=true seriesId=999 likes=42",
+                          "id=" + Detail.albumId + " title=" + Detail.title
+                          + " liked=" + Detail.liked + " seriesId=" + Detail.seriesId
+                          + " likes=" + Detail.likes)
+            Regress.check(warn === "", "D09 详情旧态无 QML 错误", "无", warn)
+        }, 120)
+
+        addStep("D09 详情旧态：重新投递当前成功响应清掉离线错误", function() {
+            Regress.deliverAlbumPayloadForTest(true, "d09-old-album", root.d09OldAlbumJson, "")
+        }, function() {
+            Regress.check(Detail.error === "" && Detail.loading === false
+                          && Detail.liked === true && Detail.seriesId === "999",
+                          "D09 详情旧态：当前成功响应清空 error 且保留 liked/seriesId",
+                          "error='' loading=false liked=true seriesId=999",
+                          "error='" + Detail.error + "' loading=" + Detail.loading
+                          + " liked=" + Detail.liked + " seriesId=" + Detail.seriesId)
+        }, 80)
+
+        addStep("D09 详情 open 新作品：同步清空旧态（含 liked/seriesId）", function() {
+            Detail.openForFixtureTest("d09-new-album")
+            root.d09.openSnap = {
+                albumId: Detail.albumId,
+                title: Detail.title,
+                author: Detail.author,
+                description: Detail.description,
+                tags: Detail.tags.length,
+                chapters: Detail.chapters.length,
+                likes: Detail.likes,
+                liked: Detail.liked,
+                seriesId: Detail.seriesId,
+                works: Detail.works.length,
+                actors: Detail.actors.length,
+                loading: Detail.loading,
+                error: Detail.error,
+                buying: Detail.buying
+            }
+        }, function() {
+            var s = root.d09.openSnap
+            Regress.check(s.albumId === "d09-new-album" && s.title === ""
+                          && s.author === "" && s.description === ""
+                          && s.tags === 0 && s.chapters === 0 && s.likes === 0
+                          && s.liked === false && s.seriesId === ""
+                          && s.works === 0 && s.actors === 0
+                          && s.loading === true && s.error === "" && s.buying === false,
+                          "D09 详情 open：换作品同步清空旧内容、liked_ 与 seriesId_ 残留",
+                          "albumId=d09-new-album 内容全清空 liked=false seriesId='' loading=true",
+                          JSON.stringify(s))
+        }, 80)
+
+        addStep("D09 详情新作品成功响应", function() {
+            Regress.deliverAlbumPayloadForTest(true, "d09-new-album", root.d09NewAlbumJson, "")
+        }, function() {
+            Regress.check(Detail.title === "新详情作品" && Detail.likes === 7
+                          && Detail.liked === false && Detail.seriesId === "0"
+                          && Detail.loading === false && Detail.error === ""
+                          && Detail.chapters.length === 1,
+                          "D09 详情：新作品成功响应写入且 error 清空",
+                          "title=新详情作品 likes=7 liked=false seriesId=0 error='' chapters=1",
+                          "title=" + Detail.title + " likes=" + Detail.likes
+                          + " liked=" + Detail.liked + " seriesId=" + Detail.seriesId
+                          + " error='" + Detail.error + "' chapters=" + Detail.chapters.length)
+        }, 80)
+
+        addStep("D09 详情乱序：旧 album 的迟到失败响应被丢弃", function() {
+            Regress.deliverAlbumPayloadForTest(false, "d09-old-album", "", "旧作品失败")
+        }, function() {
+            Regress.check(Detail.error === "" && Detail.title === "新详情作品"
+                          && Detail.loading === false && Detail.liked === false
+                          && Detail.seriesId === "0",
+                          "D09 详情乱序：旧 albumId 的失败响应不覆盖当前作品",
+                          "error='' title=新详情作品 loading=false liked=false seriesId=0",
+                          "error='" + Detail.error + "' title=" + Detail.title
+                          + " loading=" + Detail.loading + " liked=" + Detail.liked
+                          + " seriesId=" + Detail.seriesId)
+        }, 80)
+
+        addStep("D09 详情当前失败：error 写入且保留已有内容", function() {
+            Regress.deliverAlbumPayloadForTest(false, "d09-new-album", "", "回归：详情当前失败")
+        }, function() {
+            Regress.check(Detail.error === "回归：详情当前失败" && Detail.loading === false
+                          && Detail.title === "新详情作品" && Detail.likes === 7,
+                          "D09 详情当前失败：error 写入且不清空已有作品信息",
+                          "error=回归：详情当前失败 loading=false title=新详情作品 likes=7",
+                          "error='" + Detail.error + "' loading=" + Detail.loading
+                          + " title=" + Detail.title + " likes=" + Detail.likes)
+        }, 80)
+
+        addStep("D09 详情页：带 id 进入详情页（加载中）", function() {
+            Regress.blockNetwork()
+            // 页面会真实调用 Detail.open(params.id) 发离线请求：先开夹具模式，
+            // 只保留加载态断言，丢弃迟到的真实失败响应（跨平台时序一致）。
+            Detail.suppressNetworkAlbumReadyForTest(true)
+            Nav.go("detail", { id: "d09-new-album" })
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.currentPage === "detail" && item !== null
+                          && item.pageId === "detail" && Detail.albumId === "d09-new-album"
+                          && Detail.loading === true && Detail.error === "",
+                          "D09 详情页：带 id 进入后详情处于加载态",
+                          "page=detail albumId=d09-new-album loading=true error=''",
+                          "page=" + Nav.currentPage + " albumId=" + Detail.albumId
+                          + " loading=" + Detail.loading + " error='" + Detail.error + "'")
+            Regress.check(warn === "", "D09 详情页加载态无 QML 错误", "无", warn)
+        }, 2500, function() {
+            var item = host.currentPageItem()
+            return Nav.currentPage === "detail" && item !== null
+                && item.pageId === "detail" && Detail.albumId === "d09-new-album"
+                && Detail.loading === true
+        })
+
+        addStep("D09 详情页失败态：JmApi::AlbumReady(false) → 错误空态与重试入口", function() {
+            Regress.deliverAlbumPayloadForTest(false, "d09-new-album", "", "回归：详情失败展示")
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "作品信息加载失败")
+            Regress.check(Detail.error === "回归：详情失败展示" && Detail.loading === false
+                          && es !== null && es.description === "回归：详情失败展示"
+                          && es.actionText === "重试" && es.tone === "danger",
+                          "D09 详情页失败态：展示「作品信息加载失败」danger 空态、error 文案与重试入口",
+                          "error=回归：详情失败展示 EmptyState(title=作品信息加载失败, action=重试, danger)",
+                          "error='" + Detail.error + "' loading=" + Detail.loading
+                          + " empty=" + root.emptyStateSummary(item) + " desc='"
+                          + (es ? es.description : "-") + "'")
+            Regress.check(warn === "", "D09 详情页失败态无 QML 错误", "无", warn)
+        }, 2500, function() {
+            var es = root.findEmptyState(host.currentPageItem(), "作品信息加载失败")
+            return es !== null && es.description === "回归：详情失败展示"
+        })
+
+        addStep("D09 详情页重试入口：真实触发 Detail.open（清错并进入加载态）", function() {
+            var item = host.currentPageItem()
+            var es = root.findEmptyState(item, "作品信息加载失败")
+            root.d09.hasRetry = es !== null
+            root.d09.retryErrorBefore = Detail.error
+            Detail.resetOpenRequestCountForTest()
+            if (es)
+                es.actionClicked()
+            root.d09.openRequestCount = Detail.openRequestCountForTest()
+            root.d09.retrySnap = {
+                loading: Detail.loading,
+                error: Detail.error,
+                title: Detail.title,
+                albumId: Detail.albumId
+            }
+        }, function() {
+            var warn = Regress.takeWarnings()
+            var s = root.d09.retrySnap
+            Regress.check(root.d09.hasRetry === true,
+                          "D09 详情重试：找到可见「重试」空态",
+                          "es!=null", String(root.d09.hasRetry))
+            Regress.check(s.loading === true && s.error === "" && s.title === ""
+                          && s.albumId === "d09-new-album",
+                          "D09 详情重试：actionClicked 同步调用 Detail.open 清错并进入加载态",
+                          "loading=true error='' title='' albumId=d09-new-album",
+                          JSON.stringify(s))
+            Regress.check(root.d09.openRequestCount === 1,
+                          "D09 详情重试：真实发起 1 次 FetchAlbum 请求",
+                          "fetchAlbumCalls=1",
+                          "fetchAlbumCalls=" + root.d09.openRequestCount
+                          + " errorBefore='" + root.d09.retryErrorBefore + "'")
+            Regress.check(warn === "", "D09 详情重试无 QML 错误", "无", warn)
+        }, 120)
+
+        // ---- 空数据页空态（Library / Downloads / Search / Comments / Home）----
+        addStep("D09 空态前置：退出登录、清空下载队列与临时下载根", function() {
+            Regress.blockNetwork()
+            Detail.suppressNetworkAlbumReadyForTest(false)
+            App.logout()
+            Toasts.clear()
+            var keys = []
+            for (var i = 0; i < Downloads.tasks.length; ++i)
+                keys.push(Downloads.tasks[i].key)
+            if (keys.length > 0)
+                Downloads.removeMany(keys, true)
+            root.d09.emptyDlDir = Regress.tempDir("d09-empty-download")
+            Settings.setDownloadDir(root.d09.emptyDlDir)
+            Library.reloadLocal()
+            Nav.go("library", {})
+        }, function() {
+            Regress.check(App.loggedIn === false && Library.favorites.count === 0
+                          && Library.local.length === 0
+                          && Library.localFavorites.length === 0
+                          && Library.history.length === 0
+                          && Downloads.totalCount === 0,
+                          "D09 空态前置：未登录、书架各列表与下载队列均为空",
+                          "loggedIn=false favorites=0 local=0 localFavorites=0 history=0 tasks=0",
+                          "loggedIn=" + App.loggedIn + " favorites=" + Library.favorites.count
+                          + " local=" + Library.local.length + " localFav="
+                          + Library.localFavorites.length + " history="
+                          + Library.history.length + " tasks=" + Downloads.totalCount)
+        }, 1500, function() {
+            return Nav.currentPage === "library"
+                && root.findEmptyState(host.currentPageItem(), "未登录") !== null
+        })
+
+        addStep("D09 空态：书架未登录", function() {}, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "未登录")
+            Regress.check(item !== null && item.pageId === "library" && es !== null
+                          && es.actionText === "去登录" && es.description !== "",
+                          "D09 空态：书架未登录显示「未登录」空态与去登录入口",
+                          "page=library EmptyState(未登录, action=去登录)",
+                          "page=" + (item ? item.pageId : "-") + " empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 书架未登录空态无 QML 错误", "无", warn)
+        }, 120)
+
+        addStep("D09 空态：书架「本地」无已下载作品", function() {
+            var item = host.currentPageItem()
+            if (item)
+                item.tab = 1
+            Library.reloadLocal()
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "没有已下载的作品")
+            Regress.check(item !== null && item.tab === 1 && Library.local.length === 0
+                          && es !== null && es.description !== "",
+                          "D09 空态：书架本地面板显示「没有已下载的作品」",
+                          "tab=1 local=0 EmptyState(没有已下载的作品)",
+                          "tab=" + (item ? item.tab : "-") + " local="
+                          + Library.local.length + " empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 书架本地面板空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            var item = host.currentPageItem()
+            return item !== null && item.tab === 1
+                && root.findEmptyState(item, "没有已下载的作品") !== null
+        })
+
+        addStep("D09 空态：书架「本地收藏」为空", function() {
+            var item = host.currentPageItem()
+            if (item)
+                item.tab = 3
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "还没有本地收藏")
+            Regress.check(item !== null && item.tab === 3
+                          && Library.localFavorites.length === 0 && es !== null
+                          && es.description.indexOf("本地收藏") >= 0,
+                          "D09 空态：书架本地收藏显示「还没有本地收藏」",
+                          "tab=3 localFavorites=0 EmptyState(还没有本地收藏)",
+                          "tab=" + (item ? item.tab : "-") + " count="
+                          + Library.localFavorites.length + " empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 书架本地收藏空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            var item = host.currentPageItem()
+            return item !== null && item.tab === 3
+                && root.findEmptyState(item, "还没有本地收藏") !== null
+        })
+
+        addStep("D09 空态：书架「历史」为空", function() {
+            var item = host.currentPageItem()
+            if (item)
+                item.tab = 4
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "暂无阅读记录")
+            Regress.check(item !== null && item.tab === 4
+                          && Library.history.length === 0 && es !== null
+                          && es.description !== "",
+                          "D09 空态：书架历史显示「暂无阅读记录」",
+                          "tab=4 history=0 EmptyState(暂无阅读记录)",
+                          "tab=" + (item ? item.tab : "-") + " history="
+                          + Library.history.length + " empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 书架历史空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            var item = host.currentPageItem()
+            return item !== null && item.tab === 4
+                && root.findEmptyState(item, "暂无阅读记录") !== null
+        })
+
+        addStep("D09 空态：下载队列为空", function() {
+            Regress.blockNetwork()
+            Nav.go("downloads", {})
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "下载队列是空的")
+            Regress.check(Nav.currentPage === "downloads" && item !== null
+                          && item.pageId === "downloads" && Downloads.totalCount === 0
+                          && es !== null && es.description !== "",
+                          "D09 空态：下载页显示「下载队列是空的」",
+                          "page=downloads totalCount=0 EmptyState(下载队列是空的)",
+                          "page=" + Nav.currentPage + " count=" + Downloads.totalCount
+                          + " empty=" + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 下载空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            var item = host.currentPageItem()
+            return Nav.currentPage === "downloads" && item !== null
+                && root.findEmptyState(item, "下载队列是空的") !== null
+        })
+
+        addStep("D09 空态：搜索无结果", function() {
+            Regress.blockNetwork()
+            Search.order = "mr"
+            Search.searchType = ""
+            Search.year = ""
+            Search.month = ""
+            Search.clearHistory()
+            Nav.go("search", {})
+        }, function() {
+            var item = host.currentPageItem()
+            root.searchPageItem = item
+            root.searchField = root.findTextField(item, 0)
+            Regress.check(Nav.currentPage === "search" && item !== null
+                          && item.pageId === "search" && root.searchField !== null,
+                          "D09 搜索空态前置：进入搜索页并有搜索框",
+                          "page=search field!=null",
+                          "page=" + Nav.currentPage)
+        }, 320)
+
+        addStep("D09 搜索空态：查询完成但 0 结果", function() {
+            var token = Search.beginSearchForTest("D09空结果")
+            Regress.deliverSearchReadyForTest(true, 0, 1, token, 0, "")
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "没有找到相关作品")
+            Regress.check(Search.loading === false && Search.error === ""
+                          && Search.results.count === 0 && Search.total === 0
+                          && es !== null && es.description === "" && es.tone === "text",
+                          "D09 搜索空态：0 结果显示「没有找到相关作品」",
+                          "loading=false error='' results=0 EmptyState(没有找到相关作品, text)",
+                          "loading=" + Search.loading + " error='" + Search.error
+                          + "' results=" + Search.results.count + " empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 搜索空结果空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            return root.findEmptyState(host.currentPageItem(), "没有找到相关作品") !== null
+        })
+
+        addStep("D09 搜索空态：ok=false 显示「搜索失败」danger", function() {
+            var token = Search.beginSearchForTest("D09空结果失败")
+            Regress.deliverSearchReadyForTest(false, 0, 1, token, 0, "回归：搜索失败")
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "搜索失败")
+            Regress.check(Search.loading === false && Search.error === "回归：搜索失败"
+                          && es !== null && es.description === "回归：搜索失败"
+                          && es.tone === "danger",
+                          "D09 搜索失败空态：显示「搜索失败」danger 与 error 文案",
+                          "EmptyState(搜索失败, danger, 回归：搜索失败)",
+                          "error='" + Search.error + "' empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 搜索失败空态（二）无 QML 错误", "无", warn)
+        }, 2000, function() {
+            return root.findEmptyState(host.currentPageItem(), "搜索失败") !== null
+        })
+
+        addStep("D09 空态：评论页无评论", function() {
+            Regress.blockNetwork()
+            Nav.go("comments", {})
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "还没有评论")
+            Regress.check(Nav.currentPage === "comments" && item !== null
+                          && Comments.comments.length === 0 && Comments.loading === false
+                          && es !== null && es.description === "" && es.tone === "text",
+                          "D09 空态：评论页显示「还没有评论」",
+                          "page=comments comments=0 EmptyState(还没有评论, text)",
+                          "page=" + Nav.currentPage + " comments="
+                          + Comments.comments.length + " empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 评论空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            var item = host.currentPageItem()
+            return Nav.currentPage === "comments" && item !== null
+                && root.findEmptyState(item, "还没有评论") !== null
+        })
+
+        addStep("D09 空态：首页加载失败（无数据）", function() {
+            Regress.blockNetwork()
+            Nav.go("home", {})
+            // 瞬时失败模式下 Home.load 的离线请求同步收口；若此前仍有在飞
+            // 加载态则显式超时收口，保证空态判定不依赖 8s 级连接超时。
+            Home.simulateTimeoutForTest()
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            var es = root.findEmptyState(item, "首页加载失败")
+            Regress.check(Nav.currentPage === "home" && item !== null
+                          && Home.sections.length === 0 && Home.error !== ""
+                          && es !== null && es.description === Home.error
+                          && es.actionText === "重试" && es.tone === "danger",
+                          "D09 空态：首页空数据显示「首页加载失败」danger 与重试入口",
+                          "page=home sections=0 EmptyState(首页加载失败, danger, action=重试)",
+                          "page=" + Nav.currentPage + " sections=" + Home.sections.length
+                          + " error='" + Home.error + "' empty="
+                          + root.emptyStateSummary(item))
+            Regress.check(warn === "", "D09 首页空态无 QML 错误", "无", warn)
+        }, 2000, function() {
+            var item = host.currentPageItem()
+            return Nav.currentPage === "home" && item !== null
+                && root.findEmptyState(item, "首页加载失败") !== null
+        })
+
+        // ---- PageProxy.qml toast 连接核查（真实 ProxyVm 信号 + 页面 Toast 渲染）----
+        addStep("D09 代理页：准备页面", function() {
+            Regress.blockNetwork()
+            Nav.go("proxy", {})
+        }, function() {
+            var item = host.currentPageItem()
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.currentPage === "proxy" && item !== null
+                          && item.pageId === "proxy",
+                          "D09 代理页：进入 proxy 页面", "page=proxy",
+                          "page=" + Nav.currentPage)
+            Regress.check(warn === "", "D09 代理页：实例化无 QML 错误", "无", warn)
+        }, 320)
+
+        addStep("D09 代理页 toast：ProxyVm 信号经页面 Connections 渲染到 Toasts", function() {
+            Toasts.clear()
+            Regress.takeToastLog()
+            // mode=1(HTTP) 缺主机/端口：applyProxy 前置校验直接发 danger toast 并返回 false
+            root.d09.proxyToastOk = Proxy.applyProxy(1, "", 0, "", "")
+        }, function() {
+            var toasts = Regress.takeToastLog()
+            var warn = Regress.takeWarnings()
+            Regress.check(root.d09.proxyToastOk === false,
+                          "D09 代理页：非法代理配置被拒绝并返回 false",
+                          "false", String(root.d09.proxyToastOk))
+            Regress.check(root.toastLogHas(toasts, "proxy", "danger", "请填写代理主机与端口"),
+                          "D09 代理页：ProxyVm::toast 真实信号发出",
+                          "proxy|danger|请填写代理主机与端口...",
+                          "[" + toasts.join(" ; ") + "]")
+            Regress.check(root.toastModelHas("danger", "请填写代理主机与端口"),
+                          "D09 代理页：PageProxy toast 连接生效（Toasts.model 收到 danger 提示）",
+                          "Toasts.model 含 请填写代理主机与端口",
+                          root.toastModelSummary())
+            Regress.check(warn === "", "D09 代理页 toast 无 QML 错误", "无", warn)
+            Toasts.clear()
+        }, 160)
+
+        addStep("D09 收尾：恢复搜索筛选与登录态并回到首页", function() {
+            Toasts.clear()
+            Search.clearHistory()
+            Search.order = "mr"
+            Search.searchType = ""
+            Search.year = ""
+            Search.month = ""
+            // 把 Search 的加载/结果状态收口到可复用基线（total=0/loading=false/error=''），
+            // 供后续「搜索迟到响应」等固定流程步骤使用（page 保持当前值，由后续步骤
+            // 自行捕获基线比较）。
+            var tk = Search.beginSearchForTest("D09收尾重置")
+            Regress.deliverSearchReadyForTest(true, 0, 1, tk, 0, "")
+            Search.clearHistory()
+            App.logout()
+            Toasts.clear()
+            Regress.takeToastLog()
+            Regress.takeApiLogs()
+            Regress.takeRequestQueueTrace()
+            Nav.go("home", {})
+        }, function() {
+            var warn = Regress.takeWarnings()
+            Regress.check(Nav.currentPage === "home" && App.loggedIn === false
+                          && Search.order === "mr" && Search.searchType === ""
+                          && Search.year === "" && Search.month === ""
+                          && Search.loading === false && Search.error === ""
+                          && Search.total === 0 && Search.results.count === 0,
+                          "D09 收尾：回到首页、未登录、筛选恢复默认、搜索状态收口",
+                          "page=home loggedIn=false order=mr type='' year='' month='' loading=false total=0",
+                          "page=" + Nav.currentPage + " loggedIn=" + App.loggedIn
+                          + " order=" + Search.order + " type='" + Search.searchType
+                          + "' year='" + Search.year + "' month='" + Search.month
+                          + "' loading=" + Search.loading + " total=" + Search.total)
+            Regress.check(Regress.apiDomain() === root.deadHost,
+                          "D09 收尾：网络阻断仍指向死端口",
+                          root.deadHost, Regress.apiDomain())
+            Regress.check(warn === "", "D09 收尾无 QML 错误", "无", warn)
+        }, 300)
 
         Regress.note("== 9. 第二批缺陷回归（搜索 / 会话 / 配置 / 导航）")
         addStep("非法 pageId 回落首页", function() {
@@ -1270,17 +2427,25 @@ Item {
         }, 80)
 
         addStep("搜索迟到响应被丢弃", function() {
+            root.d09.searchTotalBefore = Search.total
+            root.d09.searchPageBefore = Search.page
+            root.d09.searchResultsBefore = Search.results.count
             Search.clearHistory()
             root.t1 = Search.beginSearchForTest("first")
             root.t2 = Search.beginSearchForTest("second")
             Search.simulateSearchReady(root.t1, 99, 1, "")
         }, function() {
-            Regress.check(Search.loading === true && Search.total === 0
-                          && Search.page === 0,
-                          "旧 token 的响应不生效（loading 也不被清）",
-                          "loading=true total=0 page=0",
+            Regress.check(Search.loading === true
+                          && Search.total === root.d09.searchTotalBefore
+                          && Search.page === root.d09.searchPageBefore
+                          && Search.results.count === root.d09.searchResultsBefore,
+                          "旧 token 的响应不生效（loading 也不被清、基线不变）",
+                          "loading=true total/page/results 保持基线",
                           "loading=" + Search.loading + " total=" + Search.total
-                          + " page=" + Search.page)
+                          + " page=" + Search.page + " results=" + Search.results.count
+                          + " (before total=" + root.d09.searchTotalBefore
+                          + " page=" + root.d09.searchPageBefore
+                          + " results=" + root.d09.searchResultsBefore + ")")
         }, 80)
 
         addStep("当前搜索响应生效", function() {
@@ -1361,6 +2526,7 @@ Item {
         }, 120)
 
         addStep("超长输入 4096 字符", function() {
+            Regress.takeRequestQueueTrace()
             var unit = "长A1";
             var payload = ""
             while (payload.length < 4096)
@@ -1370,23 +2536,45 @@ Item {
             root.searchField.text = payload
             root.searchField.accepted()
         }, function() {
+            var enqueued = Regress.takeRequestQueueTrace()
             Regress.check(root.searchField.text.length === 4096
                           && Search.query.length === 4096
                           && Search.query === root.longPayload,
                           "4096 字符输入不截断、不崩溃",
                           "length=4096", "field=" + root.searchField.text.length
                           + " query=" + Search.query.length)
+            // 正对照：非空提交会真实入队 /search（证明请求计数钩子有效，
+            // 空白输入的「0 条入队」不是恒真）。
+            Regress.check(enqueued.indexOf("/search") >= 0,
+                          "非空搜索提交已入队 /search 请求",
+                          "入队路径含 /search",
+                          "enqueued=[" + enqueued.join(",") + "]")
         }, 200)
 
         addStep("空白输入不发起新搜索", function() {
             var before = Search.query
+            // 清空接口日志与入队计数基线：只统计这次空白提交引发的新请求。
+            Regress.takeApiLogs()
+            Regress.takeRequestQueueTrace()
+            root.blankIdleBefore = Regress.apiIdle()
             root.searchField.text = "   \t  "
             root.searchField.accepted()
             root.blankQueryBefore = before
         }, function() {
+            var logs = Regress.takeApiLogs()
+            var enqueued = Regress.takeRequestQueueTrace()
+            var idleAfter = Regress.apiIdle()
             Regress.check(Search.query === root.blankQueryBefore,
                           "纯空白输入不改变当前搜索词",
                           root.blankQueryBefore, Search.query)
+            Regress.check(enqueued.length === 0 && logs.indexOf("/search") < 0
+                          && (!root.blankIdleBefore || idleAfter),
+                          "纯空白输入不发起新请求：无新入队、无 /search 发出（原本空闲则仍空闲）",
+                          "入队 0 条、日志无 /search",
+                          "enqueued=[" + enqueued.join(",") + "] logs="
+                          + (logs === "" ? "(空)" : logs)
+                          + " idleBefore=" + root.blankIdleBefore
+                          + " idleAfter=" + idleAfter)
             root.searchField.text = ""
             Search.clearHistory()
         }, 120)
@@ -1428,11 +2616,12 @@ Item {
             // 单页模式，Pager 的 index 与 page.current 一一对应，断言不受双页模式影响。
             Reader.mode = 1
             root.readerDir = Regress.tempDir("reader")
-            root.readerCopied = Regress.seedReaderImages(root.readerDir)
+            // E-04：夹具自生成，显式指定 3 张（后续 jumpTo(2) 依赖这三页）。
+            root.readerCopied = Regress.seedReaderImages(root.readerDir, 3)
         }, function() {
-            Regress.check(root.readerCopied >= 1,
-                          "仓库测试图片已复制到本地阅读目录",
-                          "n>=1", "n=" + root.readerCopied + " dir=" + root.readerDir)
+            Regress.check(root.readerCopied === 3,
+                          "自生成 3 张本地阅读夹具图片",
+                          "n=3", "n=" + root.readerCopied + " dir=" + root.readerDir)
         }, 80)
 
         addStep("打开本地阅读器", function() {
@@ -1447,10 +2636,10 @@ Item {
                           "page=reader item.pageId=reader",
                           "page=" + Nav.currentPage + " item.pageId="
                           + (item ? item.pageId : "-"))
-            Regress.check(Reader.total > 0 && Reader.pages.length > 0
+            Regress.check(Reader.total === 3 && Reader.pages.length === 3
                           && Reader.pages[0] !== undefined && Reader.pages[0] !== "",
-                          "本地目录页数 >0 且首页路径非空",
-                          "total>0 pages.length>0 pages[0]!=空",
+                          "本地目录页数 == 3 且首页路径非空",
+                          "total=3 pages.length=3 pages[0]!=空",
                           "total=" + Reader.total + " pages.length=" + Reader.pages.length
                           + " pages[0]=" + (Reader.pages.length > 0 ? Reader.pages[0] : "-"))
             Regress.check(item !== null && item.current !== undefined
@@ -1626,6 +2815,10 @@ Item {
         buildSuite("detail-extras")
         Regress.note("== 6.17 P3-38 返回键层级")
         buildSuite("back-key")
+        Regress.note("== 6.18 阅读器超分（本张 / 自动 / 取消 / 缓存）")
+        buildSuite("reader-sr")
+        Regress.note("== 6.19 API 对齐 UI（收藏夹弹层 / 真实 Unwrap 会话恢复）")
+        buildSuite("api-parity-ui")
 
         Regress.note("== 7. 离线不可判定项（记 SKIP，不冒充通过）")
         addStep("SKIP 汇总", function() {}, function() {

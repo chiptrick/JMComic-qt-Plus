@@ -45,6 +45,9 @@ struct NodeHttpJob
     bool bodyComplete = false;
     bool truncated = false;
     QString location;
+    // D-05：QSslSocket 握手/校验失败原因。errorOccurred 或 disconnected 谁先到都按
+    // "ssl handshake failed: ..." 收口，保证上层稳定映射 SSLErr（不回退、不重试）。
+    QString tlsError;
     QByteArray altSvc;      // HTTP/1.1 响应头 alt-svc（Q3：命中才值得走 H3）
     // 响应头原样留存（键小写，同名拼接）：账号网页流程要拿 set-cookie 复用会话
     QHash<QString, QString> respHeaders;
@@ -582,9 +585,11 @@ void NodeHttp::Start(const NodeHttpRequest &req, int redirects, Callback cb)
             QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
             cfg.setPeerVerifyMode(QSslSocket::VerifyPeer);
             ssl->setSslConfiguration(cfg);
-            connect(ssl, &QSslSocket::sslErrors, this, [this](const QList<QSslError> &errors) {
+            connect(ssl, &QSslSocket::sslErrors, this, [this, job](const QList<QSslError> &errors) {
                 for (const QSslError &e : errors)
                     Log(QStringLiteral("node-http ssl: %1").arg(e.errorString()));
+                if (!errors.isEmpty() && job && job->tlsError.isEmpty())
+                    job->tlsError = errors.first().errorString();
             });
             connect(ssl, &QSslSocket::encrypted, this, [this, ssl, head] {
                 const qint64 n = ssl->write(head);
@@ -612,9 +617,20 @@ void NodeHttp::Start(const NodeHttpRequest &req, int redirects, Callback cb)
             [this, job, sock] { Consume(job, sock->readAll()); });
 
     connect(sock, &QAbstractSocket::errorOccurred, this,
-            [this, job](QAbstractSocket::SocketError) {
+            [this, job](QAbstractSocket::SocketError err) {
                 if (job->finished)
                     return;
+                // D-05：TLS 握手/证书校验失败优先按 ssl 错误收口。若先走通用分支，
+                // 错误文本（如 host name mismatch）可能被误判成 DnsError/NetError，
+                // 进而在上层触发重试或绕过"证书失败不回退"的约束。
+                if (!job->tlsError.isEmpty() || err == QAbstractSocket::SslHandshakeFailedError) {
+                    const QString why = !job->tlsError.isEmpty()
+                                            ? job->tlsError
+                                            : (job->sock ? job->sock->errorString()
+                                                         : QStringLiteral("ssl handshake failed"));
+                    Settle(job, false, QStringLiteral("ssl handshake failed: %1").arg(why));
+                    return;
+                }
                 // 服务器带 Connection: close 时，收完数据会报 RemoteHostClosed/TLS closed，
                 // 这属于正常收尾；但只有"体确实完整"才算成功。
                 TryComplete(job.get());
@@ -635,6 +651,11 @@ void NodeHttp::Start(const NodeHttpRequest &req, int redirects, Callback cb)
     connect(sock, &QAbstractSocket::disconnected, this, [this, job] {
         if (job->finished)
             return;
+        if (!job->tlsError.isEmpty()) {
+            Settle(job, false,
+                   QStringLiteral("ssl handshake failed: %1").arg(job->tlsError));
+            return;
+        }
         TryComplete(job.get());
         const bool settled = BodySettled(job.get())
                              || (job->headersDone && !job->chunked && job->contentLength < 0);

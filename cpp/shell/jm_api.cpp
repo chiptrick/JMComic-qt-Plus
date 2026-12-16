@@ -297,16 +297,27 @@ void JmApi::RestoreSession(const QByteArray &avs, const QString &userName)
         emit Log(QStringLiteral("session restored user=%1").arg(userName_));
 }
 
-void JmApi::Enqueue(const Job &job)
+void JmApi::Enqueue(const Job &job, const QString &tracePath)
 {
+    if (!tracePath.isEmpty())
+        queuedPathTrace_.append(tracePath);
     jobs_.append(job);
     Pump();
 }
 
-void JmApi::EnqueueFront(const Job &job)
+void JmApi::EnqueueFront(const Job &job, const QString &tracePath)
 {
+    if (!tracePath.isEmpty())
+        queuedPathTrace_.append(tracePath);
     jobs_.prepend(job);
     Pump();
+}
+
+QStringList JmApi::TakeRequestQueueTrace()
+{
+    const QStringList out = queuedPathTrace_;
+    queuedPathTrace_.clear();
+    return out;
 }
 
 void JmApi::Pump()
@@ -693,7 +704,7 @@ void JmApi::FetchSetting()
             emit Log(QStringLiteral("setting ok, appVersion=%1").arg(appVersion_));
             emit SettingReady(true, appVersion_, QString());
         });
-    });
+    }, QStringLiteral("/setting"));
 }
 
 void JmApi::Search(const QString &keyword, int page, const QString &orderBy, int token,
@@ -730,7 +741,7 @@ void JmApi::Search(const QString &keyword, int page, const QString &orderBy, int
                          .arg(keyword).arg(page).arg(items.size()).arg(total));
             emit SearchReady(true, items, total, page, QString(), token);
         });
-    });
+    }, QStringLiteral("/search"));
 }
 
 void JmApi::FetchPromote(int page)
@@ -771,7 +782,7 @@ void JmApi::FetchPromote(int page)
             emit Log(QStringLiteral("promote ok, blocks=%1").arg(blocks.size()));
             emit PromoteReady(true, blocks, QString());
         }, false, QByteArray(), QString(), 2 * 1024 * 1024);
-    });
+    }, QStringLiteral("/promote/"));
 }
 
 void JmApi::FetchLatestPage(int page)
@@ -820,7 +831,7 @@ void JmApi::FetchLatestPage(int page)
             emit Log(QStringLiteral("latest ok, page=%1 items=%2").arg(page).arg(items.size()));
             emit LatestReady(true, items, page, QString());
         }, false, QByteArray(), QString(), 2 * 1024 * 1024);
-    });
+    }, QStringLiteral("/latest/"));
 }
 
 JmAlbum JmApi::ParseAlbumPayload(const QByteArray &plain, const QString &albumId,
@@ -1327,33 +1338,52 @@ void JmApi::FavoriteFolder(int page, const QString &folderId)
                  {QStringLiteral("o"), QStringLiteral("mr")},
                  {QStringLiteral("folder_id"), fid}},
                 [this, page, fid](const NetResult &r, const QString &ts) {
-                    QString err;
-                    int code = -1;
-                    const QByteArray plain = Unwrap(r, ts, &err, &code);
-                    if (plain.isEmpty()) {
-                        if (code == 401) {
-                            // AVS 已失效：清掉本地会话，别让侧栏继续显示上一个账号
-                            avs_.clear();
-                            uid_ = 0;
-                            emit Log(QStringLiteral("favorite auth expired (code 401)"));
-                            emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
-                        }
-                        emit FavoriteReady(false, {}, 0, err);
-                        emit FavoriteFolderListReady(false, {}, 0, fid, {}, err);
-                        return;
-                    }
-                    const QJsonObject o = QJsonDocument::fromJson(plain).object();
-                    QVector<JmComicItem> items;
-                    for (const QJsonValue &v : o.value(QLatin1String("list")).toArray())
-                        items.append(JItem(v.toObject()));
-                    const int total = o.value(QLatin1String("total")).toInt();
-                    const QVector<JmFavoriteFolder> folders = ParseFavoriteFoldersPayload(plain);
-                    emit Log(QStringLiteral("favorite page=%1 folder=%2 items=%3 total=%4 folders=%5")
-                                 .arg(page).arg(fid).arg(items.size()).arg(total).arg(folders.size()));
-                    emit FavoriteReady(true, items, total, QString());
-                    emit FavoriteFolderListReady(true, items, total, fid, folders, QString());
+                    HandleFavoriteFolderResponse(page, fid, r, ts);
                 });
     });
+}
+
+void JmApi::HandleFavoriteFolderResponse(int page, const QString &fid, const NetResult &r,
+                                         const QString &ts)
+{
+    // 真实 /favorite 响应处理：Unwrap（含 HTTP/信封 401 识别）→ 解析 → 发信号。
+    // 线上回调与 DeliverFavoriteResponseForTest 共用，测试不会再绕开 Unwrap。
+    QString err;
+    int code = -1;
+    const QByteArray plain = Unwrap(r, ts, &err, &code);
+    if (plain.isEmpty()) {
+        if (code == 401) {
+            // AVS 已失效：清掉本地会话，别让侧栏继续显示上一个账号
+            avs_.clear();
+            uid_ = 0;
+            emit Log(QStringLiteral("favorite auth expired (code 401)"));
+            emit SessionExpired(QStringLiteral("登录已失效，请重新登录"));
+        }
+        emit FavoriteReady(false, {}, 0, err);
+        emit FavoriteFolderListReady(false, {}, 0, fid, {}, err);
+        return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(plain).object();
+    QVector<JmComicItem> items;
+    for (const QJsonValue &v : o.value(QLatin1String("list")).toArray())
+        items.append(JItem(v.toObject()));
+    const int total = o.value(QLatin1String("total")).toInt();
+    const QVector<JmFavoriteFolder> folders = ParseFavoriteFoldersPayload(plain);
+    emit Log(QStringLiteral("favorite page=%1 folder=%2 items=%3 total=%4 folders=%5")
+                 .arg(page).arg(fid).arg(items.size()).arg(total).arg(folders.size()));
+    emit FavoriteReady(true, items, total, QString());
+    emit FavoriteFolderListReady(true, items, total, fid, folders, QString());
+}
+
+void JmApi::DeliverFavoriteResponseForTest(int httpStatus, const QByteArray &body, const QString &ts)
+{
+    NetResult r;
+    r.ok = true;                        // 拿到响应（401/4xx 同样算"拿到响应"）
+    r.httpError = httpStatus >= 400;
+    r.httpStatus = httpStatus;
+    r.body = body;
+    r.bodyLen = body.size();
+    HandleFavoriteFolderResponse(1, QStringLiteral("0"), r, ts);
 }
 
 QVector<JmFavoriteFolder> JmApi::ParseFavoriteFoldersPayload(const QByteArray &plain)
