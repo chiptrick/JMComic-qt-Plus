@@ -50,7 +50,10 @@ EMU_PROPS = ("ro.kernel.qemu", "ro.boot.qemu", "ro.hardware")
 
 CRASH_PATTERNS = (
     ("FATAL EXCEPTION", re.compile(r"FATAL EXCEPTION")),
-    ("native Fatal signal", re.compile(r"Fatal signal")),
+    # native crash：只统计应用进程的 tombstone 行。16KB 页镜像上模拟器的 HAL
+    # （android.hardwar）自己会 SIGABRT，与产品无关（见 avd_cases.md §3）。
+    ("native Fatal signal", re.compile(
+        r"Fatal signal.*\((?:org\.jmcomic\.ui|jmcomic)\)")),
     ("ANR（ANR in）", re.compile(r"\bANR in\s+")),
     ("ANR（Application Not Responding）", re.compile(r"Application Not Responding")),
 )
@@ -126,6 +129,26 @@ def emu(serial: str, *args: str, timeout: float = 30.0) -> str:
             f"adb emu {' '.join(args)} 失败（rc={proc.returncode}）：{out[:300] or '(空输出)'}"
         )
     return out
+
+
+def ensure_root_for_broadcast(serial: str) -> Tuple[bool, str]:
+    """Android 14+ 上 DEVICE_STORAGE_LOW/OK 是受保护广播，shell(uid 2000) 发送会被拒。
+    userdebug 模拟器镜像可 `adb root` 提升 adbd 后发送；生产镜像则该命令不可用。"""
+    try:
+        out = (adb(serial, "shell", "id", timeout=15).stdout or "").strip()
+        if "uid=0" in out:
+            return True, "already root"
+        proc = adb(serial, "root", timeout=20)
+        txt = (proc.stdout or "").strip()
+        low = txt.lower()
+        if proc.returncode != 0 or "cannot run as root" in low or "production" in low:
+            return False, txt or f"rc={proc.returncode}"
+        adb(serial, "wait-for-device", timeout=60)
+        time.sleep(2)
+        out2 = (adb(serial, "shell", "id", timeout=15).stdout or "").strip()
+        return ("uid=0" in out2), (txt + " -> " + out2)[:200]
+    except (CommandError, EnvProblem) as exc:
+        return False, str(exc)
 
 
 def probe_emulator(serial: str) -> Tuple[bool, Dict[str, str]]:
@@ -284,6 +307,8 @@ def restore_device(serial: str) -> Tuple[bool, str]:
         ("force-stop", ("shell", "am", "force-stop", PKG)),
     )
     for label, args in steps:
+        if label == "DEVICE_STORAGE_OK":
+            ensure_root_for_broadcast(serial)
         try:
             if args[0] == "emu":
                 out = emu(serial, *args[1:])
@@ -556,6 +581,9 @@ def main() -> int:
         chk("并发启动无崩溃/ANR", crash == "未发现", crash)
 
         # 3. 低存储广播（真实系统信号，不填满磁盘）。
+        # 受保护广播需要 root（userdebug AVD 可用 adb root；失败则按原 shell 尝试并如实记录）。
+        root_ok, root_detail = ensure_root_for_broadcast(serial)
+        print(f"[设备] 发送受保护广播前 adb root：{'成功' if root_ok else '不可用'}（{root_detail[:160]}）")
         b = adb(
             serial,
             "shell",

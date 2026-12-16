@@ -110,8 +110,10 @@ CHECK_LINE_RAW_RE = re.compile(r"^\s{2}(ok|FAIL|SKIP)\s+(.*)$")
 # "AndroidRuntime.*FATAL"（被 FATAL EXCEPTION 覆盖）；补 native crash 与 ANR。
 FORBIDDEN_LOG_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("logcat 无 FATAL EXCEPTION", re.compile(r"FATAL EXCEPTION")),
-    # native crash（tombstone）：Fatal signal 11 (SIGSEGV), code 1, fault addr ...
-    ("logcat 无 native Fatal signal", re.compile(r"Fatal signal")),
+    # native crash（tombstone）：只统计应用进程（16KB 模拟器 HAL android.hardwar
+    # 自身 SIGABRT 属已知无害噪音，见 python/android/tools/avd_cases.md §3）。
+    ("logcat 无 native Fatal signal", re.compile(
+        r"Fatal signal.*\((?:org\.jmcomic\.ui|jmcomic)\)")),
     # ANR：ActivityManager 的 "ANR in <pkg>" 与系统对话框文案
     ("logcat 无 ANR（ANR in）", re.compile(r"\bANR in\s+")),
     ("logcat 无 ANR（Application Not Responding）", re.compile(r"Application Not Responding")),

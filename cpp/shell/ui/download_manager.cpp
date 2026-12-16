@@ -264,6 +264,9 @@ DownloadManager::DownloadManager(JmApi *api, QObject *parent)
     nam_ = new QNetworkAccessManager(this);
     connect(api_, &JmApi::ChapterReady, this,
             [this](bool ok, const JmChapterDetail &ch, const QString &error) {
+                // 夹具模式：忽略真实网络响应（死端口失败），仅放行测试同步注入。
+                if (suppressNetworkChapter_ && !inTestChapterDelivery_)
+                    return;
                 if (activeKey_.isEmpty() || chapterId_.isEmpty())
                     return;
                 if (ch.id.isEmpty() || ch.id != chapterId_)

@@ -1298,8 +1298,10 @@ def run_lifecycle(
 
 CRASH_PATTERNS = [
     ("FATAL EXCEPTION", re.compile(r"FATAL EXCEPTION")),
-    # native crash（tombstone）：Fatal signal 11 (SIGSEGV), code 1, fault addr ...
-    ("native Fatal signal", re.compile(r"Fatal signal")),
+    # native crash（tombstone）：只统计应用进程（16KB 模拟器 HAL android.hardwar
+    # 自身 SIGABRT 属已知无害噪音，见 python/android/tools/avd_cases.md §3）。
+    ("native Fatal signal", re.compile(
+        r"Fatal signal.*\((?:org\.jmcomic\.ui|jmcomic)\)")),
     ("ANR in org.jmcomic.ui", re.compile(r"\bANR in\s+org\.jmcomic\.ui\b")),
     ("Application Not Responding", re.compile(r"Application Not Responding")),
     (

@@ -235,6 +235,9 @@ Item {
         // ------------------------------------------------------------ D-09 下载业务行为
         ctx.addStep("DLQ-08 下载失败：任务 Failed + error + danger toast", function() {
             Regress.blockNetwork()
+            // 夹具模式：丢弃死端口真实 ChapterReady 响应，只接受注入的失败信号，
+            // 避免 Android 上即时 Connection refused 与注入结果竞争（DLQ-13 关闭）。
+            Regress.suppressNetworkChapterForTest(true)
             Regress.takeToastLog()
             Regress.takeApiLogs()
             Regress.enqueueDownload("regress-dl9", "D09下载作品", "dl9-ch1", "D09章节1")
@@ -734,6 +737,7 @@ Item {
         }, 900)
 
         ctx.addStep("DLQ-13 收尾", function() {
+            Regress.suppressNetworkChapterForTest(false)
             var keys = []
             for (var i = 0; i < Downloads.tasks.length; ++i)
                 keys.push(Downloads.tasks[i].key)

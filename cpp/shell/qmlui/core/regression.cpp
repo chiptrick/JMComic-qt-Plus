@@ -454,11 +454,22 @@ void Regression::deliverFavoriteFolderOpResultForTest(bool ok, const QString &me
 void Regression::deliverChapterFailedForTest(const QString &chapterId, const QString &err)
 {
     JmApi *api = AppContext::I().api();
+    DownloadManager *dm = AppContext::I().downloads();
     if (!api)
         return;
     JmChapterDetail failed;
     failed.id = chapterId;
+    if (dm)
+        dm->BeginTestChapterReady();
     api->ChapterReady(false, failed, err);
+    if (dm)
+        dm->EndTestChapterReady();
+}
+
+void Regression::suppressNetworkChapterForTest(bool on)
+{
+    if (DownloadManager *dm = AppContext::I().downloads())
+        dm->SetSuppressNetworkChapterForTest(on);
 }
 
 int Regression::seedReaderImages(const QString &dir, int count)

@@ -161,7 +161,7 @@
   - `test_device_grid_layout.py`：**PASS 54 / FAIL 0 / SKIP 0**（49 条 `[GRID]` = 7 宽度 × 7 断言）；
   - `test_device_lifecycle.py --cycles 3`：**PASS 82 / FAIL 0**（旋转 0°→90°→0° 实测 `ROTATION_0/ROTATION_90`、PSS 首末 115.03MB→108.94MB delta=-6.08MB、强杀恢复、隔离、崩溃/QML 警告扫描全过）；
   - `test_device_permissions.py`：默认 **ENV exit 2**（API 37 新装包 READ/WRITE 存储权限未授予，无可撤销权限）；先 `pm grant` 两个存储权限后 **PASS 5 / skips 0**（撤销→`am start -W` Status ok→RESUMED→无崩溃/无 QML 警告并恢复原值）；API 34 权限语义仍建议 API 34 实机复核；
-  - `test_device_network_stress.py`：**ENV exit 2**（WSA `ro.hardware=windows_x86_64`、无 `adb emu` 控制台；按脚本设计非模拟器归 ENV，不误报 FAIL；需支持 `adb emu` 的模拟器验证）；
+  - `test_device_network_stress.py`：**AVD（Pixel_9a，Android 17/API 37，16KB 页镜像）PASS checks=14**：网络降级（gprs/gsm，min latency>0）下回归 `PASS 819 / FAIL 0 / SKIP 10`，8 并发 `am start` 全成功且 RESUMED，低存储广播（userdebug `adb root` 后发送 `DEVICE_STORAGE_LOW/OK`，rc=0 Broadcast completed）通过，网络/广播/进程恢复校验 `minLatency=0`；WSA 上为 ENV（无 `adb emu`）。AVD 上额外修复：崩溃扫描仅统计应用进程的 `Fatal signal`（16KB 镜像 `android.hardwar` HAL 自身崩溃为已知噪音）、DLQ 下载失败夹具模式（`SetSuppressNetworkChapterForTest` 丢弃真实 ChapterReady 防 Connection refused 竞态）与受保护广播前自动 `adb root`；
   - `test_shared_net_faults.py`（宿主侧）：47/0/0。
   - 备注：WSA 上整改前旧 APK 基线为 `PASS 591 / FAIL 0 / SKIP 7`；新 APK 暴露并修复了 D-09/DEQ-01 详情夹具与真实死端口请求的跨平台时序竞态（新增夹具模式 `Detail.openForFixtureTest` / `suppressNetworkAlbumReadyForTest`，投递仍走 `ParseAlbumPayload → AlbumReady → HandleAlbumReady`）；WSA 重装后外部目录归属旧 UID，需 root `chown -R 10113:1078 /sdcard/Android/data/org.jmcomic.ui`（测试环境操作，非产品改动）。
 - **H-08** 完成：`--regress --size 1280x800` 期间轮询进程 TCP 64 次采样，`non_loopback_tcp=0`；输出 `outbound=0`（DoH/ECH HTTP=0 · 系统 DNS=0 · 代理对外返回=0），日志无真实域名/`doh`/`h3 handshake`/`ech=`；exit 0。

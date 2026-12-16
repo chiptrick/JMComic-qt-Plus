@@ -159,6 +159,8 @@ public:
     // DownloadManager 的 Wire（任务失败/重试用例不等待离线连接超时）。
     Q_INVOKABLE void deliverChapterFailedForTest(const QString &chapterId,
                                                  const QString &err);
+    // 下载夹具模式开关：丢弃真实网络 ChapterReady，仅放行 deliverChapterFailedForTest。
+    Q_INVOKABLE void suppressNetworkChapterForTest(bool on);
     // 取走自上次调用以来产品 ViewModel 真实 toast 信号的记录（"source|tone|text"）。
     Q_INVOKABLE QStringList takeToastLog();
     // 取走自上次调用以来 ProxyVm::toast 的发射次数（重置计数）。用于断言节点测速

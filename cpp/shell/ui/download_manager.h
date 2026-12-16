@@ -106,6 +106,13 @@ public:
     // 退出前调用：把内存里的进度写回磁盘（正在跑的任务标 Interrupted）
     void Shutdown();
 
+    // 测试夹具模式（离线回归注入章节失败用）：为 true 时丢弃真实网络 ChapterReady，
+    // 只接受 BeginTestChapterReady/EndTestChapterReady 窗口内的同步注入，避免
+    // 死端口 Connection refused 与注入结果在 Android/桌面之间产生时序竞态。
+    void SetSuppressNetworkChapterForTest(bool on) { suppressNetworkChapter_ = on; }
+    void BeginTestChapterReady() { inTestChapterDelivery_ = true; }
+    void EndTestChapterReady() { inTestChapterDelivery_ = false; }
+
 signals:
     // 列表/进度变化（高频，调用方自己做节流/合并）
     void Changed();
@@ -150,4 +157,6 @@ private:
     QString firstError_;
     qint64 bytesThisRun_ = 0;
     bool pageListArrived_ = false;
+    bool suppressNetworkChapter_ = false;
+    bool inTestChapterDelivery_ = false;
 };
